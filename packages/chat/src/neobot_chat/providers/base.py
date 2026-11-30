@@ -9,10 +9,12 @@ import httpx
 
 from neobot_contracts.ports.logging import Logger, NullLogger
 
+from neobot_chat.schema.exceptions import ProviderError
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
 from neobot_chat.providers.vision import raise_if_image_unsupported
 
 _RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504})
+_MODEL_RETRYABLE_STATUSES = _RETRYABLE_HTTP_STATUSES | {429}
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -257,11 +259,12 @@ class BaseHTTPProvider:
         max_retries: int = 2,
         base_delay: float = 0.5,
         check_status: Callable[[httpx.Response], Awaitable[None]] | None = None,
+        retry_rate_limit: bool = True,
+        retry_empty_choices: bool = False,
         **kwargs: Any,
-    ) -> httpx.Response:
-        """以指数退避重试传输错误与可重试的 5xx 状态码；
-
-        4xx 及其他错误会立即抛出。"""
+    ) -> Any:
+        """请求 JSON，传输错误、可重试状态码及空候选共用尝试次数。"""
+        retry_statuses = _MODEL_RETRYABLE_STATUSES if retry_rate_limit else _RETRYABLE_HTTP_STATUSES
         last_exc: Exception | None = None
         for attempt in range(max_retries + 1):
             try:
@@ -273,7 +276,7 @@ class BaseHTTPProvider:
                 await asyncio.sleep(base_delay * (2**attempt))
                 continue
             if (
-                resp.status_code in _RETRYABLE_HTTP_STATUSES
+                resp.status_code in retry_statuses
                 and attempt < max_retries
             ):
                 await asyncio.sleep(base_delay * (2**attempt))
@@ -283,7 +286,13 @@ class BaseHTTPProvider:
                 await check_status(resp)
             else:
                 resp.raise_for_status()
-            return resp
+            data = resp.json()
+            if retry_empty_choices and isinstance(data, dict) and data.get("choices") == []:
+                if attempt >= max_retries:
+                    raise ProviderError("模型响应返回空 choices", provider=getattr(self, "model", ""))
+                await asyncio.sleep(base_delay * (2**attempt))
+                continue
+            return data
         raise last_exc  # type: ignore[misc]
 
     async def _stream_with_retry(
@@ -305,7 +314,7 @@ class BaseHTTPProvider:
             try:
                 async with self.client.stream(method, url, **kwargs) as resp:
                     if (
-                        resp.status_code in _RETRYABLE_HTTP_STATUSES
+                        resp.status_code in _MODEL_RETRYABLE_STATUSES
                         and attempt < max_retries
                     ):
                         await asyncio.sleep(base_delay * (2**attempt))
