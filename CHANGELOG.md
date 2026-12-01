@@ -1,5 +1,16 @@
 # Changelog
 
+<!-- qegg:release 2.1.1 -->
+## v2.1.1 - 2026-12-01
+
+### Bug Fixes
+
+- [`34a9ced`](https://github.com/SuperQuail/NeoBot/commit/34a9ced8b8d8dcd6d64f924f30733f043c00e245): 凭据申请记录申请者身份时不再强制转成数字：官方 openid 用户无需先绑定 QQ 也能正常申请，`requester_id` 按字符串保存（仅用于审计，不参与授权判定）。
+- [`346ecb9`](https://github.com/SuperQuail/NeoBot/commit/346ecb99d8d7024c5e7148a4b08dcaa99cb36311): 模型调用在 HTTP 429 限流或非流式聊天返回空 choices 数组时按退避策略重试。含首次请求共尝试至多三次，鉴权失败立即返回。
+
+**Full Changelog**: https://github.com/SuperQuail/NeoBot/compare/v2.1.0...v2.1.1
+<!-- qegg:release:end -->
+
 <!-- qegg:release 2.1.0 -->
 ## v2.1.0 - 2026-11-26
 
