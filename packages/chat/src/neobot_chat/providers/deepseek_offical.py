@@ -331,13 +331,13 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
     async def chat(
         self, messages: list[Message], tools: list[ToolDefinition] | None = None
     ) -> Message:
-        resp = await self._request_with_retry(
+        data = await self._request_with_retry(
             "POST",
             "/chat/completions",
             json=self._build_payload(messages, tools, stream=False),
             check_status=self._raise_for_status_with_body,
+            retry_empty_choices=True,
         )
-        data = resp.json()
         choice = data["choices"][0]
         result = self._parse_message(choice["message"])
         set_finish_reason(result, choice.get("finish_reason"))
@@ -453,12 +453,12 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
 
     async def get_balance(self) -> dict[str, Any]:
         """查询 DeepSeek 账户余额。"""
-        resp = await self._request_with_retry(
+        return await self._request_with_retry(
             "GET",
             "/user/balance",
             check_status=self._raise_for_status_with_body,
+            retry_rate_limit=False,
         )
-        return resp.json()
 
 
 DeepSeekOfficialProvider = DeepSeekOfficalProvider

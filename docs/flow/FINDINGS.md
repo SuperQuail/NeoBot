@@ -17,7 +17,7 @@
 | 05b-4 | anthropic 不传 \`check_status\` → 4xx/5xx 抛 \`httpx.HTTPStatusError\` 而非 \`ProviderError\` | \`providers/anthropic.py:163/253\` | 只按 ProviderError 分类会漏路径 |
 | 05b-5 | 面板模型连通性测试用独立 httpx + 固定 Bearer，不走 provider 鉴权头 | \`dashboard/model_probe.py:171\` | 对 Anthropic 官方端点必报鉴权失败 |
 | 05b-6 | 图片位置限制只在 deepseek/anthropic 两条序列化路径上 | \`providers/openai.py:87\` | 「同一段历史能不能发出去」随供应商变化 |
-| 05b-7 | 重试白名单 \`{500,502,503,504}\`，**429 不重试**；第 3 次遇 5xx 直接 raise | \`providers/base.py:15\` | 最多 3 次请求而非 3 次重试 |
+| 05b-7 | ✅ 模型请求遇到 429 会退避重试，与传输异常、指定 5xx 及非流式聊天的空候选共用额度 | `providers/base.py` | 含首次请求共 3 次，401 立即上抛 |
 
 ## 09b 面板接口面（api.py 2787 行）
 

@@ -124,10 +124,9 @@ class OpenAIProvider(BaseHTTPProvider):
     ) -> Message:
         payload = self._build_payload(messages, tools, stream=False)
 
-        resp = await self._request_with_retry(
-            "POST", "/chat/completions", json=payload
+        data = await self._request_with_retry(
+            "POST", "/chat/completions", json=payload, retry_empty_choices=True
         )
-        data = resp.json()
 
         raw_choice = data["choices"][0]
         choice = raw_choice["message"]
