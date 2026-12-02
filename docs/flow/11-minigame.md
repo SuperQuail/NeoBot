@@ -3,7 +3,7 @@ flow: 11-minigame
 covers:
   - app/src/neobot_app/builtin_plugins/minigame/
 verified_against: 060ef1b9
-verified_hash: 20b9d80855e1
+verified_hash: f8d1bc64ce86
 ---
 
 # 11 小游戏：命令/关键词/工具三入口 · 认人窗口 · 积分账户 · 卡片渲染与降级
@@ -30,8 +30,7 @@ verified_hash: 20b9d80855e1
 
 **spec 与现实的三处差异**（都在 `docs/04-功能文档/小游戏.md` 末尾登记为 WIP）：
 
-1. **工具通道不发卡**：7 个工具都只返回文本，没有「已渲染好卡片、请发给用户」的句柄；
-   全仓库 grep `minigame__card` 为 0 命中 —— 这个工具**不存在**，发卡只在命令入口发生。
+1. **工具通道发卡**：成语接龙提交工具向本次消息所属会话发送卷轴，其余玩法工具以文本回报。
 2. ~~`/mg help` 与 `/mg help <游戏>` 直接返回纯文本、不出图~~ ——
    **已卡片化（issue #85）**：四个确定性视图（`/mg` 菜单、`/mg 积分`、`/mg rank`、
    `/mg help <游戏>`）都出图，渲染不可用时回落 `menu_text()` / `points_text()` /
@@ -101,7 +100,7 @@ sequenceDiagram
     else 自然语言 / 格式错
         RT->>AG: interaction_background，不执行任何游戏动作
     end
-    Note over RT,AG: 工具通道没有入站事件，只能靠 _latest 认人（TTL 300s）
+    Note over RT,AG: 接龙工具使用回复执行器的会话和玩家，其他玩法使用 _latest（TTL 300s）
 ```
 
 ## 细节
@@ -130,7 +129,7 @@ flowchart TD
 三条入口共用同一个 `GameRequest` 与同一个 `MinigameService` 实例：
 `MinigamePlugin.load`:243 只构造一次 service，工具与命令都从 `_runtime()`:1014 拿同一个
 单例插件对象（模块级 `_instance = MinigamePlugin()`:1011）。
-唯一的结构差异是 `command_ctx`：它是「能不能发图」的总开关（`None` = 工具通道）。
+命令携带 `command_ctx`。接龙工具使用宿主注入的会话和玩家发图、记分。
 关键词入口**刻意不执行任何动作**（R14/D11），只把控制权交回主管线。
 </details>
 
@@ -158,7 +157,7 @@ flowchart TD
 ```
 
 `INTERACTION_TTL_SECONDS = 300.0`（`__init__.py:72`）只作用于**工具通道认人**：
-工具调用没有入站事件，这是唯一的身份来源。它和成语接龙的 60 秒步时限、
+成语接龙使用回复执行器注入的玩家 ID 与会话，其他玩法使用最近交互。它和成语接龙的 60 秒步时限、
 签到的自然日边界**没有任何关系**（三个不同时钟：monotonic / 本地日期 / 无）。
 `_latest` 是**全局单槽**（不按用户、不按会话分桶）：A 用户刚说完话、B 用户的
 agent 会话再调工具，认到的是 A —— 所以工具参数里才有可选的 `user_id` / `user_name`。
@@ -363,34 +362,25 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["/mg 成语接龙 [词]｜chengyu.py:276 或工具 chengyu_submit :400"] --> B["active_session :219<br/>查 chengyu_sessions[conversation_id]"]
-    B --> C{"字典里有会话?"}
-    C -- 否 --> D["submit 回「先开一局」，不记分"]
-    C -- 是 --> E{"finished 为真?"}
-    E -- 是 --> D
-    E -- 否 --> F{"now - last_submit_at 超过 step_timeout_seconds 默认 60?"}
-    F -- 是 --> F1["close_session :230 reason=timeout<br/>从字典 pop"]
-    F -- 否 --> G["返回会话"]
-    G --> H["submit：words.append + participants.add<br/>last_submit_at = monotonic"]
-    H --> I["add_score +1 play=True + add_record game_id=chengyu"]
-    I --> J{"steps 达到 target 默认 3-10?"}
-    J -- 是 --> J1["额外 +target 分 win=True<br/>close_session reason=reached"]
-    J -- 否 --> K{"steps 达到 max_steps 默认 10?"}
-    K -- 是 --> K1["close_session reason=steps_exhausted<br/>不扣分"]
-    K -- 否 --> L["返回进度「第 k/N 条」"]
-    M["/mg stop → stop :363 / can_stop :381"] --> N{"发起者本人或持有 PERM_SUB_ADMIN?"}
-    N -- 否 --> N1["固定文案：只有发起者或次级管理员"]
-    N -- 是 --> N2["close_session reason=stopped<br/>note_session_closed :369 留痕"]
+    A["/mg 成语接龙"] --> B["按会话类型和 ID 开局，抽取本轮目标"]
+    B --> C["玩家报词，AI 判断是否为成语"]
+    C --> D{"上一词仍匹配、未重复、首尾同音同调且未超时？"}
+    D -- 否 --> E["给出原因，保留已获积分"]
+    D -- 是 --> F["同一事务记入本条得分、达标奖励与流水"]
+    F --> G{"本轮达标？"}
+    G -- 是 --> H["等待 /mg 成语接龙 继续"]
+    H --> I["保留尾词与已用词，重置本轮进度、抽取新目标"]
+    I --> C
+    G -- 否 --> J{"用满步数？"}
+    J -- 否 --> C
+    J -- 是 --> K["结束本局"]
 ```
 
-* 会话态**只在内存**（`MinigamePlugin.chengyu_sessions`:203），`unload`:273 清空；重启即无局。
-* 超时**不是定时器**：只有下一次有人交互时 `active_session` 才发现过期并关局；
-  没人再来，这条会话就一直躺在字典里。
-* `submit` **不校验内容**（是否成语、接不接得上、是否重复全交 AI），也不校验提交者是不是参与者 ——
-  `participants` 只记录、从不参与判定与计分。
-* 命令入口报一个词时也只出「待判定」卡片并请 AI 判定；AI 不调工具就**什么都没记**。
-* `can_stop` 里「工具通道（`command_ctx is None`）一律放行」的分支目前**没有调用方**：
-  没有 stop 工具，`stop` 只被命令路径调用。
+* 对局保存在内存中，积分和流水写入 SQLite。重启或卸载会清空进行中的对局。
+* 每个会话单独串行处理提交、续轮及停止。程序在记账成功后才推进词链；并发提交时，后到者需要根据最新尾词重新接。
+* 时限从上一次成功提交或续轮起算，下次交互时检查是否过期。等待续轮同样受时限约束。
+* `/mg stop` 由本局发起者或次级管理员执行。
+
 </details>
 
 <details>
@@ -409,8 +399,9 @@ flowchart TD
     E -- 否 --> E1["回落 default"]
     E -- 是 --> F["写 memo：上限 64，超出 pop 最早插入项"]
     F --> G["日志「小游戏卡片主题：玩法 X，模式 Y，本次使用 Z」"]
-    G --> H["build_card_html｜bottle.py:109 / checkin.py:46<br/>fortune.py:99 / chengyu.py:98"]
+    G --> H["build_card_html｜bottle.py:109 / checkin.py:46<br/>fortune.py:99"]
     H --> I["render_card :337 → render_card_image<br/>timeout=20.0"]
+    Z["成语接龙：render_chengyu_html 卷轴素材"] --> I
     I --> J{"screenshots 端口可用?"}
     J -- 否 --> J1["返回 None：降级"]
     J -- 是 --> K["逐级尝试 element/full_page × 等字体/不等字体"]
@@ -419,7 +410,7 @@ flowchart TD
     L -- 是 --> M["send_card :345 按 kind 构造 group/private 事件"]
     M --> N{"发送成功?"}
     N -- 否 --> J1
-    N -- 是 --> N1["bottle/chengyu 返回 None：不再发重复文本"]
+    N -- 是 --> N1["卡片已发送，返回 None：不再发重复文本"]
 ```
 
 **三种降级要分清**：
@@ -427,7 +418,7 @@ flowchart TD
 | 玩法 | 渲染或发送失败时用户看到什么 |
 |---|---|
 | 漂流瓶 | `deliver_card` 返回 `build_card_text`，由命令通道当固定文本发出 |
-| 成语接龙 | `deliver_card` 的返回值被 `run` / `stop` **丢弃**，用户只看到 agent 组织的那句话 |
+| 成语接龙 | 命令判定将纯文本卡片交给 AI；提交工具返回得分和文本卡片，停止命令直接回文本卡片 |
 | 签到 / 抽签 | 命令通道根本不调 `build_card_text`：只出图，文案一律由 agent 说 |
 
 主题随机源是独立的 `_theme_rng`（`__init__.py:210`），**不消耗**玩法随机数
@@ -472,7 +463,7 @@ flowchart TD
 |---|---|---|---|
 | `_latest` 认人记录 | `remember_interaction`:381（命令 :538、关键词 :939） | 无人清理，只被下一次覆盖；过期只在读时判定 | `resolve_user` 认不出人 → 工具回 `NEED_IDENTITY_HINT`，不写库 |
 | `_theme_memo` 主题记忆 | `pick_card_theme`:301（带 cache_key 时） | 超过 64 条 pop 最早插入项；`unload`:275 | 主题解析失败回落 `default`，不影响出图 |
-| `chengyu_sessions` 对局态 | `start_session`:343 | `close_session`:230（timeout / reached / steps_exhausted / stopped）与 `unload`:273 | 过期只在有人再次交互时惰性关局；关局后字典无该会话 |
+| `chengyu_sessions` 对局态 | `start_session`:343 | `close_session`:230（timeout / steps_exhausted / stopped）与 `unload`:273 | 过期只在有人再次交互时惰性关局；关局后字典无该会话 |
 | `_closed_sessions` 关局留痕 | `note_session_closed`:369 | **无人清理**（`unload` 也不清），纯内存 | 只影响内存占用，不落库、不影响玩法 |
 | `_keyword_hits` | `on_keyword`:946 | **无人清理** | 仅测试与观测用 |
 | `mg_daily.plays` | `bump_daily`:247 | 跨日自然失效（主键含 day） | 达到 5 次时不写库、转 `need_agent` |
@@ -496,7 +487,7 @@ flowchart TD
 * **`add_bottle` 的新瓶 id 是「表里 id 最大的行」**（`service.py:319`），
   并发下可能取到别人的 id；它只用于内部返回值，不参与业务判断，但不要拿它当审计依据。
 * **`apply_points` 与 `add_score` 语义不同**：前者是给外部的安全写入口（整笔生效/整笔不生效），
-  后者无任何保护；本插件内部一律用 `add_score`，因为它只写正分。
+  后者无任何保护；成语接龙使用 `record_chengyu_step` 在同一事务内加分并记流水。
 * **`streak` 在查询接口里等于「今天签到行的 streak」**：今天没签到就是 0，
   哪怕昨天已经连签 5 天；不要把它当成「历史最长连续」。
 * **抽签权重和不是 100**：开凶兆后是 111，`pick_level` 用累计权重比较，本身没问题；
@@ -504,7 +495,7 @@ flowchart TD
 * **成语接龙超时不主动关局**：没有定时器，`active_session` 只在被调用时判过期；
   `_closed_sessions` 与 `_keyword_hits` 只增不减，长跑进程里是缓慢的内存增长。
 * **`deliver_card` 的纯文本回落有两个消费口径**：漂流瓶会把它发给用户，
-  成语接龙把它丢掉（用户只看到 agent 的话）。改这块时别把「有返回值」当成「用户看得到」。
+  成语接龙把进度和规则放进命令回复背景。改这块时别把「有返回值」当成「用户看得到」。
 * **签到 / 抽签的命令通道不发降级文本**：渲染失败时用户只看到 agent 的回复，
   这是刻意的（`games/checkin.py:195`、`games/fortune.py:230` 的 `sync_reply` 语义），
   不要照抄 `bottle` 的降级写法以为它坏了。
@@ -517,5 +508,5 @@ flowchart TD
   「命令没反应」的第一排查点在这里，不在本插件。
 * **命令返回 `None` 表示「已自行发图，不要再发文本」**（`commands/service.py:207`）：
   漂流瓶成功出图时走的就是这条；把返回值改成空串会让用户收到一条空消息。
-* **关局理由只有内存留痕**（`timeout` / `stopped` / `reached` / `steps_exhausted`），
+* **关局理由只有内存留痕**（`timeout` / `stopped` / `steps_exhausted`），
   不写数据库；要统计「多少局超时」需要先把它落库。

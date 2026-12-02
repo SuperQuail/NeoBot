@@ -39,6 +39,7 @@ dependencies = [
     "pikepdf>=9.0,<11",
     "playwright>=1.55.0,<2",
     "pypdf>=6.7,<7",
+    "pypinyin>=0.55,<0.56",
     "python-docx>=1.1.0,<2",
     "qrcode>=8,<9",
     "python-dotenv>=1.2.2,<2",

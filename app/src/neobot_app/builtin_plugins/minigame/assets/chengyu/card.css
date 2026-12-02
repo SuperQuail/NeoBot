@@ -1,0 +1,194 @@
+@font-face {
+  /* GB2312 一级字与卡片文案的霞鹜文楷子集，授权见 LICENSE-WenKai.txt。 */
+  font-family: ChengyuKai;
+  src: url(chengyu-kai.woff2) format("woff2");
+}
+@font-face {
+  font-family: ChengyuFallback;
+  src: url(FusionPixel8px-zh_hans.woff2) format("woff2");
+}
+* { box-sizing: border-box; }
+body, p, h1, h2, ol, dl, dd { margin: 0; }
+body { padding: 0; }
+.card {
+  --ink: #4e3929;
+  --muted: #715a43;
+  --seal: #8c2c20;
+  --body-font: "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC",
+    SimSun, ChengyuKai, "Noto Sans CJK SC", "WenQuanYi Micro Hei", ChengyuFallback, serif;
+  --node-pending: url(09a_node_pending.webp);
+  --node-active: url(09b_node_active.webp);
+  --node-done: url(09c_node_done.webp);
+  width: 720px;
+  min-height: 676px;
+  padding: 0 18px 23px;
+  background: #efe4cc url(01_bg_parchment.webp) center / 100% 100% no-repeat;
+  color: var(--ink);
+  font: 16px/1.35 var(--body-font);
+}
+header {
+  position: relative;
+  height: 101px;
+  background: url(03a_badge_jie.webp) right 6px top 19px / 56px 56px no-repeat,
+    url(02_header_divider.webp) center bottom 3px / 668px 14px no-repeat;
+}
+h1 {
+  position: absolute;
+  left: 3px;
+  top: 13px;
+  width: 200px;
+  height: 50px;
+  color: transparent;
+  background: url(14_title_chengyu_lockup.webp) left center / contain no-repeat;
+}
+header p { position: absolute; left: 11px; bottom: 18px; color: var(--muted); }
+.chengyu-scroll {
+  height: 163px;
+  position: relative;
+  background: url(04_scroll_banner.webp) center / 100% 100% no-repeat;
+}
+.chengyu-brush {
+  position: absolute;
+  left: 19px;
+  top: -5px;
+  width: 105px;
+  height: 115px;
+  background: url(05_brush_calligraphy.webp) center / contain no-repeat;
+}
+.inscription {
+  position: absolute;
+  inset: 27px 138px 39px;
+  display: flex;
+  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  color: var(--seal);
+}
+.chengyu-word, .chengyu-seal {
+  font-family: "STXingkai", "STKaiti", KaiTi, "Kaiti SC", "FandolKai", "AR PL UKai CN", ChengyuKai, var(--body-font);
+}
+.chengyu-word {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 34px;
+  letter-spacing: 0.06em;
+}
+.inscription small { color: var(--muted); letter-spacing: 0.15em; }
+.inscription small:empty { display: none; }
+.chengyu-seal {
+  position: absolute;
+  left: 531px;
+  top: 43px;
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+  color: #fff3db;
+  font-size: 29px;
+}
+.chengyu-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url(06a_seal_tail_blank.webp) center / contain no-repeat;
+  z-index: -1;
+}
+.chengyu-seal { isolation: isolate; }
+.opening-seal::before { background-image: url(06b_seal_tail_dragon.webp); }
+.chengyu-progress {
+  position: relative;
+  margin-top: -15px;
+  height: 122px;
+  background: url(07_card_progress.webp) center / 100% 100% no-repeat;
+}
+.progress-labels {
+  position: absolute;
+  inset: 24px 28px auto;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: baseline;
+  color: var(--muted);
+  font-size: 14px;
+}
+.progress-labels strong { font-size: 17px; color: var(--seal); }
+.progress-labels span:last-child { text-align: right; }
+.track {
+  position: absolute;
+  inset: 68px 53px auto;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: url(08a_progress_track.webp) center / 100% 14px no-repeat;
+}
+.track::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url(08b_progress_track_fill.webp) center / 100% 14px no-repeat;
+  clip-path: inset(0 calc(100% - var(--progress)) 0 0);
+}
+.node {
+  position: relative;
+  width: 0;
+  height: 0;
+}
+.node::before {
+  content: "";
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 34px;
+  height: 34px;
+  background: var(--node-pending) center / contain no-repeat;
+}
+.node.done::before { background-image: var(--node-done); }
+.node.active::before { background-image: var(--node-active); }
+.track:has(.node:only-child) { justify-content: center; background: none; }
+.track:has(.node:only-child)::before { display: none; }
+.stats { margin-top: -7px; display: flex; }
+.stats div {
+  flex: 1;
+  height: 84px;
+  padding: 18px 26px;
+  color: var(--muted);
+  font-size: 14px;
+  background: url(10_card_stat.webp) center / 100% 100% no-repeat;
+}
+.stats b { display: block; font-size: 23px; color: var(--ink); }
+.stats div:first-child b, dl div:last-child dd { color: var(--seal); }
+.stats div:nth-child(2) b { color: #387147; }
+.rules {
+  margin-top: -6px;
+  padding: 19px 28px 23px;
+  background: url(11_card_rules.webp) center / 100% 100% no-repeat;
+}
+h2 {
+  padding-left: 19px;
+  font-size: 16px;
+  background: url(13_bullet_seal.webp) left center / 16px no-repeat;
+}
+dl > div, .history {
+  display: grid;
+  grid-template-columns: 38% 1fr;
+  align-items: center;
+  min-height: 40px;
+}
+dl > div + div, .history {
+  background: url(12_divider_ornament.webp) center top / 100% 8px no-repeat;
+}
+dt, .history b { color: var(--muted); font-weight: normal; }
+dd { font-weight: 600; }
+.history { grid-template-columns: 80px 1fr; padding-top: 6px; font-size: 14px; }
+.history ol { display: flex; flex-wrap: wrap; gap: 2px 0; list-style: none; padding: 0; }
+.history li { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history li + li::before { content: "→"; padding: 0 5px; color: var(--muted); }
+footer {
+  margin: 1px 12px 0;
+  padding-left: 17px;
+  font-size: 14px;
+  color: var(--muted);
+  background: url(13_bullet_seal.webp) left 3px / 13px no-repeat;
+}

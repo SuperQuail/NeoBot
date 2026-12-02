@@ -139,20 +139,47 @@ async def _tool_help(game: str = "") -> str:
     "chengyu_submit",
     package="chengyu",
     description=(
-        "成语接龙记一步：**不校验内容**（是否算成语、接不接得上、是否重复都由你判断），"
-        "只把 word 记入本局流水、计一步、按配置 +1 分，并返回进度（第 k/N 条）。"
-        "单局最多 10 步、每条 60 秒，用满步数或超时即结束本局；达成目标 N 额外 +N。"
+        "先确认玩家提交的是成语，再提交当前玩家实际说的词。"
+        "session_id 要从本次报词的游戏背景原样复制；缺失时请玩家重新发送 /mg 成语接龙 <成语>。"
+        "上一词末字与本词首字须在各自成语中同音同调。无法确定时请玩家换词。"
     ),
+    parameters={
+        "properties": {
+            "session_id": {"type": "string", "description": "本次报词背景中程序给出的局号"},
+            "word": {"type": "string", "description": "玩家提交的完整成语"},
+            "previous_word": {"type": "string", "description": "当前接续的上一条成语，开局首条留空"},
+            "previous_tail": {"type": "string", "description": "上一词末字在该成语里的拼音，带数字声调，如 chang2"},
+            "current_head": {"type": "string", "description": "本词首字在该成语里的拼音，带数字声调，如 zhang3"},
+        },
+        "required": ["word", "session_id"],
+    },
 )
-async def _tool_chengyu_submit(word: str, user_id: str = "", user_name: str = "") -> str:
+async def _tool_chengyu_submit(
+    word: str,
+    session_id: str = "",
+    previous_word: str = "",
+    previous_tail: str = "",
+    current_head: str = "",
+    pipeline_key: str = "",
+    _requester_id: int | str = "",
+) -> str:
     runtime = _runtime()
     game: Any = runtime.game_by_id("chengyu")
     if game is None:
         return "小游戏未启用「成语接龙」玩法（插件配置 enabled_games 不含 chengyu）。"
-    request = runtime.tool_request(user_id=user_id, user_name=user_name, game="chengyu")
-    if request is None:
-        return runtime.NEED_IDENTITY_HINT
-    result = await game.submit(request, str(word if word is not None else ""))
+    # 回复执行器注入当前消息的会话与用户，两个同时进行的接龙可以独立记分和回图。
+    kind, _, conv_id = pipeline_key.partition(":")
+    if kind not in {"group", "private"} or not conv_id or not _requester_id:
+        return "缺少本次提交的会话或玩家，请玩家在当前会话发送 /mg 成语接龙 <成语>。"
+    request = runtime.command_request(None, user_id=_requester_id, user_name="", kind=kind, conversation_id=conv_id)
+    result = await game.submit(
+        request,
+        word,
+        session_id=session_id,
+        previous_word=previous_word,
+        previous_tail=previous_tail,
+        current_head=current_head,
+    )
     return result or "已记录。"
 
 

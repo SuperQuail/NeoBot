@@ -69,6 +69,14 @@ class _PluginKeywordsMixin:
             user_name=user_name,
             text=text.strip(),
         )
+        if game_id == "chengyu":
+            session = self.chengyu_sessions.get(f"{kind}:{conversation_id}")
+            if session is None or session.expired(self.monotonic()):
+                guidance += "\n请玩家发送 /mg 成语接龙 开始新局。"
+            elif session.awaiting_continue:
+                guidance += "\n本轮已达标，请玩家发送 /mg 成语接龙 继续。"
+            else:
+                guidance += "\n" + session.judgment_context
         self.emit_intent(ctx, background=guidance, game_id=game_id)
         return guidance
 

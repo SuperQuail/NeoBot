@@ -85,13 +85,13 @@ class MinigameConfig(BaseModel):
         default=10,
         ge=1,
         le=1000,
-        description="单局成语接龙最多步数（用满即结束本局）。",
+        description="每轮成语接龙最多步数（用满仍未达标则结束整局）。",
     )
     chengyu_step_timeout_seconds: int = Field(
         default=60,
         ge=1,
         le=86_400,
-        description="成语接龙每条提交的时限（秒）。",
+        description="成语接龙提交或达标后续轮的时限（秒）。",
     )
     fortune_include_bad_luck: bool = Field(
         default=False,
