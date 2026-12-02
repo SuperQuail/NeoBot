@@ -1,4 +1,4 @@
-"""开播/下播通知：渲染卡片图片 -> 官方图文卡片（或 OneBot 链接文本） -> 可选 AI 回复。
+"""开播/下播通知：渲染卡片图片 -> 开播再补官方图文卡片（或 OneBot 链接文本） -> 可选 AI 回复。
 
 为什么不用官方 Markdown 卡片：
 实测把渲染图上传成 qqbot-media 素材再嵌进 Markdown，客户端会把图片平铺成碎块；
@@ -135,12 +135,15 @@ def build_agent_prompt(
     if kind == EVENT_LIVE:
         action = "开播了"
         tail = "你已经把开播卡片发到群里了，不需要再重复通知一次。"
+        room_line = f"直播间：{live_room_page_url(room_id)}\n"
     else:
         action = "下播了"
         tail = "你已经把下播卡片发到群里了，不需要再重复通知一次。"
+        # 下播不附直播间链接：提示词里也不给，免得 agent 顺口把它发出来。
+        room_line = ""
     return (
         f"[系统通知] 主播「{name}」{action}：{title or "（无标题）"}\n"
-        f"直播间：{live_room_page_url(room_id)}\n"
+        f"{room_line}"
         f"{tail}你可以选择说一句合适的话，也可以什么都不说。"
     )
 
@@ -413,17 +416,21 @@ class Notifier:
 
 
     async def _send_image(self, group_id: int | str, data: bytes) -> bool:
+        """发卡片图片；异常或适配器返回 failed 都算没发出去（下播据此决定是否补文本）。"""
         try:
-            await self._ctx.send_image(
+            result = await self._ctx.send_image(
                 self._conversation(group_id),
                 data=data,
                 filename=CARD_FILENAME,
                 proactive=True,
             )
-            return True
         except Exception as exc:
             log_at(self._logger, "warning", f"发送卡片失败 (群 {group_id}): {exc!r}")
             return False
+        if getattr(result, "status", None) == "failed":
+            log_at(self._logger, "warning", f"发送卡片失败 (群 {group_id}): 适配器返回 failed")
+            return False
+        return True
 
     async def _send_text(self, group_id: int | str, text: str) -> None:
         try:
