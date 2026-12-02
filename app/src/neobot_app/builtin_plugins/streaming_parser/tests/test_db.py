@@ -360,19 +360,52 @@ class TestNotifierIntegration:
         assert ctx.sent_messages == []
         assert ctx.sent_texts == [('100', 'https://live.bilibili.com/10', True)]
 
-    async def test_live_end_uses_live_end_label(self, database):
+    async def test_live_end_sends_only_card_on_official(self, database):
+        """下播不再附直播间链接：官方通道也不发图文卡片（它的 url 就是直播间链接）。"""
         async with database.transaction() as session:
             await pdb.upsert_subscription(
                 session, group_id=100, room_id=10, name='甲', push_live_end=True
             )
         ctx = FakeCtx(adapter=FakeAdapter(('official',)))
+        renderer = FakeRenderer()
+        notifier = build_notifier(database, ctx, renderer=renderer)
+
+        await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
+
+        assert ctx.events == ['image']
+        assert ctx.sent_messages == []
+        assert ctx.sent_texts == []
+        assert renderer.calls[0][0]['status_text'] == '下播了'
+
+    async def test_live_end_sends_only_card_on_onebot(self, database):
+        async with database.transaction() as session:
+            await pdb.upsert_subscription(
+                session, group_id=100, room_id=10, name='甲', push_live_end=True
+            )
+        ctx = FakeCtx(adapter=FakeAdapter(('onebot',)))
         notifier = build_notifier(database, ctx)
 
         await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
 
-        assert ctx.events == ['image', 'message']
-        content = ctx.sent_messages[0][1][0]['data']
-        assert content['title'] == '甲 下播了'
+        assert ctx.events == ['image']
+        assert ctx.sent_texts == []
+        assert ctx.sent_messages == []
+
+    async def test_live_end_render_failure_falls_back_to_text_without_link(self, database):
+        async with database.transaction() as session:
+            await pdb.upsert_subscription(
+                session, group_id=100, room_id=10, name='甲', push_live_end=True
+            )
+        ctx = FakeCtx(adapter=FakeAdapter(('onebot',)))
+        notifier = build_notifier(database, ctx, renderer=FakeRenderer(data=None))
+
+        await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
+
+        assert ctx.events == ['text']
+        assert len(ctx.sent_texts) == 1
+        text = ctx.sent_texts[0][1]
+        assert '下播了' in text and '甲' in text
+        assert 'live.bilibili.com' not in text
 
     async def test_render_failure_still_sends_tuwen_on_official(self, database):
         async with database.transaction() as session:
