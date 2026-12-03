@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "version": "2.1.1",
-  "created_at": "2026-12-01T04:52:40.769959024Z",
+  "version": "2.1.2",
+  "created_at": "2026-12-03T05:20:21.924683163Z",
   "mode": "pr",
-  "fingerprint": "sha256:4c554b7c538ec6854ab0f1d0846bf8ba2fbf9b495cb21a65d7dada605c5bc941",
+  "fingerprint": "sha256:10066512c2500ee8c801872519cb176c325a518be693431e242456b689109df3",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,95 +17,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-01T04:52:40.769959545Z"
+    "at": "2026-12-03T05:20:21.924683694Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "2.1.0",
-      "next": "2.1.1",
+      "current": "2.1.1",
+      "next": "2.1.2",
       "bump": "patch",
-      "tag": "v2.1.1",
+      "tag": "v2.1.2",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "2.1.1",
-      "tag": "v2.1.1",
-      "previous_tag": "v2.1.0",
+      "version": "2.1.2",
+      "tag": "v2.1.2",
+      "previous_tag": "v2.1.1",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -120,30 +120,17 @@
   ],
   "changes": [
     {
-      "file": ".changes/credential-requester-openid.md",
-      "type": "fix",
-      "scope": "credentials",
+      "file": ".changes/offline-no-link.md",
+      "type": "feat",
+      "scope": "streaming-parser",
       "bump": "patch",
       "packages": [
         "python@neobot-app"
       ],
-      "body": "凭据申请记录申请者身份时不再强制转成数字：官方 openid 用户无需先绑定 QQ 也能正常申请，`requester_id` 按字符串保存（仅用于审计，不参与授权判定）。",
-      "commit": "34a9ced8b8d8dcd6d64f924f30733f043c00e245",
-      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/34a9ced8b8d8dcd6d64f924f30733f043c00e245",
-      "author": "ABPolaris"
-    },
-    {
-      "file": ".changes/model-api-retry.md",
-      "type": "fix",
-      "scope": "chat",
-      "bump": "patch",
-      "packages": [
-        "python@neobot-chat"
-      ],
-      "body": "模型调用在 HTTP 429 限流或非流式聊天返回空 choices 数组时按退避策略重试。含首次请求共尝试至多三次，鉴权失败立即返回。",
-      "commit": "346ecb99d8d7024c5e7148a4b08dcaa99cb36311",
-      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/346ecb99d8d7024c5e7148a4b08dcaa99cb36311",
-      "author": "momomiso"
+      "body": "下播通知不再附直播间链接：只发渲染卡片，官方通道也不再发图文卡片（其 url 即直播间链接）；卡片没发出去时补一条不含链接的纯文本。开播通知与 `/直播状态` 预览不变。",
+      "commit": "b000d742aa5a5bdbf8e8bec5d1dee06a2fc84bc2",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/b000d742aa5a5bdbf8e8bec5d1dee06a2fc84bc2",
+      "author": "Tang-Tian-dev"
     }
   ],
   "qegg": {
