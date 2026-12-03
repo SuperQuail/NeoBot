@@ -1,7 +1,20 @@
 """群友对弈的报名和席位顺序。会话锁由成语接龙入口持有。"""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from math import ceil
+from typing import TYPE_CHECKING
+
+from .utils import _sender_names
+
+if TYPE_CHECKING:
+    from ..games import GameRequest
+
+
+def signup_name(request: GameRequest) -> str:
+    card, nickname = _sender_names(getattr(request.command_ctx, "message", None))
+    return card.strip() or nickname.strip() or request.user_name.strip()
 
 
 @dataclass

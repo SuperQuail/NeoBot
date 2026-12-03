@@ -3,7 +3,7 @@ flow: 11-minigame
 covers:
   - app/src/neobot_app/builtin_plugins/minigame/
 verified_against: 060ef1b9
-verified_hash: 4bc9e00b0dbb
+verified_hash: 581c1cbbdabb
 ---
 
 # 11 小游戏：命令/关键词/工具三入口 · 认人窗口 · 积分账户 · 卡片渲染与降级

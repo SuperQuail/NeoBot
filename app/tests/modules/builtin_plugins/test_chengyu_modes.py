@@ -50,7 +50,9 @@ async def test_group_game_rejects_bot_words_and_switching_mid_game(arena):
     assert "已报名" in arena.replies[-1]
     await arena.send("/mg 成语接龙 开始", user_id=OTHER)
     assert "只有发起者" in arena.replies[-1]
-    await arena.send("/mg 成语接龙 加入", user_id=STRANGER, name="小林")
+    third = make_message("/mg 成语接龙 加入", user_id=STRANGER, name="小林")
+    third.sender.card = "  "
+    await arena.service.handle_message(third, kind="group", queue_key="888")
     opening = await arena.send("/mg 成语接龙 开始")
     assert "轮到「小明」接龙" in opening.background
     await arena.send("/mg 成语接龙 加入", user_id=9999)

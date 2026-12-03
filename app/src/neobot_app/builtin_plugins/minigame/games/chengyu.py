@@ -8,7 +8,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from ..parts.chengyu_reading import check_link
-from ..parts.chengyu_table import ChengyuTable
+from ..parts.chengyu_table import ChengyuTable, signup_name
 from . import Game, GameRequest
 from .bottle import split_head
 
@@ -293,7 +293,7 @@ class ChengyuGame(Game):
                 return "未能识别玩家，请在当前会话重新发送命令。"
             if head in ("加入", "报名") and not rest:
                 if session and session.table:
-                    return session.table.join(player, request.user_name)
+                    return session.table.join(player, signup_name(request))
                 return "当前没有可加入的群友对弈。请在群聊发送 /mg 成语接龙 群友对弈 发起报名。"
             if session and mode and session.mode != mode:
                 return f"当前正在进行{session.mode}。请先结束本局，再开启{mode}。"
@@ -371,9 +371,7 @@ class ChengyuGame(Game):
         now = request.runtime.monotonic()
         mode = mode or (GROUP_MODE if request.kind == "group" else AI_MODE)
         session = ChengyuSession(
-            table=ChengyuTable({str(request.user_id): request.user_name.strip()}, now + 300)
-            if mode == GROUP_MODE
-            else None,
+            table=ChengyuTable({str(request.user_id): signup_name(request)}, now + 300) if mode == GROUP_MODE else None,
             conversation_id=str(request.conversation_id),
             target=self._draw_target(request),
             max_steps=int(getattr(config, "chengyu_max_steps", DEFAULT_MAX_STEPS)),
