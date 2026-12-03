@@ -82,7 +82,7 @@ def render_chengyu_html(card: ChengyuCard) -> str:
 <html lang="zh-CN"><head><meta charset="utf-8"><title>{escape(card.title)}</title>
 <style>{_stylesheet()}</style></head><body><main class="card">
 <header><h1>{escape(card.title)}</h1>
-<p>第 {int(card.round_number)} 轮　·　{progress}　·　{escape(card.status)}</p></header>
+<p>{escape(card.subtitle)}</p></header>
 <section class="chengyu-scroll"><i class="chengyu-brush"></i>
 <div class="inscription"><strong class="chengyu-word">{escape(scroll_word)}</strong>
 <small>{context}</small></div>{seal}</section>

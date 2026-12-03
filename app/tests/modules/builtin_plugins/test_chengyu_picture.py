@@ -9,7 +9,7 @@ from bs4 import BeautifulSoup
 import pytest
 
 from neobot_app.builtin_plugins.minigame.parts.chengyu_picture import render_chengyu_html
-from test_minigame_plugin import FakeScreenshots, build, submit_idiom
+from test_minigame_plugin import FakeScreenshots, build, open_chengyu_group, submit_idiom
 
 
 def picture(**overrides):
@@ -27,7 +27,11 @@ def picture(**overrides):
         "word_pending": "",
         "footer": "",
     }
-    return BeautifulSoup(render_chengyu_html(SimpleNamespace(**(data | overrides))), "html.parser")
+    data.update(overrides)
+    data["subtitle"] = (
+        f"群友对弈 · 第 {data['round_number']} 轮 · 第 {data['steps']}/{data['target']} 条 · {data['status']}"
+    )
+    return BeautifulSoup(render_chengyu_html(SimpleNamespace(**data)), "html.parser")
 
 
 @pytest.mark.parametrize(("target", "steps"), [(1, 0), (6, 3), (10, 10), (100, 41)])
@@ -66,7 +70,7 @@ async def test_failed_image_receipt_preserves_open_submit_and_stop_text(tmp_path
     harness = await build(tmp_path, screenshots=FakeScreenshots())
     monkeypatch.setattr(harness.ctx, "send_image", AsyncMock(return_value={"status": "failed"}))
     try:
-        opening = await harness.send("/mg 成语接龙")
+        opening = await open_chengyu_group(harness)
         assert "本轮每条 +1 分" in opening.background
         accepted = await submit_idiom(harness, "一技之长")
         assert "本轮词录：一技之长" in accepted

@@ -150,6 +150,9 @@ async def _tool_help(game: str = "") -> str:
             "previous_word": {"type": "string", "description": "当前接续的上一条成语，开局首条留空"},
             "previous_tail": {"type": "string", "description": "上一词末字在该成语里的拼音，带数字声调，如 chang2"},
             "current_head": {"type": "string", "description": "本词首字在该成语里的拼音，带数字声调，如 zhang3"},
+            "ai_word": {"type": "string", "description": "仅 AI 对弈填写：AI 接在玩家词后的一个新成语"},
+            "word_tail": {"type": "string", "description": "AI 对弈时玩家词末字在词中的带调数字拼音"},
+            "ai_head": {"type": "string", "description": "AI 接词首字在词中的带调数字拼音"},
         },
         "required": ["word", "session_id"],
     },
@@ -162,6 +165,9 @@ async def _tool_chengyu_submit(
     current_head: str = "",
     pipeline_key: str = "",
     _requester_id: int | str = "",
+    ai_word: str = "",
+    word_tail: str = "",
+    ai_head: str = "",
 ) -> str:
     runtime = _runtime()
     game: Any = runtime.game_by_id("chengyu")
@@ -179,6 +185,9 @@ async def _tool_chengyu_submit(
         previous_word=previous_word,
         previous_tail=previous_tail,
         current_head=current_head,
+        ai_word=ai_word,
+        word_tail=word_tail,
+        ai_head=ai_head,
     )
     return result or "已记录。"
 

@@ -24,9 +24,16 @@ async def board(tmp_path, monkeypatch):
         await harness.close()
 
 
+async def playing(game, request):
+    await game.run(request)
+    await game.run(replace(request, raw_args="加入", user_id=123))
+    await game.run(replace(request, raw_args="开始"))
+    return game.active_session(request)
+
+
 async def test_missing_session_id_cannot_score_an_opening_word(board):
     _, game, request = board
-    session = game.start_session(request)
+    session = await playing(game, request)
     result = await game.submit(request, "一见钟情")
     assert "/mg 成语接龙 <成语>" in result
     assert session.steps == 0 and await request.service.count_records() == 0
@@ -34,7 +41,7 @@ async def test_missing_session_id_cannot_score_an_opening_word(board):
 
 async def test_keyword_judgment_uses_active_chat_only(board):
     harness, game, request = board
-    session = game.start_session(request)
+    session = await playing(game, request)
     event = {"raw_message": "接龙：一见钟情", "user_id": USER, "group_id": 888}
     assert session.judgment_context in harness.plugin.on_keyword(None, event)
     assert session.session_id not in harness.plugin.on_keyword(None, dict(event, group_id=999))
@@ -46,7 +53,7 @@ async def test_keyword_judgment_uses_active_chat_only(board):
 @pytest.mark.parametrize("previous_word", ["", "一见钟情"])
 async def test_delayed_judgment_cannot_score_in_replacement_game(board, end, previous_word):
     harness, game, request = board
-    old = game.start_session(request)
+    old = await playing(game, request)
     old.target = 3
     if previous_word:
         await game.submit(request, previous_word, session_id=old.session_id)
@@ -54,7 +61,7 @@ async def test_delayed_judgment_cannot_score_in_replacement_game(board, end, pre
         await game.stop(request)
     else:
         harness.mono.advance(61)
-    await game.run(request)
+    await playing(game, request)
     replacement = game.active_session(request)
     replacement.target = 3
     if previous_word:
@@ -80,7 +87,7 @@ async def test_continue_preserves_chain_and_caps_step_score(board):
     harness, game, request = board
     continuation = replace(request, raw_args="继续")
     assert "没有进行中" in await game.run(continuation)
-    await game.run(replace(request, raw_args="开始"))
+    await playing(game, request)
     assert "达成目标后" in await game.run(continuation)
 
     words = ["一见钟情", "情投意合", "合情合理", "礼尚往来"]
@@ -94,7 +101,7 @@ async def test_continue_preserves_chain_and_caps_step_score(board):
             assert (card.round_number, card.step_score) == (index + 1, min(index + 1, 3))
             assert "用过" in await game.submit(request, words[0], session_id=session.session_id)
         result = await game.submit(
-            request,
+            replace(request, user_id=123) if index % 2 else request,
             word,
             session_id=session.session_id,
             previous_word=words[index - 1] if index else "",
@@ -107,14 +114,16 @@ async def test_continue_preserves_chain_and_caps_step_score(board):
         assert "已达标" in await game.submit(request, "来日方长", session_id=session.session_id)
     assert session.words == words
     profile = await request.service.get_profile(USER)
-    assert (profile["score"], profile["plays"], profile["wins"]) == (13, 4, 4)
+    assert (profile["score"], profile["plays"], profile["wins"]) == (6, 2, 2)
+    other = await request.service.get_profile(123)
+    assert (other["score"], other["plays"], other["wins"]) == (7, 2, 2)
     rows = await harness.sql("SELECT score FROM mg_record ORDER BY id")
     assert [row["score"] for row in rows] == [1, 1, 2, 1, 3, 1, 3, 1]
 
 
 async def test_stale_tail_and_simultaneous_submissions_only_score_once(board):
     _, game, request = board
-    session = game.start_session(request)
+    session = await playing(game, request)
     session.target = 2
     await game.submit(request, "一见钟情", session_id=session.session_id)
     for previous_word in (None, "另有其人"):
@@ -135,7 +144,7 @@ async def test_stale_tail_and_simultaneous_submissions_only_score_once(board):
         "current_head": "qing2",
     }
     results = await asyncio.gather(
-        game.submit(request, "情投意合", **kwargs),
+        game.submit(replace(request, user_id=123), "情投意合", **kwargs),
         game.submit(replace(request, user_id=123), "情同手足", **kwargs),
     )
     assert sum("达成目标！" in result for result in results) == 1
@@ -146,7 +155,7 @@ async def test_stale_tail_and_simultaneous_submissions_only_score_once(board):
 
 async def test_waiting_round_expires_without_affecting_another_chat(board):
     harness, game, request = board
-    await game.run(request)
+    await playing(game, request)
     await game.submit(request, "一见钟情", session_id=game.active_session(request).session_id)
     harness.mono.advance(61)
     private = replace(request, kind="private")
@@ -159,13 +168,13 @@ async def test_waiting_round_expires_without_affecting_another_chat(board):
 
 async def test_rejected_reading_leaves_step_clock_and_score_unchanged(board):
     harness, game, request = board
-    session = game.start_session(request)
+    session = await playing(game, request)
     session.target = 3
     await game.submit(request, "一见钟情", session_id=session.session_id)
     submitted_at = session.last_submit_at
     harness.mono.advance(30)
     result = await game.submit(
-        request,
+        replace(request, user_id=123),
         "清心寡欲",
         session_id=session.session_id,
         previous_word="一见钟情",
@@ -181,7 +190,7 @@ async def test_rejected_reading_leaves_step_clock_and_score_unchanged(board):
 
 async def test_failed_ledger_write_can_retry_the_same_submission(board):
     _, game, request = board
-    session = game.start_session(request)
+    session = await playing(game, request)
     service = request.service
     await service._run(
         "CREATE TRIGGER fail_chengyu BEFORE INSERT ON mg_record WHEN NEW.game_id = 'chengyu' "

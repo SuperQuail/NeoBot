@@ -327,7 +327,7 @@ async def test_all_four_cards_carry_their_own_art(tmp_path: Path) -> None:
     try:
         await harness.send("/mg 瓶 丢 今天也要开心")
         bottle_html = screenshots.calls[-1]
-        await harness.send("/mg 成语接龙")
+        await harness.send("/mg 成语接龙 AI对弈")
         chengyu_html = screenshots.calls[-1]
         await harness.send("/mg 签到")
         checkin_html = screenshots.calls[-1]
@@ -422,7 +422,7 @@ async def test_chengyu_word_pending_is_escaped(tmp_path: Path) -> None:
     screenshots = FakeScreenshots()
     harness = await build(tmp_path, screenshots=screenshots)
     try:
-        await harness.send("/mg 成语接龙")
+        await harness.send("/mg 成语接龙 AI对弈")
         await harness.send("/mg 成语接龙 <img src=x onerror=alert(1)>")
         html = screenshots.calls[-1]
 

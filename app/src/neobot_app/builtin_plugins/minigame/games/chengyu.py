@@ -8,6 +8,7 @@ from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from ..parts.chengyu_reading import check_link
+from ..parts.chengyu_table import ChengyuTable
 from . import Game, GameRequest
 from .bottle import split_head
 
@@ -29,13 +30,15 @@ FOOTER_PLAYING = "用上个成语的尾音接下一个成语，读音和声调�
 FOOTER_PENDING = "正在核对成语和首尾读音，通过后计分"
 FOOTER_CLOSED = "本局已结束；超时或未达成不扣分"
 CONTINUE_HINT = "发送 /mg 成语接龙 继续，沿本轮最后一个成语接下一轮。"
+NEW_GAME_HINT = "在群聊发送「/mg 成语接龙 群友对弈」发起报名，或发送「/mg 成语接龙 AI对弈」与 Bot 对弈。"
 JUDGE_HINT = (
     "先确认用户提交的是成语，且本局各轮均未使用。按完整成语的实际语境核对"
     "上个成语末字与新成语首字的普通话读音和声调（同字、多音字也要核对）。"
     "符合规则才调用 minigame__chengyu_submit，传入本次报词背景中的 session_id、word、"
     "previous_word、previous_tail、current_head；"
     "previous_word 填实际上一条，后两项填各自在成语中的带声调拼音，如 li4。"
-    "全局第一条只需传 session_id 和 word。缺少本次报词的局号时，请玩家发送 /mg 成语接龙 <成语>。"
+    "全局第一条不用验证上一词。AI 对弈时每次还需提交自己的应答词和接续读音。"
+    "缺少本次报词的局号时，请玩家发送 /mg 成语接龙 <成语>。"
     "不要让玩家提供局号。以工具返回的结果向用户回报。"
 )
 
@@ -48,6 +51,9 @@ DEFAULT_STEP_TIMEOUT_SECONDS = 60
 
 HELP_TOKENS = ("帮助", "help", "规则", "?")
 STOP_TOKENS = ("stop", "结束", "停止", "退出")
+AI_MODE = "AI 对弈"
+GROUP_MODE = "群友对弈"
+MODE_TOKENS = {"ai": AI_MODE, "ai对弈": AI_MODE, "群友": GROUP_MODE, "群友对弈": GROUP_MODE}
 
 #: 用于 mg_record.game_id 的玩法 id（服务层只用它做聚合）
 GAME_ID = "chengyu"
@@ -71,10 +77,23 @@ class ChengyuSession:
     round_number: int = 1
     round_start: int = 0
     awaiting_continue: bool = False
+    table: ChengyuTable | None = None
+
+    @property
+    def mode(self) -> str:
+        return GROUP_MODE if self.table else AI_MODE
 
     @property
     def steps(self) -> int:
-        return len(self.words) - self.round_start
+        entries = len(self.words) - self.round_start
+        return entries // 2 if self.mode == AI_MODE else entries
+
+    def turn_error(self, player: int | str | None) -> str:
+        if self.table:
+            return self.table.turn_error(str(player), len(self.words))
+        if str(player) != str(self.started_by):
+            return "本局由发起者与 AI 对弈，请让发起者接词。"
+        return ""
 
     @property
     def step_score(self) -> int:
@@ -87,9 +106,18 @@ class ChengyuSession:
     @property
     def judgment_context(self) -> str:
         previous = f"实际上一条是「{self.previous_word}」。" if self.previous_word else "这是全局第一条。"
-        return f"本局 session_id={self.session_id}。{previous}"
+        if self.table:
+            rule = f"群友按报名顺序报词，AI 只裁判，不填 ai_word。{self.table.turn_hint(len(self.words))}"
+        else:
+            rule = (
+                "本局由发起者与 AI 交替报词。核准玩家词后，同一次提交必须用 ai_word 给出你接的成语，"
+                "用 word_tail 填玩家词末字读音、ai_head 填 AI 词首字读音。接词未通过时更正并重试。"
+            )
+        return f"{self.mode}。本局 session_id={self.session_id}。{previous}{rule}"
 
     def expired(self, now: float) -> bool:
+        if self.table and self.table.recruiting:
+            return now >= self.table.deadline
         return (now - self.last_submit_at) > float(self.step_timeout_seconds)
 
     @property
@@ -160,7 +188,11 @@ class ChengyuGame(Game):
     def help_text(self, *, mode: str = "") -> str:
         return (
             "【成语接龙】\n"
-            "用 /mg 成语接龙 开始，群内任何人都可以用 /mg 成语接龙 <成语> 报词。\n"
+            "用 /mg 成语接龙 AI对弈 与 Bot 轮流接词，或用 /mg 成语接龙 群友对弈 让不同群友接词。"
+            "省略模式时群聊默认群友对弈，私聊默认 AI 对弈。用 /mg 成语接龙 <成语> 报词。"
+            "群友局限时 5 分钟报名，用 /mg 成语接龙 加入 占席；至少两人后，"
+            "由发起者用 /mg 成语接龙 开始 锁定名单，按报名顺序循环接词。"
+            "只有玩家报词计步、得分。\n"
             "首个成语自由选择。此后按成语中的实际读法接龙，上一条尾字与下一条首字要同音同调，"
             "可以用不同的字。多音字按各自词义读，整局已经用过的成语不能再用。\n"
             "第 1 轮每条 +1 分，第 2 轮 +2 分，第 3 轮起 +3 分。每轮随机抽取目标条数 N，"
@@ -203,7 +235,7 @@ class ChengyuGame(Game):
         """把一局会话整理成卡片数据（进度第 k/N 条即来自这里）。"""
         return ChengyuCard(
             title=self.name,
-            subtitle=f"{session.progress} · {status}",
+            subtitle=f"{session.mode} · {session.progress} · {status}",
             target=int(session.target),
             steps=int(session.steps),
             max_steps=int(session.max_steps),
@@ -238,24 +270,45 @@ class ChengyuGame(Game):
 
     async def run(self, request: GameRequest) -> str | None:
         head, rest = split_head(request)
+        if head.lower() == "ai" and (rest == "对弈" or rest.startswith("对弈 ")):
+            head, rest = "AI对弈", rest[2:].strip()
         if not rest and head in HELP_TOKENS:
             return self.help_text()
         if not rest and head in STOP_TOKENS:
             return await self.stop(request)
 
         async with self._lock(request):
-            word = (
-                ""
-                if not rest and head in ("", "开始", "继续")
-                else (request.raw_args.strip() or " ".join(request.args))
-            )
+            mode = MODE_TOKENS.get(head.lower())
+            if mode == GROUP_MODE and request.kind != "group":
+                return "群友对弈需要在群聊中开局。私聊可以用 /mg 成语接龙 AI对弈。"
+            word = request.raw_args.strip() or " ".join(request.args)
+            if mode:
+                word = rest
+            elif not rest and head in ("开始", "继续"):
+                word = ""
             had_session = self._session_key(request) in self.sessions(request)
             session = self.active_session(request)
+            player = str(request.user_id or "")
+            if not player:
+                return "未能识别玩家，请在当前会话重新发送命令。"
+            if head in ("加入", "报名") and not rest:
+                if session and session.table:
+                    return session.table.join(player, request.user_name)
+                return "当前没有可加入的群友对弈。请在群聊发送 /mg 成语接龙 群友对弈 发起报名。"
+            if session and mode and session.mode != mode:
+                return f"当前正在进行{session.mode}。请先结束本局，再开启{mode}。"
             if session is None and had_session and word:
-                return "上一局成语接龙已超时，本次提交未记分。发送 /mg 成语接龙 开始新局。"
+                return "上一局成语接龙已超时，本次提交未记分。" + NEW_GAME_HINT
             if not rest and head == "继续":
                 if session is None:
-                    return "当前会话没有进行中的成语接龙。发送 /mg 成语接龙 开始新局。"
+                    return "当前会话没有进行中的成语接龙。" + NEW_GAME_HINT
+                if session.table:
+                    if session.table.recruiting:
+                        return session.table.invitation(request.runtime.monotonic())
+                    if player not in session.table.players:
+                        return "只有本局参赛者可以继续下一轮。"
+                elif denied := session.turn_error(request.user_id):
+                    return denied
                 if not session.awaiting_continue:
                     return f"{session.progress}，达成目标后即可继续下一轮。"
                 session.round_number += 1
@@ -265,19 +318,32 @@ class ChengyuGame(Game):
                 session.awaiting_continue = False
                 status = STATUS_START
             elif session is None:
-                session = self.start_session(request)
+                if request.kind == "group" and head == "开始" and not rest:
+                    return "报名已过期或尚未发起。请发送 /mg 成语接龙 群友对弈 发起报名。"
+                session = self.start_session(request, mode=mode)
                 status = STATUS_START
             else:
                 status = STATUS_PLAYING
+
+            if session.table and session.table.recruiting:
+                if head != "开始" or rest:
+                    return session.table.invitation(request.runtime.monotonic())
+                if denied := session.table.begin(player):
+                    return denied
+                session.last_submit_at = request.runtime.monotonic()
+                status = STATUS_START
 
             if session.awaiting_continue:
                 card = self.session_card(session, status=STATUS_ROUND_DONE, footer=CONTINUE_HINT)
                 hint = CONTINUE_HINT
             elif word:
+                if denied := session.turn_error(request.user_id):
+                    return denied
                 card = self.session_card(session, status=STATUS_PENDING, word_pending=word, footer=FOOTER_PENDING)
                 hint = f"用户提交了「{word}」。{JUDGE_HINT}"
             else:
-                card = self.session_card(session, status=status, footer=FOOTER_PLAYING)
+                footer = session.table.turn_hint(len(session.words)) if session.table else FOOTER_PLAYING
+                card = self.session_card(session, status=status, footer=footer)
                 hint = "说明目标与本轮计分，邀请玩家报一个成语。"
             situation = (
                 f"{session.progress}（{card.status}），目标 {session.target} 条，"
@@ -300,10 +366,14 @@ class ChengyuGame(Game):
             low, high = high, low
         return int(request.runtime.rng().randint(low, high))
 
-    def start_session(self, request: GameRequest) -> ChengyuSession:
+    def start_session(self, request: GameRequest, *, mode: str | None = None) -> ChengyuSession:
         config = request.config
         now = request.runtime.monotonic()
+        mode = mode or (GROUP_MODE if request.kind == "group" else AI_MODE)
         session = ChengyuSession(
+            table=ChengyuTable({str(request.user_id): request.user_name.strip()}, now + 300)
+            if mode == GROUP_MODE
+            else None,
             conversation_id=str(request.conversation_id),
             target=self._draw_target(request),
             max_steps=int(getattr(config, "chengyu_max_steps", DEFAULT_MAX_STEPS)),
@@ -355,6 +425,9 @@ class ChengyuGame(Game):
         previous_word: str | None = None,
         previous_tail: str = "",
         current_head: str = "",
+        ai_word: str = "",
+        word_tail: str = "",
+        ai_head: str = "",
     ) -> str:
         conversation_id = str(request.conversation_id or "").strip()
         if not conversation_id or not str(request.user_id or "").strip():
@@ -366,7 +439,7 @@ class ChengyuGame(Game):
                 return "这次判定缺少有效的本局信息，请玩家重新发送 /mg 成语接龙 <成语>。"
             session = self.active_session(request)
             if session is None:
-                return "当前没有进行中的成语接龙，发送 /mg 成语接龙 开始新局。"
+                return "当前没有进行中的成语接龙。" + NEW_GAME_HINT
             if session.awaiting_continue:
                 return f"第 {session.round_number} 轮已达标。{CONTINUE_HINT}"
             if word in session.words:
@@ -375,9 +448,21 @@ class ChengyuGame(Game):
                 if session.previous_word:
                     return f"请按实际上一条「{session.previous_word}」重新核对读音后再提交。"
                 return "本局还没有上一条，请核对局面后再提交首个成语。"
+            if denied := session.turn_error(request.user_id):
+                return denied
             error = check_link(session.previous_word, word, previous_tail, current_head)
             if error:
                 return error
+            ai_word = ai_word.strip()
+            if session.mode == AI_MODE:
+                if not ai_word:
+                    return "AI 对弈须在 ai_word 中给出接在玩家词后的成语，再提交本回合。"
+                if ai_word == word or ai_word in session.words:
+                    return f"AI 接的「{ai_word}」已在本局用过，请换词后重新提交本回合。"
+                if error := check_link(word, ai_word, word_tail, ai_head):
+                    return f"AI 接词未通过：{error}请更正 AI 接词后重新提交本回合。"
+            elif ai_word:
+                return "群友对弈由玩家接词，请只提交玩家的成语。"
 
             reached = session.steps + 1 == session.target
             bonus = session.target * CHENGYU_WIN_BONUS_RATIO if reached else 0
@@ -388,10 +473,14 @@ class ChengyuGame(Game):
                 bonus=bonus,
             )
             session.words.append(word)
+            if ai_word:
+                session.words.append(ai_word)
             session.participants.add(str(request.user_id))
             session.last_submit_at = request.runtime.monotonic()
             status, footer = STATUS_PLAYING, FOOTER_PLAYING
             result = f"已记录「{word}」，{session.progress}，本条 +{session.step_score} 分。"
+            if ai_word:
+                result += f"AI 接「{ai_word}」。"
             if reached:
                 session.awaiting_continue = True
                 status, footer = STATUS_ROUND_DONE, CONTINUE_HINT
@@ -400,6 +489,9 @@ class ChengyuGame(Game):
                 self.close_session(request, session, reason="steps_exhausted")
                 status, footer = STATUS_DONE, FOOTER_CLOSED
                 result += f"本轮 {session.max_steps} 步已经用满，本局结束。"
+            elif session.table:
+                footer = session.table.turn_hint(len(session.words))
+                result += footer
             card = self.session_card(session, status=status, footer=footer)
             result += f"当前总分 {total}。"
         fallback = await self.deliver_card(request, card)
