@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "version": "2.1.2",
-  "created_at": "2026-12-03T05:20:21.924683163Z",
+  "version": "2.2.0",
+  "created_at": "2026-12-03T06:42:56.881786893Z",
   "mode": "pr",
-  "fingerprint": "sha256:10066512c2500ee8c801872519cb176c325a518be693431e242456b689109df3",
+  "fingerprint": "sha256:63780d03438c308c885a42273ea459b4ebc012fc7c47ed27500fe3e4e2970f3b",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,95 +17,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-03T05:20:21.924683694Z"
+    "at": "2026-12-03T06:42:56.881787374Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "2.1.1",
-      "next": "2.1.2",
-      "bump": "patch",
-      "tag": "v2.1.2",
+      "current": "2.1.2",
+      "next": "2.2.0",
+      "bump": "minor",
+      "tag": "v2.2.0",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "2.1.2",
-      "tag": "v2.1.2",
-      "previous_tag": "v2.1.1",
+      "version": "2.2.0",
+      "tag": "v2.2.0",
+      "previous_tag": "v2.1.2",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -120,17 +120,17 @@
   ],
   "changes": [
     {
-      "file": ".changes/offline-no-link.md",
+      "file": ".changes/minigame-chengyu-rounds.md",
       "type": "feat",
-      "scope": "streaming-parser",
-      "bump": "patch",
+      "scope": "minigame",
+      "bump": "minor",
       "packages": [
         "python@neobot-app"
       ],
-      "body": "下播通知不再附直播间链接：只发渲染卡片，官方通道也不再发图文卡片（其 url 即直播间链接）；卡片没发出去时补一条不含链接的纯文本。开播通知与 `/直播状态` 预览不变。",
-      "commit": "b000d742aa5a5bdbf8e8bec5d1dee06a2fc84bc2",
-      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/b000d742aa5a5bdbf8e8bec5d1dee06a2fc84bc2",
-      "author": "Tang-Tian-dev"
+      "body": "成语接龙支持 AI 对弈和限时组队的群友对弈，按同音同调接词、多轮加分，并用卷轴卡片展示进度与接续字。",
+      "commit": "87219f43cb7acdc50445553d97dd856cc0cfcc77",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/87219f43cb7acdc50445553d97dd856cc0cfcc77",
+      "author": "momomiso"
     }
   ],
   "qegg": {
