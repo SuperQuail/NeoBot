@@ -1,5 +1,15 @@
 # Changelog
 
+<!-- qegg:release 2.2.0 -->
+## v2.2.0 - 2026-12-03
+
+### Features
+
+- [`87219f4`](https://github.com/SuperQuail/NeoBot/commit/87219f43cb7acdc50445553d97dd856cc0cfcc77): 成语接龙支持 AI 对弈和限时组队的群友对弈，按同音同调接词、多轮加分，并用卷轴卡片展示进度与接续字。
+
+**Full Changelog**: https://github.com/SuperQuail/NeoBot/compare/v2.1.2...v2.2.0
+<!-- qegg:release:end -->
+
 <!-- qegg:release 2.1.2 -->
 ## v2.1.2 - 2026-12-03
 
