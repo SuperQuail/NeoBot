@@ -3,7 +3,7 @@ flow: 11-minigame
 covers:
   - app/src/neobot_app/builtin_plugins/minigame/
 verified_against: 060ef1b9
-verified_hash: 581c1cbbdabb
+verified_hash: 8b5f7d1c7d06
 ---
 
 # 11 小游戏：命令/关键词/工具三入口 · 认人窗口 · 积分账户 · 卡片渲染与降级
@@ -362,7 +362,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["/mg 成语接龙"] --> M{"选择对手"}
+    A["/mg 成语接龙"] --> M{"按玩家选房或开局"}
     M -- 群友 --> L["5 分钟内报名，至少两人后由发起者开始"]
     L --> B["锁定席位，按报名顺序循环"]
     B --> C["轮值玩家报词，AI 判断是否为成语"]
@@ -383,6 +383,7 @@ flowchart TD
 ```
 
 * 对局保存在内存中，积分和流水写入 SQLite。重启或卸载会清空进行中的对局。
+* 同一会话保存多个房间，每名玩家在该会话只参加一局。群友报名可以指定房号。工具按完整局号查找本次消息所在会话中的房间，并校验提交者身份。
 * 每个会话单独串行处理提交、续轮及停止。程序在记账成功后才推进词链；并发提交时，后到者需要根据最新尾词重新接。
 * 时限从上一次成功提交或续轮起算，下次交互时检查是否过期。等待续轮同样受时限约束。
 * `/mg stop` 由本局发起者或次级管理员执行。
@@ -424,7 +425,7 @@ flowchart TD
 | 玩法 | 渲染或发送失败时用户看到什么 |
 |---|---|
 | 漂流瓶 | `deliver_card` 返回 `build_card_text`，由命令通道当固定文本发出 |
-| 成语接龙 | 命令判定将纯文本卡片交给 AI；提交工具返回得分和文本卡片，停止命令直接回文本卡片 |
+| 成语接龙 | 开局、续轮和停止直接返回简短文本，报词经 AI 判定后才发送结果卡或对应文本 |
 | 签到 / 抽签 | 命令通道根本不调 `build_card_text`：只出图，文案一律由 agent 说 |
 
 主题随机源是独立的 `_theme_rng`（`__init__.py:210`），**不消耗**玩法随机数
@@ -469,7 +470,7 @@ flowchart TD
 |---|---|---|---|
 | `_latest` 认人记录 | `remember_interaction`:381（命令 :538、关键词 :939） | 无人清理，只被下一次覆盖；过期只在读时判定 | `resolve_user` 认不出人 → 工具回 `NEED_IDENTITY_HINT`，不写库 |
 | `_theme_memo` 主题记忆 | `pick_card_theme`:301（带 cache_key 时） | 超过 64 条 pop 最早插入项；`unload`:275 | 主题解析失败回落 `default`，不影响出图 |
-| `chengyu_sessions` 对局态 | `start_session`:343 | `close_session`:230（timeout / steps_exhausted / stopped）与 `unload`:273 | 过期只在有人再次交互时惰性关局；关局后字典无该会话 |
+| `chengyu_sessions` 对局态 | `start_session` | `close_session`（timeout / steps_exhausted / stopped）与 `unload` | 再次交互时清理过期房间，最后一间关闭后移除该会话 |
 | `_closed_sessions` 关局留痕 | `note_session_closed`:369 | **无人清理**（`unload` 也不清），纯内存 | 只影响内存占用，不落库、不影响玩法 |
 | `_keyword_hits` | `on_keyword`:946 | **无人清理** | 仅测试与观测用 |
 | `mg_daily.plays` | `bump_daily`:247 | 跨日自然失效（主键含 day） | 达到 5 次时不写库、转 `need_agent` |
@@ -500,8 +501,7 @@ flowchart TD
   但 `level_for` 的未知 key 回落是「平」，不是档位表最后一档「凶」。
 * **成语接龙超时不主动关局**：没有定时器，`active_session` 只在被调用时判过期；
   `_closed_sessions` 与 `_keyword_hits` 只增不减，长跑进程里是缓慢的内存增长。
-* **`deliver_card` 的纯文本回落有两个消费口径**：漂流瓶会把它发给用户，
-  成语接龙把进度和规则放进命令回复背景。改这块时别把「有返回值」当成「用户看得到」。
+* 成语接龙开局、续轮和结束时直接出卡，命令负责回送渲染或发送失败时的简短文本。
 * **签到 / 抽签的命令通道不发降级文本**：渲染失败时用户只看到 agent 的回复，
   这是刻意的（`games/checkin.py:195`、`games/fortune.py:230` 的 `sync_reply` 语义），
   不要照抄 `bottle` 的降级写法以为它坏了。

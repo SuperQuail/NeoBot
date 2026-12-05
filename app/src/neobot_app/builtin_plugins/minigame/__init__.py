@@ -29,10 +29,13 @@ from __future__ import annotations
 import random as random
 import re as re
 import time as time
+from typing import TYPE_CHECKING
 from typing import Any as Any
 from typing import Mapping as Mapping
 from neobot_app.message.fast_reply_keywords import register_reply_trigger_keywords as register_reply_trigger_keywords
-from neobot_app.message.fast_reply_keywords import unregister_reply_trigger_keywords as unregister_reply_trigger_keywords
+from neobot_app.message.fast_reply_keywords import (
+    unregister_reply_trigger_keywords as unregister_reply_trigger_keywords,
+)
 from neobot_modloader import Plugin as Plugin
 from neobot_modloader import PluginDatabase as PluginDatabase
 from neobot_modloader.message import Message as Message
@@ -82,6 +85,9 @@ from .parts.plugin_help import _PluginHelpMixin
 from .parts.plugin_keywords import _PluginKeywordsMixin
 from .parts.hooks import bind_runtime as bind_runtime
 
+if TYPE_CHECKING:
+    from .games.chengyu import ChengyuSession
+
 
 class MinigamePlugin(
     _PluginStateMixin,
@@ -105,7 +111,7 @@ class MinigamePlugin(
         self.service: MinigameService | None = None
         self.avatars: AvatarProvider | None = None
         self.games: list[Game] = []
-        self.chengyu_sessions: dict[str, Any] = {}
+        self.chengyu_sessions: dict[str, dict[str, ChengyuSession]] = {}
         self._games_by_id: dict[str, Game] = {}
         self._latest: dict[str, Any] | None = None
         self._closed_sessions: list[dict[str, Any]] = []

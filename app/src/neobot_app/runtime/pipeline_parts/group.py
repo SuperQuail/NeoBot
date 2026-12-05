@@ -52,11 +52,13 @@ class _PipelineGroupMixin:
         # (允许 bot 自己触发,群聊需被 @bot;未命中时消息按普通消息继续走管线)
         command_consumed = False
         command_background: str | None = None
+        command_fallback = ""
         if self._command_service is not None:
             result = await self._command_service.handle_message(message, kind="group", queue_key=queue_key)
             if result is not None and result.consumed:
                 command_consumed = True
                 command_background = result.background
+                command_fallback = getattr(result, "sync_reply_fallback", "")
 
         # 插件消息处理器请求的「交主管线」意图（spec(5) R13/R14）：与命令
         # sync_reply 共用同一条通路 —— 消息照常入队（作为上下文保留），但由
@@ -115,13 +117,15 @@ class _PipelineGroupMixin:
         # sync_reply 命令额外以命令结果为背景触发回复管线
         if command_consumed:
             if command_background or agent_preactivate:
-                self._start_command_sync_reply(
+                started = self._start_command_sync_reply(
                     message=message,
                     queue=self._group_queue,
                     queue_key=queue_key,
                     background=command_background or "",
                     preactivate=agent_preactivate,
                 )
+                if command_fallback and not started:
+                    await self._send_command_fallback(message, queue_key, command_fallback)
             return
 
         # FULL→AT 升级：如果同 msg_id 的 FULL 已经触发过回复（概率命中），
