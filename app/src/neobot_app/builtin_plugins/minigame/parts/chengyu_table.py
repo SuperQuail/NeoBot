@@ -27,11 +27,12 @@ class ChengyuTable:
     def recruiting(self) -> bool:
         return not self.seats
 
-    def invitation(self, now: float) -> str:
+    def invitation(self, now: float, *, room_id: str, host_name: str) -> str:
         remaining = max(0, ceil(self.deadline - now))
         return (
-            f"群友对弈报名中，已报名 {len(self.players)} 人，剩余 {remaining} 秒。"
-            "发送 /mg 成语接龙 加入 报名。至少两人后，由发起者发送 /mg 成语接龙 开始。"
+            f"「{host_name}」发起报名 · 房号 {room_id} · {len(self.players)} 人 · 剩余 {remaining} 秒\n"
+            f"/mg 成语接龙 加入 {room_id}\n"
+            "满 2 人后发起者开局：/mg 成语接龙 开始"
         )
 
     def join(self, player: str, name: str) -> str:

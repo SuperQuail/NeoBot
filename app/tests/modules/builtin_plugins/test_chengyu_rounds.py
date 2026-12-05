@@ -17,7 +17,7 @@ async def board(tmp_path, monkeypatch):
     harness = await build(tmp_path, config=config)
     game = harness.plugin.game_by_id("chengyu")
     request = harness.plugin.command_request(None, user_id=USER, user_name="小明", kind="group", conversation_id="888")
-    monkeypatch.setattr(game, "deliver_card", AsyncMock(return_value=None))
+    monkeypatch.setattr(game, "deliver_card", AsyncMock(wraps=game.deliver_card))
     try:
         yield harness, game, request
     finally:
@@ -92,7 +92,7 @@ async def test_continue_preserves_chain_and_caps_step_score(board):
 
     words = ["一见钟情", "情投意合", "合情合理", "礼尚往来"]
     readings = ["", "qing2", "he2", "li3"]
-    session = harness.plugin.chengyu_sessions["group:888"]
+    session = harness.only_chengyu_session()
     for index, (word, reading) in enumerate(zip(words, readings, strict=True)):
         if index:
             await game.run(continuation)
@@ -147,7 +147,7 @@ async def test_stale_tail_and_simultaneous_submissions_only_score_once(board):
         game.submit(replace(request, user_id=123), "情投意合", **kwargs),
         game.submit(replace(request, user_id=123), "情同手足", **kwargs),
     )
-    assert sum("达成目标！" in result for result in results) == 1
+    assert sum("达标额外 +2 分" in result for result in results) == 1
     assert session.steps == 2
     assert await request.service.points(USER) + await request.service.points(123) == 4
     assert await request.service.count_records() == 3
@@ -201,5 +201,5 @@ async def test_failed_ledger_write_can_retry_the_same_submission(board):
     assert session.steps == 0 and not session.awaiting_continue
     assert await service.points(USER) == 0 and await service.count_records() == 0
     await service._run("DROP TRIGGER fail_chengyu")
-    assert "达成目标" in await game.submit(request, "一见钟情", session_id=session.session_id)
+    assert "达标额外 +1 分" in await game.submit(request, "一见钟情", session_id=session.session_id)
     assert await service.points(USER) == 2 and await service.count_records() == 2

@@ -20,16 +20,17 @@ async def arena(tmp_path):
 
 async def test_ai_game_alternates_and_only_scores_the_human(arena):
     opening = await arena.send("/mg 成语接龙 AI对弈")
-    assert "AI 对弈" in opening.background
-    game = arena.plugin.chengyu_sessions["group:888"]
+    assert not opening.background and "AI 对弈" in arena.screenshots.calls[-1]
+    game = arena.only_chengyu_session()
     assert "发起者" in await submit_idiom(arena, "一见钟情", _requester_id=OTHER, ai_word="情投意合")
     for reply in ("", "一见钟情", "清心寡欲"):
         assert "已记录" not in await submit_idiom(arena, "一见钟情", ai_word=reply)
     assert game.steps == 0 and await arena.plugin.service.count_records() == 0
     first = await submit_idiom(arena, "一见钟情", ai_word="情投意合")
-    assert "AI 接「情投意合」" in first and game.steps == 1
+    assert "结果卡已发送" in first and "情投意合" in arena.screenshots.calls[-1] and game.steps == 1
     assert "用过" in await submit_idiom(arena, "情投意合", "情投意合", ai_word="合情合理")
-    assert "达成目标" in await submit_idiom(arena, "合情合理", "情投意合", ai_word="礼尚往来")
+    assert "结果卡已发送" in await submit_idiom(arena, "合情合理", "情投意合", ai_word="礼尚往来")
+    assert "本轮达标" in arena.screenshots.calls[-1]
     assert game.words == ["一见钟情", "情投意合", "合情合理", "礼尚往来"]
     assert game.steps == 2 and await arena.plugin.service.points(USER) == 4
     await arena.send("/mg 成语接龙 继续")
@@ -39,7 +40,7 @@ async def test_ai_game_alternates_and_only_scores_the_human(arena):
 async def test_group_game_rejects_bot_words_and_switching_mid_game(arena):
     await arena.send("/mg 成语接龙 群友对弈")
     assert "报名" in arena.replies[-1]
-    session = arena.plugin.chengyu_sessions["group:888"]
+    session = arena.only_chengyu_session()
     await arena.send("/mg 成语接龙 开始")
     assert "至少两名" in arena.replies[-1]
     assert "已记录" not in await submit_idiom(arena, "一见钟情")
@@ -54,17 +55,18 @@ async def test_group_game_rejects_bot_words_and_switching_mid_game(arena):
     third.sender.card = "  "
     await arena.service.handle_message(third, kind="group", queue_key="888")
     opening = await arena.send("/mg 成语接龙 开始")
-    assert "轮到「小明」接龙" in opening.background
+    assert not opening.background and "轮到「小明」接龙" in arena.screenshots.calls[-1]
     await arena.send("/mg 成语接龙 加入", user_id=9999)
     assert "锁定" in arena.replies[-1]
     await arena.send("/mg 成语接龙 AI对弈")
-    assert arena.plugin.chengyu_sessions["group:888"] is session
+    assert arena.only_chengyu_session() is session
     assert "已记录" not in await submit_idiom(arena, "一见钟情", ai_word="情投意合")
     scored = await submit_idiom(arena, "一见钟情")
-    assert "已记录" in scored and "轮到「阿青」接龙" in scored
+    assert "结果卡已发送" in scored
     assert "轮到「阿青」接龙" in arena.screenshots.calls[-1]
     assert "已记录" not in await submit_idiom(arena, "情投意合", "一见钟情")
-    assert "达成目标" in await submit_idiom(arena, "情投意合", "一见钟情", _requester_id=OTHER)
+    assert "结果卡已发送" in await submit_idiom(arena, "情投意合", "一见钟情", _requester_id=OTHER)
+    assert "本轮达标" in arena.screenshots.calls[-1]
     assert session.words == ["一见钟情", "情投意合"]
     assert await arena.plugin.service.points(USER) == 1
     assert await arena.plugin.service.points(OTHER) == 3
@@ -75,7 +77,7 @@ async def test_group_game_rejects_bot_words_and_switching_mid_game(arena):
         *(submit_idiom(arena, "合情合理", "情投意合", _requester_id=STRANGER) for _ in range(2))
     )
     assert sum("已记录" in reply for reply in replies) == 1
-    assert any("轮到「小明」接龙" in reply for reply in replies)
+    assert "轮到「小明」接龙" in arena.screenshots.calls[-1]
     assert "已记录" in await submit_idiom(arena, "礼尚往来", "合情合理")
 
 
@@ -108,4 +110,4 @@ async def test_private_chat_defaults_to_ai_and_cannot_open_a_group_lobby(arena):
     await arena.send("/mg 成语接龙 群友对弈", kind="private")
     assert "群聊" in arena.replies[-1] and not arena.plugin.chengyu_sessions
     reply = await arena.send("/mg 成语接龙", kind="private")
-    assert "AI 对弈" in reply.background
+    assert not reply.background and "AI 对弈" in arena.screenshots.calls[-1]
