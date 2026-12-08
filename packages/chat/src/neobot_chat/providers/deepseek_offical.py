@@ -152,8 +152,9 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
     def _normalize_reasoning_effort(value: str | None) -> str | None:
         """标准化思考强度值：映射只在 neobot_chat.reasoning 维护一份。
 
-        DeepSeek 官方接受 low / high / max，minimal / medium / xhigh / ultra
-        由服务端按官方表归并；这里直接复用同一张表，避免与配置层各写一份再次漂移。
+        DeepSeek 官方接受 low / high / max；minimal / medium / xhigh 由 NeoBot 在客户端
+        按官方表归并后下发（ultra 不在 NeoBot 的档位里）。这里直接复用同一张表，
+        避免与配置层各写一份再次漂移。
         """
         if value is None:
             return None

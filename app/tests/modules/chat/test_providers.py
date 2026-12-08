@@ -806,6 +806,29 @@ async def test_deepseek_normalizes_top_level_effort_to_official_levels(configure
     assert payload["reasoning_effort"] == expected
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured", ["ultra", "bogus"])
+async def test_deepseek_drops_unsupported_effort(configured):
+    """不在 NeoBot 档位里的值不下发 reasoning_effort，避免把未知档位发给供应商。"""
+    payload = await _captured_chat_payload(
+        DeepSeekOfficalProvider(
+            api_key="k",
+            model="deepseek-chat",
+            reasoning_effort=configured,
+            extra_body={"__deepseek_thinking_mode__": "true"},
+        ),
+        _OK_CHAT_BODY,
+    )
+    assert "reasoning_effort" not in payload
+
+
+def test_deepseek_effort_map_only_produces_supported_levels():
+    """映射结果必须落在 DEEPSEEK_EFFORTS 里，防止新增档位时漏改支持的集合。"""
+    from neobot_chat.reasoning import DEEPSEEK_EFFORT_MAP, DEEPSEEK_EFFORTS
+
+    assert set(DEEPSEEK_EFFORT_MAP.values()) <= set(DEEPSEEK_EFFORTS)
+
+
 def test_registered_model_forwards_reasoning_effort_to_every_provider():
     """配置层解析好的两个字段必须一路透传到三家 provider。"""
     settings = ModelSettings(reasoning_effort="xhigh", reasoning_effort_format="claude")
