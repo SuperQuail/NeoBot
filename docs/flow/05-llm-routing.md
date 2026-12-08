@@ -8,8 +8,9 @@ covers:
   - packages/chat/src/neobot_chat/models.py
   - packages/chat/src/neobot_chat/providers/
   - packages/chat/src/neobot_chat/schema/exceptions.py
+  - packages/chat/src/neobot_chat/reasoning.py
 verified_against: c7e56e9c
-verified_hash: 97232587f3cd
+verified_hash: 1a9121cbf46a
 ---
 
 # 05 模型路由与降级：角色/编号路由 · 原生视觉回退 · 计费与统计

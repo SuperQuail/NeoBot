@@ -3,11 +3,12 @@ flow: 05b-provider-native-vision
 covers:
   - packages/chat/src/neobot_chat/providers/
   - packages/chat/src/neobot_chat/models.py
+  - packages/chat/src/neobot_chat/reasoning.py
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/bootstrap/_providers.py
 
 verified_against: c7e56e9c
-verified_hash: 8e050f2480df
+verified_hash: 5bbf0d8ee640
 ---
 
 # 05b Provider 实现与原生视觉降级：注册表 · 三种供应商 · 异常契约 · 包装器

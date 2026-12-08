@@ -151,10 +151,8 @@ def _resolve_model_reasoning_effort(
     生图 / TTS 模型没有推理强度概念；非法值或 Claude 系不支持的档位一律记 warning
     后忽略——「配了却不生效」必须能一眼看到，不能静默丢弃。
     """
-    from neobot_app.config.reasoning_effort import (
-        DEEPSEEK_EFFORT_MAP,
-        resolve_reasoning_effort,
-    )
+    from neobot_app.config.reasoning_effort import resolve_reasoning_effort
+    from neobot_chat.reasoning import DEEPSEEK_EFFORT_MAP
     from neobot_app.config.schemas.bot import normalize_model_type
     from neobot_chat.models import _normalize_provider_kind
 

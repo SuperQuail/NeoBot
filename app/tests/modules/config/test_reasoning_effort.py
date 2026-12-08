@@ -182,6 +182,9 @@ def test_schema_metadata_options_labels_and_groups_are_static() -> None:
         ("medium", "deepseek", ("high", "openai")),
         ("xhigh", "deepseek", ("high", "openai")),
         ("xhigh", "DeepSeek-Offical", ("high", "openai")),
+        # ultra 不在 NeoBot 的档位里（面板选不到），DeepSeek 路径按非法值处理，不下发
+        ("ultra", "deepseek", (None, "openai")),
+        ("bogus", "deepseek", (None, "openai")),
         # Claude 系没有 none / minimal 档位：选了视为无效，由调用方告警
         ("none", "anthropic", (None, "claude")),
         ("minimal", "anthropic", (None, "claude")),

@@ -7,16 +7,14 @@ provider（请求体）。取值与中文显示名只写在这里，避免三处
 ``output_config.effort``（Anthropic Messages API 只认后者），用 ``claude:`` 前缀
 在同一个字段里区分——用户选 Claude 系档位时能一眼看出用的是哪套名字。
 
-DeepSeek 官方 Chat Completions 接受 low / high / max（更细档位由服务端映射），
-也没有 Anthropic 的 ``output_config``：档位映射复用 :mod:`neobot_chat.reasoning`，
-provider 与配置层共用同一份实现，加载器只负责告警与日志。
+DeepSeek 官方 Chat Completions 接受 low / high / max（更细档位由 NeoBot 按官方表
+归并后下发），也没有 Anthropic 的 ``output_config``：档位映射复用
+:mod:`neobot_chat.reasoning`，provider 与配置层共用同一份实现，加载器只负责告警与日志。
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, List, Tuple
-
-from neobot_chat.reasoning import DEEPSEEK_EFFORT_MAP, deepseek_effective_effort
 
 #: OpenAI 系 ``reasoning_effort`` 的取值
 OPENAI_EFFORTS: Tuple[str, ...] = (
@@ -96,6 +94,9 @@ def resolve_reasoning_effort(value: str, *, provider_kind: str = "openai") -> Tu
       max→max），保证运行时 settings 里就是真正下发的值；
     - 非法值：返回 (None, 格式)，由调用方记 warning ——「配了却不生效」不能静默。
     """
+    # 延迟导入：配置层在面板/加载器之外（如启动早期）不应连带加载整个 chat 包
+    from neobot_chat.reasoning import deepseek_effective_effort
+
     provider = normalize_effort_provider(provider_kind)
     default_format = "claude" if provider == "anthropic" else "openai"
     text = str(value or "").strip().casefold()
@@ -132,6 +133,8 @@ def describe_reasoning_effort(
     - 思考模式关闭、生图 / TTS 模型都标出不生效原因；
     - 空值 / 无效值分别返回 "" 与「xxx（无效）」。
     """
+    from neobot_chat.reasoning import DEEPSEEK_EFFORT_MAP
+
     provider = normalize_effort_provider(provider_kind)
     text = str(value or "").strip().casefold()
     if not text:
