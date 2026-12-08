@@ -177,13 +177,13 @@ def _resolve_model_reasoning_effort(
         return None, output_format
 
     if provider_kind == "deepseek" and effort:
-        # DeepSeek 只有 high / max：归并过的档位、以及 thinking 关闭时的丢弃，都必须说出来，
+        # DeepSeek 只接受 low / high / max：归并过的档位、以及 thinking 关闭时的丢弃，都必须说出来，
         # 否则「面板显示 low / max，实际下发 high / 根本不发」无从排查。
         configured = str(raw).strip().casefold()
         effective = DEEPSEEK_EFFORT_MAP.get(configured)
         if effective is not None and effective != configured:
             logger.warning(
-                f"模型 {key} 的推理强度 {configured} 在 DeepSeek 官方只支持 high / max，已按 {effective} 处理"
+                f"模型 {key} 的推理强度 {configured} 在 DeepSeek 官方只支持 low / high / max，已按 {effective} 处理"
             )
         thinking_mode = _normalize_deepseek_thinking_mode(
             getattr(getattr(model_config, "settings", None), "deepseek_thinking_mode", "enabled")

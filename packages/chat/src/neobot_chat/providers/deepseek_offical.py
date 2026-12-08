@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from neobot_chat.reasoning import deepseek_effective_effort
 from neobot_chat.providers.base import (
     BaseHTTPProvider,
     apply_reasoning_effort,
@@ -149,20 +150,14 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
 
     @staticmethod
     def _normalize_reasoning_effort(value: str | None) -> str | None:
-        """标准化思考强度值：DeepSeek 只认 high / max，其余档位按档位就近归并。
+        """标准化思考强度值：映射只在 neobot_chat.reasoning 维护一份。
 
-        none / minimal / low / medium 归为 high（关闭思考请用 thinking_mode），
-        xhigh 归为 max，high / max 原样。
+        DeepSeek 官方接受 low / high / max，minimal / medium / xhigh / ultra
+        由服务端按官方表归并；这里直接复用同一张表，避免与配置层各写一份再次漂移。
         """
         if value is None:
             return None
-        if value in {"none", "minimal", "low", "medium"}:
-            return "high"
-        if value == "xhigh":
-            return "max"
-        if value in {"high", "max"}:
-            return value
-        return None
+        return deepseek_effective_effort(value)
 
     @staticmethod
     def _build_tool_call(

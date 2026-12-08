@@ -784,16 +784,16 @@ async def test_openai_top_level_effort_drops_conflicting_output_config_effort():
 @pytest.mark.parametrize(
     ("configured", "expected"),
     [
-        ("none", "high"),
-        ("minimal", "high"),
-        ("low", "high"),
+        ("none", "low"),
+        ("minimal", "low"),
+        ("low", "low"),
         ("medium", "high"),
-        ("xhigh", "max"),
+        ("xhigh", "high"),
         ("high", "high"),
         ("max", "max"),
     ],
 )
-async def test_deepseek_normalizes_top_level_effort_to_high_or_max(configured, expected):
+async def test_deepseek_normalizes_top_level_effort_to_official_levels(configured, expected):
     payload = await _captured_chat_payload(
         DeepSeekOfficalProvider(
             api_key="k",

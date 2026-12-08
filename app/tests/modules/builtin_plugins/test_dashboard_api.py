@@ -927,7 +927,7 @@ async def test_models_view_exposes_options_and_proxy_flag(panel) -> None:
     settings = {field["name"]: field for field in fields["settings"]["fields"]}
     assert settings["deepseek_thinking_mode"]["options"] == ["enabled", "disabled", "random"]
     assert settings["deepseek_thinking_mode"]["options_strict"] is True
-    assert settings["deepseek_reasoning_effort"]["options"] == ["high", "max"]
+    assert settings["deepseek_reasoning_effort"]["options"] == ["low", "high", "max"]
 
 
 async def test_models_view_exposes_reasoning_effort(panel) -> None:
