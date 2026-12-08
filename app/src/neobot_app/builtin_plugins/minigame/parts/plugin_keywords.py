@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 from ..games import find_game
+from ..games.chengyu import NEW_GAME_HINT
 
 from .constants import KEYWORDS, PACKAGE_BASE, _MG_COMMAND_RE
 from .registration import preactivate_for, skill_name_for
@@ -69,6 +70,16 @@ class _PluginKeywordsMixin:
             user_name=user_name,
             text=text.strip(),
         )
+        if game_id == "chengyu":
+            session = self.chengyu_sessions.get(f"{kind}:{conversation_id}")
+            if session is None or session.expired(self.monotonic()):
+                guidance += "\n" + NEW_GAME_HINT
+            elif session.table and session.table.recruiting:
+                guidance += "\n" + session.table.invitation(self.monotonic())
+            elif session.awaiting_continue:
+                guidance += "\n本轮已达标，请玩家发送 /mg 成语接龙 继续。"
+            else:
+                guidance += "\n" + session.judgment_context
         self.emit_intent(ctx, background=guidance, game_id=game_id)
         return guidance
 

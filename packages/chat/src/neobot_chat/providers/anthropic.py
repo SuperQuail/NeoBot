@@ -168,8 +168,7 @@ class AnthropicProvider(BaseHTTPProvider):
         if tools:
             payload["tools"] = self._convert_tools(tools)
 
-        resp = await self._request_with_retry("POST", "/v1/messages", json=payload)
-        data = resp.json()
+        data = await self._request_with_retry("POST", "/v1/messages", json=payload)
         result = self._parse_response(data)
         set_finish_reason(result, normalize_anthropic_stop_reason(data.get("stop_reason")))
 

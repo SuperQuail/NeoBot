@@ -44,6 +44,46 @@ class _ServiceRecordsMixin:
 
     # ── 流水与排行榜（mg_record / mg_profile）────────────────────
 
+    async def record_chengyu_step(
+        self, *, user_id: int | str, conversation_id: str, step_score: int, bonus: int
+    ) -> int:
+        """在同一事务内更新积分并分别记录接词分与达标奖励。"""
+        from sqlalchemy import text
+
+        await self._maybe_cleanup()
+        params = {
+            "uid": str(user_id),
+            "conv": conversation_id,
+            "now": self.now_iso(),
+            "points": step_score + bonus,
+            "win": int(bonus > 0),
+        }
+        async with self._database.transaction() as session:
+            total = await session.scalar(
+                text(
+                    """
+                    INSERT INTO mg_profile (user_id, score, best_score, plays, wins, updated_at)
+                    VALUES (:uid, :points, :points, 1, :win, :now)
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        score = score + excluded.score,
+                        best_score = MAX(best_score, score + excluded.score),
+                        plays = plays + 1, wins = wins + excluded.wins,
+                        updated_at = excluded.updated_at
+                    RETURNING score
+                    """
+                ),
+                params,
+            )
+            scores = [step_score, bonus] if bonus else [step_score]
+            await session.execute(
+                text(
+                    "INSERT INTO mg_record (user_id, game_id, score, conversation_id, created_at) "
+                    "VALUES (:uid, 'chengyu', :score, :conv, :now)"
+                ),
+                [dict(params, score=score) for score in scores],
+            )
+        return int(total)
+
     async def add_record(
         self,
         *,

@@ -1,4 +1,4 @@
-"""开播/下播通知：渲染卡片图片 -> 官方图文卡片（或 OneBot 链接文本） -> 可选 AI 回复。
+"""开播/下播通知：渲染卡片图片 -> 开播再补官方图文卡片（或 OneBot 链接文本） -> 可选 AI 回复。
 
 为什么不用官方 Markdown 卡片：
 实测把渲染图上传成 qqbot-media 素材再嵌进 Markdown，客户端会把图片平铺成碎块；
@@ -14,10 +14,12 @@ EventContext，定时器里必然返回 False。宿主把 reply_orchestrator 注
 会构造一条系统消息并强制走一次回复管线（orchestrator.py:761-863），这正是我们要的。
 
 推送行为矩阵：
-- 官方通道：先发渲染卡片图片消息，再发一条图文卡片（标题=主播 状态，描述=直播标题
+- 开播，官方通道：先发渲染卡片图片消息，再发一条图文卡片（标题=主播 开播了，描述=直播标题
   · 分区 · 人气，url=直播间，pic_url=B 站原始封面）；图文卡片失败补一条纯链接文本；
-- OneBot 通道：先发渲染卡片图片消息，再发一条只含直播间链接的文本；
-- 图片渲染/发送失败：官方仍发图文卡片；OneBot 只发链接文本；
+- 开播，OneBot 通道：先发渲染卡片图片消息，再发一条只含直播间链接的文本；
+- 开播，图片渲染/发送失败：官方仍发图文卡片；OneBot 只发链接文本；
+- 下播（用户要求不附直播间链接）：只发渲染卡片；卡片没发出去时补一条不含链接的纯文本，
+  避免静默丢通知。`/直播状态` 预览仍按开播矩阵两条，方便手动点进直播间；
 - 所有后台推送都带 proactive=True。
 """
 
@@ -53,8 +55,12 @@ def build_fallback_text(
     online: int,
     room_id: int,
     label: str | None = None,
+    include_url: bool = True,
 ) -> str:
-    """渲染不可用时的等价纯文本（供面板预览降级；通知本身只发链接文本）。"""
+    """渲染不可用时的等价纯文本（面板预览降级、下播通知的兜底）。
+
+    ``include_url=False`` 用于下播：不再附直播间链接。
+    """
     label = label or ("开播" if kind == EVENT_LIVE else "下播")
     lines = [f"【{label}】{name}"]
     if title:
@@ -62,7 +68,8 @@ def build_fallback_text(
     extras = [item for item in (area_name, format_online(online) if kind == EVENT_LIVE else "") if item]
     if extras:
         lines.append(" · ".join(extras))
-    lines.append(live_room_page_url(room_id))
+    if include_url:
+        lines.append(live_room_page_url(room_id))
     return "\n".join(lines)
 
 
@@ -128,12 +135,15 @@ def build_agent_prompt(
     if kind == EVENT_LIVE:
         action = "开播了"
         tail = "你已经把开播卡片发到群里了，不需要再重复通知一次。"
+        room_line = f"直播间：{live_room_page_url(room_id)}\n"
     else:
         action = "下播了"
         tail = "你已经把下播卡片发到群里了，不需要再重复通知一次。"
+        # 下播不附直播间链接：提示词里也不给，免得 agent 顺口把它发出来。
+        room_line = ""
     return (
         f"[系统通知] 主播「{name}」{action}：{title or "（无标题）"}\n"
-        f"直播间：{live_room_page_url(room_id)}\n"
+        f"{room_line}"
         f"{tail}你可以选择说一句合适的话，也可以什么都不说。"
     )
 
@@ -170,8 +180,9 @@ def build_card_values(
 class Notifier:
     """把状态跳变变成群里的卡片 / 文字，并可选触发一次 AI 回复。
 
-    推送固定两条消息：先发渲染好的卡片图片；官方通道第二条是原生图文卡片
+    开播推送两条消息：先发渲染好的卡片图片；官方通道第二条是原生图文卡片
     （封面 + 标题/描述 + 可点直播间链接，失败退回纯链接），OneBot 第二条是链接文本。
+    下播推送只发卡片，不附直播间链接（卡片没发出去时补一条不含链接的纯文本）。
     """
 
     def __init__(
@@ -230,18 +241,35 @@ class Notifier:
         style = await self._style_for(group_id)
         card = await self._render_card(subscription, transition, style=style)
         # 用户要求：先发我们的渲染图片（保留 HTML 卡片全部信息），再发官方图文卡片。
+        card_sent = False
         if card is not None:
-            await self._send_image(group_id, card)
-        await self._send_second_message(
-            group_id,
-            name=name,
-            title=snapshot.title,
-            area_name=snapshot.area_name,
-            online=snapshot.online,
-            room_id=transition.room_id,
-            label=label,
-            cover_url=snapshot.cover_url,
-        )
+            card_sent = await self._send_image(group_id, card)
+        if is_live:
+            await self._send_second_message(
+                group_id,
+                name=name,
+                title=snapshot.title,
+                area_name=snapshot.area_name,
+                online=snapshot.online,
+                room_id=transition.room_id,
+                label=label,
+                cover_url=snapshot.cover_url,
+            )
+        elif not card_sent:
+            # 下播不附直播间链接；卡片没发出去时补一条不含链接的纯文本，别让通知静默丢失。
+            await self._send_text(
+                group_id,
+                build_fallback_text(
+                    kind=transition.kind,
+                    name=name,
+                    title=snapshot.title,
+                    area_name=snapshot.area_name,
+                    online=snapshot.online,
+                    room_id=transition.room_id,
+                    label=label,
+                    include_url=False,
+                ),
+            )
         if await self._ai_reply_enabled(group_id, is_live=is_live):
             await self._trigger_ai_reply(subscription, transition)
 
@@ -388,17 +416,21 @@ class Notifier:
 
 
     async def _send_image(self, group_id: int | str, data: bytes) -> bool:
+        """发卡片图片；异常或适配器返回 failed 都算没发出去（下播据此决定是否补文本）。"""
         try:
-            await self._ctx.send_image(
+            result = await self._ctx.send_image(
                 self._conversation(group_id),
                 data=data,
                 filename=CARD_FILENAME,
                 proactive=True,
             )
-            return True
         except Exception as exc:
             log_at(self._logger, "warning", f"发送卡片失败 (群 {group_id}): {exc!r}")
             return False
+        if getattr(result, "status", None) == "failed":
+            log_at(self._logger, "warning", f"发送卡片失败 (群 {group_id}): 适配器返回 failed")
+            return False
+        return True
 
     async def _send_text(self, group_id: int | str, text: str) -> None:
         try:

@@ -7,7 +7,7 @@ covers:
   - app/src/neobot_app/bootstrap/_providers.py
 
 verified_against: d525a5b
-verified_hash: 26b08c90efbf
+verified_hash: e88379225e29
 ---
 
 # 05b Provider 实现与原生视觉降级：注册表 · 三种供应商 · 异常契约 · 包装器
@@ -378,14 +378,17 @@ flowchart TD
     C -- "是" --> C1{"attempt >= max_retries?"}
     C1 -.->|"是"| C2["原样 raise"]
     C1 -- "否" --> C3["sleep 0.5 * 2 的 attempt 次方 后重试"]
-    C -- "否" --> D{"status 在 500 502 503 504 且 attempt 小于 max_retries?"}
+    C -- "否" --> D{"模型请求返回 429 / 500 / 502 / 503 / 504 且还有尝试额度?"}
     D -- "是" --> C3
     D -- "否" --> E["raise_if_image_unsupported:246<br/>aread 整个响应体再匹配正则"]
     E --> F{"传了 check_status?"}
     F -- "是" --> F1["DeepSeek: 抛带响应正文的 ProviderError"]
     F -.->|"否"| F2["resp.raise_for_status<br/>Anthropic 与 OpenAI 走这里"]
-    F1 --> G["返回 Response"]
+    F1 --> G{"非流式聊天返回空 choices 数组?"}
     F2 --> G
+    G -- "否" --> G1["返回 JSON"]
+    G -- "是，尚有额度" --> C3
+    G -- "是，额度耗尽" --> G2["抛出 ProviderError"]
     A --> H["_stream_with_retry:254 同样 3 次尝试"]
     H --> I["started 标记: 只有 aiter_lines 吐出过一行才为真"]
     I --> J{"传输错误且 started 为真?"}
@@ -394,8 +397,8 @@ flowchart TD
     I -.->|"raise_if_image_unsupported:278 先 aread 整体"| L["started 窗口被压缩到几乎没有"]
 ```
 
-* **重试判据是「传输层异常 + 4 个 5xx」**：`_RETRYABLE_HTTP_STATUSES = {500, 502, 503, 504}`
-  （`base.py:15`）。429 **不在其中** —— 限流不会重试，直接往上抛。
+* 模型请求在传输异常和 HTTP 429、500、502、503、504 时重试。OpenAI 兼容与 DeepSeek
+  的非流式聊天响应返回 `choices: []` 时也重试，共用同一次调用的三次尝试额度。
 * 第 3 次尝试（`attempt == max_retries`）遇到 5xx 时条件 `attempt < max_retries` 不成立，
   直接走 `raise_for_status` 抛出：所以是「最多 3 次请求」，不是「3 次重试」。
 * 超时是**每个模型一份**：`ModelSettings.timeout_seconds` 默认 120.0
@@ -509,7 +512,7 @@ flowchart TD
   把 `vision_model` 指向一个不支持图片的 chat 模型时，包装器**不会替你剥图**，请求会带着图片发出去。
 * **工具恢复 + 重试一轮的分支不可达**（同上一条的连带后果）：
   `orchestrator.py:2972` 要求 `native_vision` 由真变假，而保留图片的降级使它恒为真。
-* **重试不是「内容层」的**：只有传输异常与 500/502/503/504 会重试，429 与 401/403 立即上抛；
+* 401/403 立即上抛。流式响应中的空 `choices` 帧可以携带用量信息，沿用逐帧解析；
   400/422 只在正文命中 5 条正则时才升级成 `NativeVisionUnsupportedError`，否则原样抛 `HTTPStatusError`。
 * **`raise_if_image_unsupported` 会 `aread()` 整个响应体**：流式请求在拿到响应头后先被整体读进内存，
   注释里「首个字节到达前重试」的窗口因此被压缩；改这块时不要把 `started` 当成真实的首字延迟。

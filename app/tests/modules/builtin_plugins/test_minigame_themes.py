@@ -32,7 +32,7 @@ from test_minigame_plugin import (  # noqa: E402 - 同目录用例的替身与�
 #: 每个游戏卡片必须出现的专属美术标记（卷轴 / 印章 / 竹签 / 海浪 …）
 CARD_ART_MARKERS: dict[str, tuple[str, ...]] = {
     "bottle": ("mgart-sea", "mgart-wave", "mgart-beach", "mgart-glass", "mgart-note"),
-    "chengyu": ("mgart-scroll", "mgart-brush", "mgart-seal", "mgart-progress"),
+    "chengyu": ("chengyu-scroll", "chengyu-brush", "chengyu-seal", "chengyu-progress"),
     "checkin": ("mgart-cal-page", "mgart-stamp", "mgart-streak-dot"),
     "fortune": (
         "mgart-fortune",
@@ -327,7 +327,7 @@ async def test_all_four_cards_carry_their_own_art(tmp_path: Path) -> None:
     try:
         await harness.send("/mg 瓶 丢 今天也要开心")
         bottle_html = screenshots.calls[-1]
-        await harness.send("/mg 成语接龙")
+        await harness.send("/mg 成语接龙 AI对弈")
         chengyu_html = screenshots.calls[-1]
         await harness.send("/mg 签到")
         checkin_html = screenshots.calls[-1]
@@ -348,8 +348,7 @@ async def test_all_four_cards_carry_their_own_art(tmp_path: Path) -> None:
         assert 'data-slot="bottle-art"><div class="mgart-sea">' in bottle_html
         assert 'data-marker="@@MG_AVATAR@@"><div class="mgart-who">' in bottle_html
         assert 'data-marker="@@MG_CONTENT@@"><div class="mgart-note">' in bottle_html
-        assert 'data-slot="chengyu-art"><div class="mgart-scroll">' in chengyu_html
-        assert 'data-slot="chengyu-progress"><div class="mgart-progress">' in chengyu_html
+        assert "data:image/webp;base64," in chengyu_html
         assert 'data-slot="checkin-art"><div class="mgart-cal">' in checkin_html
         assert 'data-slot="fortune-art"><div class="mgart-fortune">' in fortune_html
 
@@ -359,7 +358,7 @@ async def test_all_four_cards_carry_their_own_art(tmp_path: Path) -> None:
         # 签到：日历页 + 点阵里至少有一个已点亮的点
         assert "mgart-streak-dot is-on" in checkin_html
         # 成语接龙：进度链路上有节点与「第 k/N 条」
-        session = harness.plugin.chengyu_sessions["888"]
+        session = harness.plugin.chengyu_sessions["group:888"]
         assert f"第 0/{session.target} 条" in chengyu_html
         # 漂流瓶：纸条正文容器
         assert "mgart-note" in bottle_html and "今天也要开心" in bottle_html
@@ -423,7 +422,7 @@ async def test_chengyu_word_pending_is_escaped(tmp_path: Path) -> None:
     screenshots = FakeScreenshots()
     harness = await build(tmp_path, screenshots=screenshots)
     try:
-        await harness.send("/mg 成语接龙")
+        await harness.send("/mg 成语接龙 AI对弈")
         await harness.send("/mg 成语接龙 <img src=x onerror=alert(1)>")
         html = screenshots.calls[-1]
 
@@ -434,12 +433,12 @@ async def test_chengyu_word_pending_is_escaped(tmp_path: Path) -> None:
         await harness.close()
 
 
-async def test_four_cards_render_under_both_pool_themes(tmp_path: Path) -> None:
+async def test_themed_cards_render_under_both_pool_themes(tmp_path: Path) -> None:
     """候选池里的两个主题都能出图（艺术主题 + minecraft）。"""
     screenshots = FakeScreenshots()
     harness = await build(tmp_path, screenshots=screenshots)
     try:
-        from neobot_app.builtin_plugins.minigame.games import bottle, checkin, chengyu, fortune
+        from neobot_app.builtin_plugins.minigame.games import bottle, checkin, fortune
 
         avatar = harness.plugin.avatars
         assert avatar is not None
@@ -457,11 +456,6 @@ async def test_four_cards_render_under_both_pool_themes(tmp_path: Path) -> None:
             )
             html = bottle.build_card_html(card, avatars=avatar, theme=theme)
             assert "mgart-sea" in html and scan_unsafe_tags(html) == []
-
-        for theme in ("chengyu", "minecraft"):
-            card = chengyu.ChengyuCard(title="成语接龙", subtitle="主题 " + theme, target=5, steps=1, max_steps=10)
-            html = chengyu.build_card_html(card, theme=theme)
-            assert "mgart-scroll" in html and scan_unsafe_tags(html) == []
 
         for theme in ("checkin", "minecraft"):
             card = checkin.CheckinCard(

@@ -224,8 +224,9 @@ class FakeAdapter:
 class FakeCtx:
     """够用的 ctx 替身：只实现 Notifier 真正会用的那几个方法。"""
 
-    def __init__(self, services=None, adapter=None, send_status='ok'):
+    def __init__(self, services=None, adapter=None, send_status='ok', image_status='ok'):
         self.sent_images = []
+        self.image_status = image_status
         self.sent_texts = []
         self.sent_messages = []
         self.events = []
@@ -239,6 +240,7 @@ class FakeCtx:
     async def send_image(self, conversation, *, data, filename, proactive=False):
         self.events.append("image")
         self.sent_images.append((conversation, data, filename, proactive))
+        return SimpleNamespace(status=self.image_status)
 
     async def send_group(self, group_id, message, *, proactive=False):
         self.events.append("text")
@@ -360,19 +362,78 @@ class TestNotifierIntegration:
         assert ctx.sent_messages == []
         assert ctx.sent_texts == [('100', 'https://live.bilibili.com/10', True)]
 
-    async def test_live_end_uses_live_end_label(self, database):
+    async def test_live_end_sends_only_card_on_official(self, database):
+        """下播不再附直播间链接：官方通道也不发图文卡片（它的 url 就是直播间链接）。"""
         async with database.transaction() as session:
             await pdb.upsert_subscription(
                 session, group_id=100, room_id=10, name='甲', push_live_end=True
             )
         ctx = FakeCtx(adapter=FakeAdapter(('official',)))
+        renderer = FakeRenderer()
+        notifier = build_notifier(database, ctx, renderer=renderer)
+
+        await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
+
+        assert ctx.events == ['image']
+        assert ctx.sent_messages == []
+        assert ctx.sent_texts == []
+        assert renderer.calls[0][0]['status_text'] == '下播了'
+
+    async def test_live_end_sends_only_card_on_onebot(self, database):
+        async with database.transaction() as session:
+            await pdb.upsert_subscription(
+                session, group_id=100, room_id=10, name='甲', push_live_end=True
+            )
+        ctx = FakeCtx(adapter=FakeAdapter(('onebot',)))
         notifier = build_notifier(database, ctx)
 
         await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
 
-        assert ctx.events == ['image', 'message']
-        content = ctx.sent_messages[0][1][0]['data']
-        assert content['title'] == '甲 下播了'
+        assert ctx.events == ['image']
+        assert ctx.sent_texts == []
+        assert ctx.sent_messages == []
+
+    async def test_live_end_render_failure_falls_back_to_text_without_link(self, database):
+        async with database.transaction() as session:
+            await pdb.upsert_subscription(
+                session, group_id=100, room_id=10, name='甲', push_live_end=True
+            )
+        ctx = FakeCtx(adapter=FakeAdapter(('onebot',)))
+        notifier = build_notifier(database, ctx, renderer=FakeRenderer(data=None))
+
+        await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
+
+        assert ctx.events == ['text']
+        assert len(ctx.sent_texts) == 1
+        text = ctx.sent_texts[0][1]
+        assert '下播了' in text and '甲' in text
+        assert 'live.bilibili.com' not in text
+
+    async def test_live_end_card_rejected_by_adapter_falls_back_to_text(self, database):
+        """适配器返回 failed 而不抛异常（官方通道如此），下播同样要补一条不含链接的文本。"""
+        async with database.transaction() as session:
+            await pdb.upsert_subscription(
+                session, group_id=100, room_id=10, name='甲', push_live_end=True
+            )
+        ctx = FakeCtx(adapter=FakeAdapter(('official',)), image_status='failed')
+        notifier = build_notifier(database, ctx)
+
+        await notifier.handle_transition(await make_transition(kind=EVENT_LIVE_END, live_status=0))
+
+        assert ctx.events == ['image', 'text']
+        text = ctx.sent_texts[0][1]
+        assert '下播了' in text
+        assert 'live.bilibili.com' not in text
+
+    async def test_agent_prompt_omits_room_link_for_live_end(self):
+        from streaming_parser.notify import build_agent_prompt
+
+        live = build_agent_prompt(kind=EVENT_LIVE, name='甲', title='t', room_id=10, group_id=100)
+        ended = build_agent_prompt(kind=EVENT_LIVE_END, name='甲', title='t', room_id=10, group_id=100)
+
+        assert 'https://live.bilibili.com/10' in live
+        assert '下播了' in ended
+        assert 'live.bilibili.com' not in ended
 
     async def test_render_failure_still_sends_tuwen_on_official(self, database):
         async with database.transaction() as session:

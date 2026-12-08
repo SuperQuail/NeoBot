@@ -42,9 +42,9 @@ checkin_streak_bonus_cap = 5
 chengyu_target_min = 3
 # 成语接龙目标条数上限。
 chengyu_target_max = 10
-# 单局成语接龙最多步数（用满即结束本局）。
+# 每轮成语接龙最多步数（用满仍未达标则结束整局）。
 chengyu_max_steps = 10
-# 成语接龙每条提交的时限（秒）。
+# 成语接龙提交或达标后续轮的时限（秒）。
 chengyu_step_timeout_seconds = 60
 # 抽签是否包含凶兆档位（小凶 / 凶）。
 fortune_include_bad_luck = false
