@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "version": "2.2.0",
-  "created_at": "2026-12-03T06:42:56.881786893Z",
+  "version": "2.2.1",
+  "created_at": "2026-12-09T06:23:23.389114067Z",
   "mode": "pr",
-  "fingerprint": "sha256:63780d03438c308c885a42273ea459b4ebc012fc7c47ed27500fe3e4e2970f3b",
+  "fingerprint": "sha256:9c11ffef3432828de8e0134390401f2571b84af8c0fca6c7518a57f1aae31aef",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -17,95 +17,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-03T06:42:56.881787374Z"
+    "at": "2026-12-09T06:23:23.389114858Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "2.1.2",
-      "next": "2.2.0",
-      "bump": "minor",
-      "tag": "v2.2.0",
+      "current": "2.2.0",
+      "next": "2.2.1",
+      "bump": "patch",
+      "tag": "v2.2.1",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "2.2.0",
-      "tag": "v2.2.0",
-      "previous_tag": "v2.1.2",
+      "version": "2.2.1",
+      "tag": "v2.2.1",
+      "previous_tag": "v2.2.0",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -120,17 +120,35 @@
   ],
   "changes": [
     {
-      "file": ".changes/minigame-chengyu-rounds.md",
-      "type": "feat",
+      "file": ".changes/chengyu-rooms.md",
+      "type": "fix",
       "scope": "minigame",
-      "bump": "minor",
+      "bump": "patch",
       "packages": [
         "python@neobot-app"
       ],
-      "body": "成语接龙支持 AI 对弈和限时组队的群友对弈，按同音同调接词、多轮加分，并用卷轴卡片展示进度与接续字。",
-      "commit": "87219f43cb7acdc50445553d97dd856cc0cfcc77",
-      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/87219f43cb7acdc50445553d97dd856cc0cfcc77",
+      "body": "修复成语接龙同群开局冲突，支持按房号加入群友局，精简每回合反馈并缩小卷轴图片素材。",
+      "commit": "03420ab623ed45ed010ebf1091c68c35776a9c23",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/03420ab623ed45ed010ebf1091c68c35776a9c23",
+      "pull_number": 371,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/371",
       "author": "momomiso"
+    },
+    {
+      "file": ".changes/deepseek-low-effort.md",
+      "type": "fix",
+      "scope": "models",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-chat"
+      ],
+      "body": "DeepSeek 推理强度按官方文档对齐：`reasoning_effort` 接受 `low` / `high` / `max`，`low` 不再被静默升级成 `high`；`minimal` / `none` 归并为 `low`、`medium` / `xhigh` 归并为 `high`。运行时映射表收敛到 `neobot_chat.reasoning` 一处，配置层与 provider 共用，避免两处各自维护再次漂移（历史配置迁移表仍是冻结的旧语义，不跟随）；面板「实际下发」文案与实际请求体一致。",
+      "commit": "db1ad710212df245db47e6009afa9d0f433a17fe",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/db1ad710212df245db47e6009afa9d0f433a17fe",
+      "pull_number": 374,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/374",
+      "author": "ABPolaris"
     }
   ],
   "qegg": {

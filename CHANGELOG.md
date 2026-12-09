@@ -1,5 +1,16 @@
 # Changelog
 
+<!-- qegg:release 2.2.1 -->
+## v2.2.1 - 2026-12-09
+
+### Bug Fixes
+
+- [`03420ab`](https://github.com/SuperQuail/NeoBot/commit/03420ab623ed45ed010ebf1091c68c35776a9c23): 修复成语接龙同群开局冲突，支持按房号加入群友局，精简每回合反馈并缩小卷轴图片素材。 ([#371](https://github.com/SuperQuail/NeoBot/pull/371) by @momomiso)
+- [`db1ad71`](https://github.com/SuperQuail/NeoBot/commit/db1ad710212df245db47e6009afa9d0f433a17fe): DeepSeek 推理强度按官方文档对齐：`reasoning_effort` 接受 `low` / `high` / `max`，`low` 不再被静默升级成 `high`；`minimal` / `none` 归并为 `low`、`medium` / `xhigh` 归并为 `high`。运行时映射表收敛到 `neobot_chat.reasoning` 一处，配置层与 provider 共用，避免两处各自维护再次漂移（历史配置迁移表仍是冻结的旧语义，不跟随）；面板「实际下发」文案与实际请求体一致。 ([#374](https://github.com/SuperQuail/NeoBot/pull/374) by @ABPolaris)
+
+**Full Changelog**: https://github.com/SuperQuail/NeoBot/compare/v2.2.0...v2.2.1
+<!-- qegg:release:end -->
+
 <!-- qegg:release 2.2.0 -->
 ## v2.2.0 - 2026-12-03
 
