@@ -3,7 +3,7 @@ flow: 17-commands
 covers:
   - app/src/neobot_app/commands/
 verified_against: 5d26dec8
-verified_hash: 56dbdc87b73b
+verified_hash: ddfa4ba52e2a
 ---
 
 # 17 命令系统：注册 / 解析 / 权限 / 内置命令
@@ -159,6 +159,7 @@ flowchart TD
 统一的卡片入口是 `commands/card.py`（HTML 卡片 → 发图 → 等价纯文本，且**回复里不出现 QQ 号**）。事件管道里对应的分支是 `_start_command_sync_reply`，
 注释明确写了「被拒（None）时**不** discard 回复中标记」—— 丢掉标记会把同会话另一条
 正在跑的管线一起解锁（见 `02c-event-pipeline.md` 的同类坑）。
+成语接龙报词命令会设置本次 `sync_reply_fallback`。同步回复无法启动时，事件管道检查发言策略，允许发言时向报词玩家发送重试提示。
 </details>
 
 <details>

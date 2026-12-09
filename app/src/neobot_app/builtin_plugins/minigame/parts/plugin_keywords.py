@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 from ..games import find_game
-from ..games.chengyu import NEW_GAME_HINT
+from ..games.chengyu import JUDGE_HINT, NEW_GAME_HINT, player_room, room_choices
 
 from .constants import KEYWORDS, PACKAGE_BASE, _MG_COMMAND_RE
 from .registration import preactivate_for, skill_name_for
@@ -71,22 +71,32 @@ class _PluginKeywordsMixin:
             text=text.strip(),
         )
         if game_id == "chengyu":
-            session = self.chengyu_sessions.get(f"{kind}:{conversation_id}")
-            if session is None or session.expired(self.monotonic()):
+            now = self.monotonic()
+            rooms = self.chengyu_sessions.get(f"{kind}:{conversation_id}", {})
+            active = [room for room in rooms.values() if not room.expired(now)]
+            session = player_room(active, str(user_id))
+            if session is None:
+                recruiting = [room for room in active if room.table and room.table.recruiting]
+                if recruiting:
+                    guidance += "\n" + room_choices(recruiting, "加入")
                 guidance += "\n" + NEW_GAME_HINT
             elif session.table and session.table.recruiting:
-                guidance += "\n" + session.table.invitation(self.monotonic())
+                guidance += "\n" + session.invitation(now)
             elif session.awaiting_continue:
                 guidance += "\n本轮已达标，请玩家发送 /mg 成语接龙 继续。"
             else:
-                guidance += "\n" + session.judgment_context
+                guidance += f"\n{session.judgment_context}\n{JUDGE_HINT}"
         self.emit_intent(ctx, background=guidance, game_id=game_id)
         return guidance
 
-    def keyword_guidance(
-        self, *, game_id: str, user_id: int | str, user_name: str, text: str
-    ) -> str:
+    def keyword_guidance(self, *, game_id: str, user_id: int | str, user_name: str, text: str) -> str:
         """命中关键词后的引导块：写明两个分支（先确认 / 直接执行）。"""
+        if game_id == "chengyu":
+            return (
+                f"【成语接龙】{user_name or user_id} 说：{text}\n"
+                "玩家明确报词且轮到自己时按本局信息判词；意图不明时只问一句。"
+                "只回结果及下一步。结果卡已发送时调用 cancel 结束本次回复。"
+            )
         game = self.game_by_id(game_id)
         name = game.name if game is not None else game_id
         packages = "、".join(preactivate_for(game_id))

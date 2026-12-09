@@ -186,6 +186,10 @@ class Harness:
     clock: FakeClock
     mono: FakeMono
 
+    def only_chengyu_session(self, conv: str = "group:888") -> Any:
+        (session,) = self.plugin.chengyu_sessions[conv].values()
+        return session
+
     async def send(self, text: str, *, user_id: int = USER, name: str = "小明", kind: str = "group", conv: str = "888") -> Any:
         message = make_message(text, user_id=user_id, name=name)
         return await self.service.handle_message(message, kind=kind, queue_key=conv)
@@ -946,15 +950,22 @@ async def open_chengyu_group(harness: Harness, *, leader: int = USER, other: int
 
 
 async def submit_idiom(
-    harness: Harness, word: str, previous: str = "", *, _requester_id: int = USER, **readings: str
+    harness: Harness,
+    word: str,
+    previous: str = "",
+    *,
+    _requester_id: int = USER,
+    session_id: str | None = None,
+    **readings: str,
 ) -> str:
-    session = harness.plugin.chengyu_sessions.get("group:888")
+    if session_id is None and "group:888" in harness.plugin.chengyu_sessions:
+        session_id = harness.only_chengyu_session().session_id
     return await harness.tool(
         "chengyu_submit",
         {
             "word": word,
             "previous_word": previous,
-            "session_id": session.session_id if session else "",
+            "session_id": session_id or "",
             "pipeline_key": "group:888",
             "_requester_id": _requester_id,
             **readings,
@@ -998,16 +1009,16 @@ async def test_chengyu_target_respects_config(tmp_path: Path) -> None:
         await harness.close()
 
 
-async def test_chengyu_start_goes_to_agent_with_target(tmp_path: Path) -> None:
-    """A31：开始一局由程序给 N，并交 agent 开场（程序不发固定文案）。"""
+async def test_chengyu_start_sends_card_with_target(tmp_path: Path) -> None:
+    """开局只发目标卡，报名和加入直接回复。"""
     harness = await build(tmp_path, screenshots=FakeScreenshots())
     try:
         result = await open_chengyu_group(harness)
-        assert result.background and "目标" in result.background
-        assert len(harness.replies) == 2  # 报名和加入直接回复，开局交给 AI。
-        session = harness.plugin.chengyu_sessions.get("group:888")
-        assert session is not None and 3 <= session.target <= 10
-        assert f"目标 {session.target} 条" in result.background
+        assert result.consumed and result.background is None
+        assert len(harness.replies) == 2 and len(harness.ctx.sent_images) == 1
+        session = harness.only_chengyu_session()
+        assert 3 <= session.target <= 10
+        assert f"第 0/{session.target} 条" in harness.screenshots.calls[-1]
     finally:
         await harness.close()
 
@@ -1021,14 +1032,14 @@ async def test_chengyu_submit_validates_before_scoring(tmp_path: Path) -> None:
         for invalid in ("!!!", "  "):
             assert "已记录" not in await submit_idiom(harness, invalid)
         first = await submit_idiom(harness, "一技之长")
-        assert "已记录" in first and "第 1/" in first
+        assert "结果卡已发送" in first and "第 1/" in harness.screenshots.calls[-1]
         assert "已记录" not in await submit_idiom(
             harness, "长幼有序", "一技之长", _requester_id=OTHER, previous_tail="chang2", current_head="zhang3"
         )
         second = await submit_idiom(
             harness, "长驱直入", "一技之长", _requester_id=OTHER, previous_tail="chang2", current_head="chang2"
         )
-        assert "第 2/" in second
+        assert "结果卡已发送" in second and "第 2/" in harness.screenshots.calls[-1]
 
         records = await harness.sql("SELECT * FROM mg_record WHERE game_id = 'chengyu'")
         assert len(records) == 2
@@ -1052,7 +1063,7 @@ async def test_chengyu_max_steps_ends_session(tmp_path: Path) -> None:
             harness, "情投意合", "一见钟情", _requester_id=OTHER, previous_tail="qing2", current_head="qing2"
         )
         last = await submit_idiom(harness, "和颜悦色", "情投意合", previous_tail="he2", current_head="he2")
-        assert "用满" in last
+        assert "结果卡已发送" in last and "步数已用完" in harness.screenshots.calls[-1]
         assert harness.plugin.chengyu_sessions == {}
         assert harness.plugin._closed_sessions[-1]["reason"] == "steps_exhausted"
         # 未达成目标不扣分：3 步各 +1
@@ -1095,8 +1106,9 @@ async def test_chengyu_reaching_target_adds_bonus(tmp_path: Path) -> None:
             harness, "情投意合", "一见钟情", _requester_id=OTHER, previous_tail="qing2", current_head="qing2"
         )
         last = await submit_idiom(harness, "和颜悦色", "情投意合", previous_tail="he2", current_head="he2")
-        assert "达成目标" in last and "额外 +3" in last
-        assert "继续" in last
+        assert "结果卡已发送" in last
+        result_card = harness.screenshots.calls[-1]
+        assert "额外 +3" in result_card and "/mg 成语接龙 继续" in result_card
         assert "已记录" not in await submit_idiom(harness, "色厉内荏", "和颜悦色")
         assert len(await harness.sql("SELECT * FROM mg_record WHERE game_id='chengyu'")) == 4
         assert await harness.plugin.service.points(USER) == 5
@@ -1132,8 +1144,8 @@ async def test_chengyu_tool_uses_current_chat_and_sender(tmp_path: Path, monkeyp
         await open_chengyu_group(harness, leader=OTHER, other=USER, conv="999")
         first = await harness.send("/mg 接龙 一见钟情", conv="888", user_id=USER)
         second = await harness.send("/mg 接龙 大有作为", conv="999", user_id=OTHER)
-        session_a = harness.plugin.chengyu_sessions["group:888"]
-        session_b = harness.plugin.chengyu_sessions["group:999"]
+        session_a = harness.only_chengyu_session()
+        session_b = harness.only_chengyu_session("group:999")
         assert session_a.session_id in first.background and session_b.session_id in second.background
         agent_a = ReplyToolExecutor(skill_manager=manager, conv_kind="group", conv_id="888", current_user_id=USER)
         agent_b = ReplyToolExecutor(skill_manager=manager, conv_kind="group", conv_id="999", current_user_id=OTHER)
@@ -1180,7 +1192,7 @@ async def test_chengyu_failed_bonus_record_rolls_back_step(tmp_path: Path) -> No
         assert "已记录" not in last
         assert await harness.plugin.service.points(USER) == 1
         assert await harness.plugin.service.points(OTHER) == 1
-        assert harness.plugin.chengyu_sessions["group:888"].steps == 2
+        assert harness.only_chengyu_session().steps == 2
         assert len(await harness.sql("SELECT * FROM mg_record WHERE game_id='chengyu'")) == 2
     finally:
         await harness.close()
@@ -1197,13 +1209,14 @@ async def test_stop_command_permission(tmp_path: Path) -> None:
         assert "发起者" in harness.replies[-1]
         assert "group:888" in harness.plugin.chengyu_sessions
 
+        reply_count = len(harness.replies)
         await harness.send("/mg stop", user_id=USER)
-        assert "已结束" in harness.replies[-1]
+        assert "结束" in harness.screenshots.calls[-1] and len(harness.replies) == reply_count
         assert harness.plugin.chengyu_sessions == {}
 
         await harness.send("/mg 成语接龙", user_id=USER)
         await harness.send("/mg stop", user_id=SUB)
-        assert "已结束" in harness.replies[-1]
+        assert "结束" in harness.screenshots.calls[-1] and harness.plugin.chengyu_sessions == {}
 
         # 没有进行中的一局时也是确定性输出
         await harness.send("/mg stop", user_id=USER)

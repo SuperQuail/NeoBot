@@ -190,5 +190,7 @@ footer {
   padding-left: 17px;
   font-size: 14px;
   color: var(--muted);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   background: url(13_bullet_seal.webp) left 3px / 13px no-repeat;
 }

@@ -358,7 +358,7 @@ async def test_all_four_cards_carry_their_own_art(tmp_path: Path) -> None:
         # 签到：日历页 + 点阵里至少有一个已点亮的点
         assert "mgart-streak-dot is-on" in checkin_html
         # 成语接龙：进度链路上有节点与「第 k/N 条」
-        session = harness.plugin.chengyu_sessions["group:888"]
+        session = harness.only_chengyu_session()
         assert f"第 0/{session.target} 条" in chengyu_html
         # 漂流瓶：纸条正文容器
         assert "mgart-note" in bottle_html and "今天也要开心" in bottle_html
@@ -417,13 +417,14 @@ async def test_user_text_is_still_escaped_in_new_cards(tmp_path: Path) -> None:
         await harness.close()
 
 
-async def test_chengyu_word_pending_is_escaped(tmp_path: Path) -> None:
-    """成语接龙卡片上的「待判定」词同样被转义。"""
+async def test_chengyu_player_name_is_escaped_on_turn_card(tmp_path: Path) -> None:
+    """开局卡上的玩家昵称应以纯文本显示。"""
     screenshots = FakeScreenshots()
     harness = await build(tmp_path, screenshots=screenshots)
     try:
-        await harness.send("/mg 成语接龙 AI对弈")
-        await harness.send("/mg 成语接龙 <img src=x onerror=alert(1)>")
+        await harness.send("/mg 成语接龙", name="<img src=x onerror=alert(1)>")
+        await harness.send("/mg 成语接龙 加入", user_id=123)
+        await harness.send("/mg 成语接龙 开始")
         html = screenshots.calls[-1]
 
         assert scan_unsafe_tags(html) == []

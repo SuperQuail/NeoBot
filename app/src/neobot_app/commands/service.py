@@ -252,7 +252,9 @@ class CommandService:
             # 同步触发回复管线:结果作为背景内容交给主 Agent 处理
             # context.sync_reply 为 handler 的按次覆盖（spec(5) §4.1 / D1）
             background = f"命令 /{command.name} 执行结果:\n{result_text}"
-            return CommandHandleResult(consumed=True, background=background)
+            return CommandHandleResult(
+                consumed=True, background=background, sync_reply_fallback=context.sync_reply_fallback
+            )
 
         if result_text is not None:
             # handler 返回 None 表示已自行发送回复(如图片),不再重复发送

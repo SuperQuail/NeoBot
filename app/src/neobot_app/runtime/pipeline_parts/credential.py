@@ -22,13 +22,13 @@ class _PipelineCredentialMixin:
         queue_key: str,
         background: str = "",
         preactivate: tuple[str, ...] = (),
-    ) -> None:
+    ) -> bool:
         """sync_reply 命令 / 插件消息意图:把背景内容交给回复管线触发一次回复。
 
         preactivate 是本轮要在模型工具表里预先激活的技能包（插件意图入口用）。
         """
         if self._reply_orchestrator is None:
-            return
+            return False
         from neobot_app.willing.models import WillingDecision
 
         decision = WillingDecision(
@@ -61,8 +61,20 @@ class _PipelineCredentialMixin:
             self._logger.debug(
                 "命令同步回复未能启动，未设置回复中标记", queue_key=queue_key
             )
-            return
+            return False
         self._replying_queues.add(queue_key)
+        return True
+
+    async def _send_command_fallback(self, message: PrivateMessage | GroupMessage, queue_key: str, text: str) -> None:
+        """按同步回复的会话发言策略，将本次提示发给原玩家。"""
+        from neobot_contracts.models import ConversationRef
+
+        kind = "group" if isinstance(message, GroupMessage) else "private"
+        conversation = ConversationRef(kind=kind, id=queue_key)
+        policy = getattr(getattr(self.adapter, "core", None), "speaking_policy", None)
+        if policy is not None and not policy.evaluate(conversation).allowed:
+            return
+        await self._command_service.reply_to(kind, queue_key, text, at_user_id=message.user_id)
 
     async def _try_issue_credential(
         self,
