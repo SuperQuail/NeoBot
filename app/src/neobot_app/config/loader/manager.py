@@ -151,10 +151,8 @@ def _resolve_model_reasoning_effort(
     生图 / TTS 模型没有推理强度概念；非法值或 Claude 系不支持的档位一律记 warning
     后忽略——「配了却不生效」必须能一眼看到，不能静默丢弃。
     """
-    from neobot_app.config.reasoning_effort import (
-        DEEPSEEK_EFFORT_MAP,
-        resolve_reasoning_effort,
-    )
+    from neobot_app.config.reasoning_effort import resolve_reasoning_effort
+    from neobot_chat.reasoning import DEEPSEEK_EFFORT_MAP
     from neobot_app.config.schemas.bot import normalize_model_type
     from neobot_chat.models import _normalize_provider_kind
 
@@ -177,13 +175,13 @@ def _resolve_model_reasoning_effort(
         return None, output_format
 
     if provider_kind == "deepseek" and effort:
-        # DeepSeek 只有 high / max：归并过的档位、以及 thinking 关闭时的丢弃，都必须说出来，
+        # DeepSeek 只接受 low / high / max：归并过的档位、以及 thinking 关闭时的丢弃，都必须说出来，
         # 否则「面板显示 low / max，实际下发 high / 根本不发」无从排查。
         configured = str(raw).strip().casefold()
         effective = DEEPSEEK_EFFORT_MAP.get(configured)
         if effective is not None and effective != configured:
             logger.warning(
-                f"模型 {key} 的推理强度 {configured} 在 DeepSeek 官方只支持 high / max，已按 {effective} 处理"
+                f"模型 {key} 的推理强度 {configured} 在 DeepSeek 官方只支持 low / high / max，已按 {effective} 处理"
             )
         thinking_mode = _normalize_deepseek_thinking_mode(
             getattr(getattr(model_config, "settings", None), "deepseek_thinking_mode", "enabled")
