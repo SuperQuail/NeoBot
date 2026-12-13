@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/reply/flow_registry.py
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
-verified_against: 52171059
-verified_hash: eba53f7f5b1a
+verified_against: 8f34a593
+verified_hash: be7e2aff8da7
 ---
 
 # 24 提示词系统与聊天流快照
@@ -47,7 +47,7 @@ flowchart TD
     H --> H1["Stage.SYSTEM_PREFIX: cot_intro → 子块 → cot_outro"]
     H1 --> H2["Stage.SYSTEM_MAIN: group_chat / friend_chat"]
     H2 --> H3["模板漏写时补回 numbering_guide"]
-    H3 --> H4["Stage.SYSTEM_APPEND: 稳定追加块"]
+    H3 --> H4["Stage.SYSTEM_APPEND: 稳定追加块（per_round 不在此渲染）"]
     H4 --> I["SystemPrompt: text + consumed + rendered + skipped"]
     I --> J["build_context: Stage.CONTEXT<br/>system 已消费的去重键置空"]
     J --> K["编排器组装 messages 并发给 provider"]
@@ -62,6 +62,11 @@ flowchart TD
 
 块被跳过不丢信息：`block_skip_reason` 返回的中文原因进 `SystemPrompt.skipped`，同时记一条
 debug「提示词块已跳过」——排查「这段为什么没注入」先看那里，而不是猜配置。
+
+`per_round` 的 `SYSTEM_APPEND` 块（`skill_index` / `tool_packages` / `available_skills` /
+`tool_restriction` / `native_vision` / `official_platform_note` / `at_mention_priority`）不归
+`build_system` 渲染，也不会出现在 `skipped` 或日志里：它们由编排器
+`_append_round_blocks` 用本轮 features/dynamic 追加。
 
 ## 时序
 
@@ -301,7 +306,7 @@ flowchart TD
 | PromptStore 缓存签名 | `_file_signature`（mtime/size） | 下次重载覆盖 | 同秒内二次写入可能不触发重载 |
 | 分区开关 `enabled` | 提示词文件 | 文件改回 true | `block_skip_reason` 先查分区；主模板（SYSTEM_MAIN）不受影响 |
 | cot 前缀与子块开关 | `[prompt_optimizations]` 的 `cot_enabled` 与 9 个子块（含 `complex_reply`、`cross_chat`、`valuable_reply`） | 配置改回 true | 关闭的块进 `skipped`，整段前缀随之消失或缩短 |
-| 块跳过原因 | `PromptComposer.block_skip_reason` | 每次构建重算 | 同时进 `SystemPrompt.skipped` 与 debug「提示词块已跳过」 |
+| 稳定块跳过原因 | `PromptComposer.block_skip_reason` | 每次构建重算 | 同时进 `SystemPrompt.skipped` 与 debug「提示词块已跳过」；`per_round` 块不在此列 |
 | FRAGMENT 占位符取值 | `_with_fragments` | 每次 `build_system` 重算 | 片段关闭/为空时显式给空值，避免 `{qq_chat}` 以字面量泄漏 |
 | `ChatFlowState.active` | `set_active(True)` | `set_active(False)` 或淘汰 | 只影响面板展示，不影响回复 |
 | 聊天流条数 | `_state` 新建时 | `_evict_if_needed` | 超限淘汰最旧流 |
@@ -314,9 +319,10 @@ flowchart TD
   表现是「模板里留着一个空标签」或「字面量花括号被吃掉」。
 * **提示词历史不落盘**：面板看到的完整提示词重启即失；它和 `DebugRecorder` 的文件录制是**两条独立链路**
   （后者落盘、按保留期清理，见 `23-billing-stats.md`）。
-* **「这段提示词为什么没注入」先看 `skipped`**：组合器把块级原因（分区关闭 / 配置开关关闭 /
-  缺少运行时内容 / 渲染为空）都记进 `SystemPrompt.skipped` 与 debug 日志；
-  builder 不再是唯一注入点，per_round 块由编排器 `_append_round_blocks` 追加、运行时块由 `inject` 追加。
+* **「这段提示词为什么没注入」先看 `skipped`**：组合器把稳定 SYSTEM 块的跳过原因（分区关闭 /
+  配置开关关闭 / 缺少运行时内容 / 渲染为空）记进 `SystemPrompt.skipped` 与 debug 日志；
+  builder 不再是唯一注入点，per_round 块由编排器 `_append_round_blocks` 追加（不进
+  `SystemPrompt.skipped`）、运行时块由 `inject` 追加。
 * **cot 前缀不在主模板里**：`<cot>…</cot>` 由 `Stage.SYSTEM_PREFIX` 块拼成并放在 system 最前面，
   改 `group_chat` 里的 `<思维模式要求>` 不会影响它；关 `prompt_optimizations.cot_enabled`
   只让前缀消失，主模板照常。旧配置的 `chat.gentle_language_enabled` 已迁移成

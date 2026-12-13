@@ -34,6 +34,9 @@ class CommandHandleResult:
 
     consumed: bool = False
     background: str | None = None
+    #: 命令同步回复产生的发送记录。命令处理时先暂存，等入站消息入队后由
+    #: 管线统一 flush，避免 transcript 里出现「先回复、后收到命令」的倒序。
+    sent_records: list[Any] = field(default_factory=list)
     sync_reply_fallback: str = ""
 
 
@@ -69,6 +72,8 @@ class CommandContext:
     args: list[str]
     at_qqs: list[str]  # at 目标的本地 ID 字符串（openid 或 QQ 数字字符串）
     message: Any = None
+    #: 触发命令的 bot 账号（self_id）。命令回复写入上下文时用它标注发送者。
+    bot_account: int = 0
     at_args_resolved: list[str] = field(default_factory=list)
     at_args_slots: tuple[int, ...] = ()
     #: 按次覆盖「结果交回复管线」：静态 Command.sync_reply 会把错误文案也交给 AI 改写，
@@ -79,11 +84,25 @@ class CommandContext:
 
     async def reply(self, text: str) -> None:
         """向当前会话发送回复(群聊 at 发起者)。"""
-        await self.service.reply_to(self.kind, self.conv_id, text, at_user_id=self.user_id)
+        await self.service.reply_to(
+            self.kind,
+            self.conv_id,
+            text,
+            at_user_id=self.user_id,
+            origin=f"command:{self.command.name}",
+            bot_account=self.bot_account,
+        )
 
     async def reply_plain(self, text: str) -> None:
         """向当前会话发送回复(不带 at)。"""
-        await self.service.reply_to(self.kind, self.conv_id, text, at_user_id=None)
+        await self.service.reply_to(
+            self.kind,
+            self.conv_id,
+            text,
+            at_user_id=None,
+            origin=f"command:{self.command.name}",
+            bot_account=self.bot_account,
+        )
 
 
 @dataclass

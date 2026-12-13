@@ -40,9 +40,11 @@ def test_system_order_prefix_then_main_then_append(prompt_store, bot_config):
     system = composer.build_system(ctx)
 
     prefix_ids = tuple(block.id for block in blocks_for(Stage.SYSTEM_PREFIX, Scope.GROUP))
-    append_ids = tuple(block.id for block in blocks_for(Stage.SYSTEM_APPEND, Scope.GROUP))
-    # 构建元信息即顺序契约：cot 前缀 → 主模板 → 按 order 的追加
-    assert system.rendered == (*prefix_ids, "group_chat", *append_ids)
+    append_blocks = tuple(blocks_for(Stage.SYSTEM_APPEND, Scope.GROUP))
+    # per_round 块由编排器追加，不归 build_system 渲染；稳定追加块仍是顺序契约。
+    stable_append_ids = tuple(block.id for block in append_blocks if not block.per_round)
+    per_round_ids = tuple(block.id for block in append_blocks if block.per_round)
+    assert system.rendered == (*prefix_ids, "group_chat", *stable_append_ids)
 
     assert system.text.startswith("<cot>")
     prefix_parts = [composer.render_block(block_by_id(block_id), ctx) for block_id in prefix_ids]
@@ -51,13 +53,24 @@ def test_system_order_prefix_then_main_then_append(prompt_store, bot_config):
     assert prefix_positions == sorted(prefix_positions)
     assert system.text.index("</cot>") < system.text.index("<你是谁>")
 
-    parts = {block_id: composer.render_block(block_by_id(block_id), ctx) for block_id in append_ids}
-    assert all(parts.values()), "本用例的上下文应让全部追加块都有内容"
-    positions = [system.text.index(parts[block_id]) for block_id in append_ids]
+    parts = {
+        block_id: composer.render_block(block_by_id(block_id), ctx)
+        for block_id in stable_append_ids
+    }
+    assert all(parts.values()), "本用例的上下文应让全部稳定追加块都有内容"
+    positions = [system.text.index(parts[block_id]) for block_id in stable_append_ids]
     assert positions == sorted(positions)
     assert len(set(positions)) == len(positions)
     assert max(prefix_positions) < positions[0]
     assert system.text.index("<你是谁>") < system.text.index("</你是谁>") < positions[0]
+
+    # per_round 块必须能在编排器路径上渲染，且 order 在稳定追加块之后。
+    stable_max_order = max(
+        block_by_id(block_id).order for block_id in stable_append_ids
+    )
+    for block_id in per_round_ids:
+        assert composer.render_status_text(block_id, ctx), f"{block_id}: 编排器路径不可渲染"
+        assert block_by_id(block_id).order > stable_max_order
 
 
 async def test_context_user_blocks_come_after_system_prompt(prompt_store, bot_config, fake_profile, fake_queue):

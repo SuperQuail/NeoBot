@@ -504,3 +504,19 @@ async def test_restore_trims_with_consistent_tool_pairs(uow_factory):
     assert call_ids == result_ids
     assert 0 < len(call_ids) < 13, "裁剪应丢弃最旧条目，而不是全部保留"
     assert "最后一条回复" in _texts(queue)
+
+
+def test_bad_meta_type_does_not_break_tool_call_restore() -> None:
+    """tool_call.meta 是开放数据：非 dict 时按空 meta 处理，不能整段放弃历史。"""
+    from types import SimpleNamespace
+
+    from neobot_app.database.chatstream import ChatStreamManager
+
+    record = SimpleNamespace(
+        tool_call={"name": "send_reply", "arguments": {}, "result": {}, "meta": "bad"}
+    )
+
+    restored = ChatStreamManager._record_tool_call(record)
+
+    assert restored is not None
+    assert restored.meta == {}

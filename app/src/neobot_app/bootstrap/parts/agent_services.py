@@ -10,6 +10,7 @@ from neobot_app.bootstrap._runtime import build_balance_checker
 from neobot_app.bootstrap._services import build_vision_detect_service
 from neobot_app.bootstrap._skills import build_skill_manager
 from neobot_app.core import DATA_DIR
+from neobot_app.message.history_recorder import SentHistoryRecorder
 from neobot_app.skills.balance_guide import sync_balance_query_skill
 from neobot_app.skills import refresh_balance_query_skill
 from neobot_app.skills.official_markdown_guide import sync_official_markdown_skill
@@ -146,6 +147,17 @@ def _build_agent_services(state: _BuildState) -> None:
             "changes": result.get("changes"),
         }
 
+    # 命令回复写入模型上下文：队列每次构建都会重建，所以记录器也每次重建，
+    # 再通过 set_sent_history 换到复用的命令服务上（软重启后不会指向旧队列）。
+    sent_history = SentHistoryRecorder(
+        config=config,
+        group_queue=group_queue,
+        friend_queue=friend_queue,
+        uow_factory=uow_factory,
+        logger=logger_factory.get_logger("app.sent_history"),
+        bot_name=str(getattr(getattr(config, "bot", None), "nick_name", "") or "Bot"),
+    )
+
     command_service = _reuse_or(
         "command_service",
         lambda: build_command_service(
@@ -158,11 +170,14 @@ def _build_agent_services(state: _BuildState) -> None:
         standby_service=standby_service,
         config_reload_callback=_reload_config_from_command,
         screenshots=browser["screenshots"],
+        sent_history=sent_history,
     ),
     )
     if command_service is not None:
         # 软重启会重建浏览器实例：截图端口必须跟着换，否则 /help 会打到旧实例
         command_service.set_screenshots(browser["screenshots"])
+        # 队列与配置对象也可能换代：记录器每次构建都重建，必须显式换新
+        command_service.set_sent_history(sent_history)
     # 管理员卡片只画头像、不列 QQ 号：把 AvatarStore 接进命令服务（issue #85）
     command_service.set_avatar_store(avatar_store)
 

@@ -40,9 +40,11 @@ def test_block_is_skipped_without_official_platform_feature() -> None:
     assert composer.block_skip_reason(block, ctx) == "缺少能力 official_platform"
     assert composer.render_status_text(_BLOCK_ID, ctx) == ""
 
+    # per_round 块不归 build_system 渲染，也不应出现在 skipped（否则日志会误报
+    # “缺少能力 official_platform”，而它其实由编排器按本轮能力追加）。
     system = composer.build_system(ctx)
-    assert (_BLOCK_ID, "缺少能力 official_platform") in system.skipped
     assert _BLOCK_ID not in system.rendered
+    assert all(block_id != _BLOCK_ID for block_id, _reason in system.skipped)
 
 
 def test_block_renders_capability_boundaries_when_feature_enabled() -> None:

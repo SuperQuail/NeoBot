@@ -16,7 +16,9 @@ class _FakeCommandService:
         self.registry = CommandRegistry()
         self.replies: list[str] = []
 
-    async def reply_to(self, kind, conv_id, text, *, at_user_id=None) -> None:
+    async def reply_to(
+        self, kind, conv_id, text, *, at_user_id=None, origin="", bot_account=0
+    ) -> None:
         self.replies.append(text)
 
     async def send_image_bytes(self, *args, **kwargs) -> bool:

@@ -36,6 +36,7 @@ from neobot_contracts.ports.host import (
     QueryRegistry,
     QuerySpec,
 )
+from neobot_contracts.ports.history import NullSentHistory, SentHistoryPort, SentKind, SentRecord
 from neobot_contracts.ports.cross_chat_session_access import CrossChatSessionAccess
 from neobot_contracts.ports.scheduled_task_access import ScheduledTaskAccess
 from neobot_contracts.ports.sandbox import SandboxDataPort
@@ -101,6 +102,10 @@ __all__ = [
     "QueryRegistry",
     "QuerySpec",
     "SandboxDataPort",
+    "SentHistoryPort",
+    "SentKind",
+    "SentRecord",
+    "NullSentHistory",
     "FontFace",
     "FontFormat",
     "FontLoadError",

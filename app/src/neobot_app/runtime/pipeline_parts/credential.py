@@ -74,7 +74,14 @@ class _PipelineCredentialMixin:
         policy = getattr(getattr(self.adapter, "core", None), "speaking_policy", None)
         if policy is not None and not policy.evaluate(conversation).allowed:
             return
-        await self._command_service.reply_to(kind, queue_key, text, at_user_id=message.user_id)
+        await self._command_service.reply_to(
+            kind,
+            queue_key,
+            text,
+            at_user_id=message.user_id,
+            origin="command:sync_reply_fallback",
+            bot_account=int(getattr(message, "self_id", 0) or 0),
+        )
 
     async def _try_issue_credential(
         self,
