@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -31,7 +33,12 @@ def _json(data: dict[str, Any]) -> str:
 
 
 class BalanceQuerySkill(SkillModule):
-    """余额查询辅助：一个受限的通用 HTTP 请求工具。"""
+    """余额查询辅助：只访问 balance_query_hint 中配置的主机。"""
+
+    def __init__(self, *, allowed_hosts: Iterable[str] = ()) -> None:
+        self._allowed_hosts = {
+            str(host).strip().casefold() for host in allowed_hosts if str(host).strip()
+        }
 
     @property
     def name(self) -> str:
@@ -39,7 +46,7 @@ class BalanceQuerySkill(SkillModule):
 
     @property
     def description(self) -> str:
-        return "按配置的查询方式发出简单网络请求查询模型供应商账户余额"
+        return "按 balance_query_hint 中配置的地址查询模型供应商账户余额（仅限这些主机）"
 
     @property
     def instructions(self) -> str:
@@ -50,8 +57,9 @@ class BalanceQuerySkill(SkillModule):
         return [
             self._tool_def(
                 "http_request",
-                "发出一次简单的 HTTP 请求并返回状态码与响应体，用于按技能说明查询供应商账户余额。"
-                "默认只允许公网地址；查询自建平台（局域网地址）时需显式传 allow_private=true。",
+                "按技能说明查询供应商账户余额：只允许访问 balance_query_hint 中配置的主机，"
+                "返回状态码与响应体。默认只允许公网地址；查询自建平台（局域网地址）时需显式传 "
+                "allow_private=true。",
                 {
                     "properties": {
                         "url": {"type": "string", "description": "完整请求地址（http/https）"},
@@ -93,6 +101,22 @@ class BalanceQuerySkill(SkillModule):
         url = str(args.get("url") or "").strip()
         if not url:
             return _json({"ok": False, "error": "url 不能为空"})
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return _json({"ok": False, "error": "url 无法解析"})
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return _json({"ok": False, "error": "url 必须是带主机名的 http(s) 地址"})
+        if not self._allowed_hosts:
+            return _json({
+                "ok": False,
+                "error": "没有可用的余额查询地址：balance_query_hint 未配置可解析的 URL",
+            })
+        if parsed.hostname.casefold() not in self._allowed_hosts:
+            return _json({
+                "ok": False,
+                "error": "目标主机不在 balance_query_hint 配置的余额查询地址中，已拒绝",
+            })
         method = str(args.get("method") or "GET").strip().upper()
         if method not in ALLOWED_METHODS:
             return _json({"ok": False, "error": f"不支持的请求方法: {method}"})

@@ -10,9 +10,11 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 SKILL_DIR_NAME = "balance-query"
 SKILL_OWNER = "balance"
@@ -20,6 +22,9 @@ NO_HINT_NOTE = "未显示查询方式则代表无查询提示"
 
 _DESCRIPTION = "查询各 AI 模型供应商账户余额的查询方式（按需读取，含请求地址与鉴权说明）"
 _KEYWORDS = "余额 查询余额 账户余额 balance 充值 额度 用量"
+
+#: hint 里出现的 http(s) 地址；用于生成「只允许访问这些主机」的白名单。
+_URL_RE = re.compile(r"https?://[^\s\"'<>，,；;）)]+", re.IGNORECASE)
 
 
 def _model_entries(config: Any) -> list[tuple[str, Any]]:
@@ -31,6 +36,35 @@ def _model_entries(config: Any) -> list[tuple[str, Any]]:
     if not callable(iterator):
         return []
     return [(str(name), model) for name, model in iterator()]
+
+
+def _hint_entries(config: Any) -> list[tuple[str, Any, str]]:
+    """返回 (模型 key, 模型定义, 非空 balance_query_hint) 列表。"""
+    entries: list[tuple[str, Any, str]] = []
+    for name, model in _model_entries(config):
+        hint = str(getattr(model, "balance_query_hint", "") or "").strip()
+        if hint:
+            entries.append((name, model, hint))
+    return entries
+
+
+def balance_query_hint_count(config: Any) -> int:
+    """配置了非空 balance_query_hint 的模型数量。"""
+    return len(_hint_entries(config))
+
+
+def balance_query_allowed_hosts(config: Any) -> set[str]:
+    """从所有 hint 的 http(s) 地址里提取允许访问的主机名。"""
+    hosts: set[str] = set()
+    for _name, _model, hint in _hint_entries(config):
+        for raw_url in _URL_RE.findall(hint):
+            try:
+                host = urlsplit(raw_url.rstrip("。.")).hostname
+            except ValueError:
+                continue
+            if host:
+                hosts.add(host.casefold())
+    return hosts
 
 
 def build_balance_query_document(config: Any) -> tuple[str, int]:
@@ -50,10 +84,7 @@ def build_balance_query_document(config: Any) -> tuple[str, int]:
     ]
 
     count = 0
-    for name, model in _model_entries(config):
-        hint = str(getattr(model, "balance_query_hint", "") or "").strip()
-        if not hint:
-            continue
+    for name, model, hint in _hint_entries(config):
         count += 1
         description = str(getattr(model, "description", "") or "").strip()
         provider = str(getattr(model, "provider", "") or "").strip()
@@ -86,6 +117,29 @@ def _frontmatter() -> str:
     )
 
 
+def _remove_balance_query_skill(
+    *, registry: Any, data_dir: Path, logger: Any = None
+) -> None:
+    """未启用时清理注册项与已生成的 SKILL.md，避免残留文档继续被模型读到。"""
+    if registry is not None:
+        unregister = getattr(registry, "unregister_owner", None)
+        if callable(unregister):
+            try:
+                unregister(SKILL_OWNER)
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning(f"注销余额查询技能失败: {exc}")
+    skill_dir = Path(data_dir) / "skills" / SKILL_DIR_NAME
+    skill_path = skill_dir / "SKILL.md"
+    try:
+        skill_path.unlink(missing_ok=True)
+        if skill_dir.is_dir() and not any(skill_dir.iterdir()):
+            skill_dir.rmdir()
+    except OSError as exc:
+        if logger is not None:
+            logger.warning(f"删除余额查询技能文档失败: {exc}")
+
+
 def sync_balance_query_skill(
     *,
     registry: Any,
@@ -95,9 +149,22 @@ def sync_balance_query_skill(
 ) -> bool:
     """刷新余额查询技能（写文件 + 注册到 Markdown Skill 注册表）。
 
-    返回是否注册成功；registry 为 None 时只写文件。
+    只有「至少一个模型配置了含 URL 的 balance_query_hint」时才注册；
+    否则注销并删除已生成的 SKILL.md。返回是否注册成功。
     """
     document, hint_count = build_balance_query_document(config)
+    hosts = balance_query_allowed_hosts(config)
+    if hint_count == 0 or not hosts:
+        _remove_balance_query_skill(registry=registry, data_dir=data_dir, logger=logger)
+        if logger is not None:
+            reason = (
+                "没有模型配置 balance_query_hint"
+                if hint_count == 0
+                else "balance_query_hint 中没有可解析的 http(s) 地址"
+            )
+            logger.info(f"余额查询技能未启用：{reason}")
+        return False
+
     skill_dir = Path(data_dir) / "skills" / SKILL_DIR_NAME
     skill_path = skill_dir / "SKILL.md"
     try:
@@ -138,8 +205,7 @@ def sync_balance_query_skill(
 
     if logger is not None:
         logger.info(
-            f"余额查询技能已就绪：{hint_count} 个模型配置了查询方式"
-            if hint_count
-            else "余额查询技能已就绪：暂无模型配置查询方式"
+            f"余额查询技能已就绪：{hint_count} 个模型配置了查询方式，"
+            f"{len(hosts)} 个允许访问的主机"
         )
     return True

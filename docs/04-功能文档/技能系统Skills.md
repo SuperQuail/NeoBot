@@ -137,7 +137,7 @@ skills__load_tools(skills=["archive_crud", "browser"])
 | `sandbox_manager` | 沙箱管理 |
 | `sandbox_maintenance` | 沙箱持久化维护 |
 | `deepseek_balance` | DeepSeek 余额查询（仅在余额检查启用时注册） |
-| `balance_query` | 按各模型 `balance_query_hint` 查询供应商余额（配套按需读取的 `balance-query` 技能） |
+| `balance_query` | 按各模型 `balance_query_hint` 查询供应商余额（配套按需读取的 `balance-query` 技能）；仅在存在含 URL 的 hint 时注册，工具只能请求这些主机 |
 | `agents`（agent_delegation） | 子 Agent 委托 |
 | `willingness` | 回复意愿设置 |
 
@@ -154,7 +154,7 @@ skills__load_tools(skills=["archive_crud", "browser"])
 ## 相关配置
 
 - `agent.skill.disabled_skills`：禁用的 skill 名称列表（黑名单），空列表表示全部启用
-- `models.registry[].balance_query_hint`：各模型的余额查询方式（地址/方法/鉴权/返回字段）；配置后会生成按需读取的 `balance-query` Markdown 技能
+- `models.registry[].balance_query_hint`：各模型的余额查询方式（地址/方法/鉴权/返回字段）。只有至少一个模型配置了含可解析 URL 的提示时才会注册 `balance_query` 并生成 `balance-query` Markdown 技能；工具只允许请求提示中出现的主机，未配置或解析不出 URL 时会移除已生成的技能文档
 - `agent.file_operation.enabled`：是否启用文件操作 Agent
 
 ## 相关代码文件

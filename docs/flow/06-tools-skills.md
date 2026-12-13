@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: b0c12261
-verified_hash: c7ec42173211
+verified_against: 6b8037bb
+verified_hash: 405ff34f28fa
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -365,7 +365,7 @@ Windows 侧 `_WindowsTree` 用 Job Object 的 kill-on-close 兜住「父进程�
 
 ```mermaid
 flowchart TD
-    A["build_all_skills｜skills/__init__.py:62"] --> B["按注入依赖决定注册集合，disabled_skills 是黑名单"]
+    A["build_all_skills｜skills/__init__.py:62"] --> B["按注入依赖决定注册集合；disabled_skills 是黑名单；balance_query 还要求至少一个模型配置了含 URL 的 balance_query_hint"]
     B --> C["SkillManager.register｜base.py:169"]
     C --> D{"名称合法：字母数字下划线短横线、长度不超过 64<br/>不含双下划线、不以单下划线结尾?"}
     D -- 否 --> D1["ValueError：名称无效"]

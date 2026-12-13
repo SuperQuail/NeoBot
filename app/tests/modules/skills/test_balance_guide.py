@@ -7,6 +7,8 @@ from pathlib import Path
 from neobot_app.config.schemas.bot import BotConfig
 from neobot_app.skills.balance_guide import (
     NO_HINT_NOTE,
+    balance_query_allowed_hosts,
+    balance_query_hint_count,
     build_balance_query_document,
     sync_balance_query_skill,
 )
@@ -74,10 +76,50 @@ def test_sync_writes_file_and_registers_skill(tmp_path: Path) -> None:
     assert entries[0].path == skill_path
 
 
-def test_sync_returns_false_without_registry_but_writes_file(tmp_path: Path) -> None:
+def test_sync_without_hint_removes_stale_skill(tmp_path: Path) -> None:
+    skill_path = tmp_path / "skills" / "balance-query" / "SKILL.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text("stale", encoding="utf-8")
+    registry = FakeRegistry()
+    registry.registered["balance"] = [object()]
+
     ok = sync_balance_query_skill(
-        registry=None, data_dir=tmp_path, config=BotConfig(), logger=None
+        registry=registry, data_dir=tmp_path, config=BotConfig(), logger=None
     )
 
     assert ok is False
-    assert (tmp_path / "skills" / "balance-query" / "SKILL.md").is_file()
+    assert not skill_path.exists()
+    assert "balance" not in registry.registered
+
+
+def test_sync_with_hint_but_no_url_does_not_register(tmp_path: Path) -> None:
+    config = BotConfig()
+    model = config.models.get("deepseek-flash")
+    assert model is not None
+    model.balance_query_hint = "登录供应商后台查看余额"
+    registry = FakeRegistry()
+
+    ok = sync_balance_query_skill(
+        registry=registry, data_dir=tmp_path, config=config, logger=None
+    )
+
+    assert ok is False
+    assert not (tmp_path / "skills" / "balance-query" / "SKILL.md").exists()
+    assert registry.registered == {}
+
+
+def test_allowed_hosts_are_extracted_from_hints() -> None:
+    config = BotConfig()
+    first = config.models.get("deepseek-flash")
+    second = config.models.get("deepseek-flash-high")
+    assert first is not None and second is not None
+    first.balance_query_hint = "GET https://api.example.com/v1/balance，Bearer <key>"
+    second.balance_query_hint = (
+        "POST https://billing.example.com:8443/query。"
+        "备用 https://API.EXAMPLE.COM/v1/usage"
+    )
+
+    hosts = balance_query_allowed_hosts(config)
+
+    assert hosts == {"api.example.com", "billing.example.com"}
+    assert balance_query_hint_count(config) == 2
