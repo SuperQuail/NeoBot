@@ -12,6 +12,7 @@ from neobot_app.bootstrap._skills import build_skill_manager
 from neobot_app.core import DATA_DIR
 from neobot_app.message.history_recorder import SentHistoryRecorder
 from neobot_app.skills.balance_guide import sync_balance_query_skill
+from neobot_app.skills import refresh_balance_query_skill
 from neobot_app.skills.official_markdown_guide import sync_official_markdown_skill
 from .core_reuse import _reuse_or
 from .maintenance_services import _web_search_config_dict
@@ -81,12 +82,23 @@ def _build_agent_services(state: _BuildState) -> None:
         logger=logger_factory.get_logger("app.skills"),
     )
 
+    # SkillManager 在下方才构建；重载回调需要拿到当前实例。
+    skill_manager_ref: list[Any] = [None]
+
     async def _reload_side_effects() -> None:
         """重载后重放构建期副作用：余额 Skill 同步 + 身份判定。"""
         sync_balance_query_skill(
             registry=markdown_skill_registry,
             data_dir=DATA_DIR,
             config=config,
+            logger=logger_factory.get_logger("app.skills"),
+        )
+        refresh_balance_query_skill(
+            manager=skill_manager_ref[0],
+            config=config,
+            disabled_skills=getattr(
+                getattr(config.agent, "skill", None), "disabled_skills", None
+            ),
             logger=logger_factory.get_logger("app.skills"),
         )
         sync_official_markdown_skill(
@@ -221,6 +233,7 @@ def _build_agent_services(state: _BuildState) -> None:
         agent_provider=provider,
         web_search_config=_web_search_config_dict(config),
     )
+    skill_manager_ref[0] = skill_manager
     plugin["host_facade"]._set_skills(skill_manager)
 
     state.agent_registry = agent_registry

@@ -41,7 +41,7 @@ def local_server():
 
 
 async def test_http_request_blocks_private_without_opt_in(local_server: str) -> None:
-    skill = BalanceQuerySkill()
+    skill = BalanceQuerySkill(allowed_hosts={"127.0.0.1"})
 
     result = json.loads(await skill.execute("http_request", {"url": local_server + "/balance"}))
 
@@ -50,7 +50,7 @@ async def test_http_request_blocks_private_without_opt_in(local_server: str) -> 
 
 
 async def test_http_request_allows_private_with_opt_in(local_server: str) -> None:
-    skill = BalanceQuerySkill()
+    skill = BalanceQuerySkill(allowed_hosts={"127.0.0.1"})
 
     result = json.loads(
         await skill.execute(
@@ -71,7 +71,7 @@ async def test_http_request_allows_private_with_opt_in(local_server: str) -> Non
 
 
 async def test_http_request_rejects_bad_method() -> None:
-    skill = BalanceQuerySkill()
+    skill = BalanceQuerySkill(allowed_hosts={"example.com"})
 
     result = json.loads(
         await skill.execute("http_request", {"url": "https://example.com", "method": "TRACE"})
@@ -82,7 +82,7 @@ async def test_http_request_rejects_bad_method() -> None:
 
 
 async def test_http_request_rejects_empty_url() -> None:
-    skill = BalanceQuerySkill()
+    skill = BalanceQuerySkill(allowed_hosts={"127.0.0.1", "example.com"})
 
     result = json.loads(await skill.execute("http_request", {}))
 
@@ -91,7 +91,7 @@ async def test_http_request_rejects_empty_url() -> None:
 
 
 async def test_http_request_unknown_tool() -> None:
-    skill = BalanceQuerySkill()
+    skill = BalanceQuerySkill(allowed_hosts={"127.0.0.1", "example.com"})
 
     result = json.loads(await skill.execute("nope", {}))
 
@@ -104,3 +104,25 @@ def test_skill_has_no_prompt_instructions() -> None:
     assert BalanceQuerySkill().name == "balance_query"
     tools = BalanceQuerySkill().get_tools()
     assert [item["function"]["name"] for item in tools] == ["http_request"]
+
+
+async def test_http_request_rejects_host_outside_hint() -> None:
+    skill = BalanceQuerySkill(allowed_hosts={"api.example.com"})
+
+    result = json.loads(
+        await skill.execute("http_request", {"url": "https://qt.gtimg.cn/q=sh000001"})
+    )
+
+    assert result["ok"] is False
+    assert "不在 balance_query_hint" in result["error"]
+
+
+async def test_http_request_requires_configured_hosts() -> None:
+    skill = BalanceQuerySkill()
+
+    result = json.loads(
+        await skill.execute("http_request", {"url": "https://api.example.com/balance"})
+    )
+
+    assert result["ok"] is False
+    assert "没有可用的余额查询地址" in result["error"]
