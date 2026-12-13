@@ -15,9 +15,16 @@ class Reply:
     def event(self) -> dict[str, Any]:
         return self._event
 
+    @staticmethod
+    def _record_kwargs(record: bool | None) -> dict[str, Any]:
+        # 只在显式指定时传参：兼容只实现旧签名的宿主/测试替身。
+        return {} if record is None else {"record": record}
+
     async def send(self, message: Any, *, record: bool | None = None) -> Any:
         return await self._context.reply(
-            self._event, normalize_message_payload(message), record=record
+            self._event,
+            normalize_message_payload(message),
+            **self._record_kwargs(record),
         )
 
     async def text(self, value: str, *, record: bool | None = None) -> Any:
@@ -27,14 +34,18 @@ class Reply:
         self, user_id: int | str, message: Any, *, record: bool | None = None
     ) -> Any:
         return await self._context.send_private(
-            user_id, normalize_message_payload(message), record=record
+            user_id,
+            normalize_message_payload(message),
+            **self._record_kwargs(record),
         )
 
     async def group(
         self, group_id: int | str, message: Any, *, record: bool | None = None
     ) -> Any:
         return await self._context.send_group(
-            group_id, normalize_message_payload(message), record=record
+            group_id,
+            normalize_message_payload(message),
+            **self._record_kwargs(record),
         )
 
     async def image(
@@ -54,7 +65,7 @@ class Reply:
                 path=Path(path) if path is not None else None,
                 data=data,
                 filename=filename,
-                record=record,
+                **self._record_kwargs(record),
             )
         payload: dict[str, Any] = {}
         if url is not None:
