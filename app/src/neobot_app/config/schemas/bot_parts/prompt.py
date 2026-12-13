@@ -36,6 +36,12 @@ class PromptOptimizations:
             "尽量不交流，避免浪费部署者资金"
         },
     )
+    complex_reply: Optional[bool] = field(
+        default=True,
+        metadata={
+            "description": "cot 子块开关：<复杂回复> 回复前先判断回复内容是否复杂"
+        },
+    )
     no_bluffing: Optional[bool] = field(
         default=True,
         metadata={

@@ -23,6 +23,7 @@ COT_GENTLE_LANGUAGE = (
     "得到肯定的答复后你应该自行使用工具降低回复意愿系数.</温和发言>"
 )
 COT_AVOID_BOT_CHAT = "<减少Bot聊天>如果你能确定当前聊天中的其他角色是Bot,并且没有真人用户在参与,应该尽可能避免与其交流,以避免浪费双方部署者的资金</减少Bot聊天>"
+COT_COMPLEX_REPLY = "<复杂回复>在回复之前,先在think里判断这条回复的形态:如果整条回复以表格、代码或复杂排版为主,或者纯文本会因为换行、列表符号等被send_reply切得很散,就不要用send_reply逐句发。需要保留排版时,把内容放进send_reply的segments里并给该条加raw:true(形如segments:[{\"text\":\"...\",\"raw\":true}]);raw只跳过切分与该条的超限拦截,内容确实很长时仍应使用send_long_reply。</复杂回复>"
 COT_NO_BLUFFING = "<禁止不懂装懂>在回复之前,你应该思考:你说的内容是否你明确确信是对的,而不是来自你的AI幻觉或者纯属猜测,如果你不清楚你应该回答什么,那就应该不回复;如果是有人明确在询问你,但是你的上下文并没有提供回答依据的内容,你应该明确说你不清楚,禁止猜测一个答案\n提及的你完全不认识的人也同样不应该进行任何评价或者接话,被人询问也应该说自己不认识/不知道,只有在讨论一个你明确知道或者上下文中存在的角色你才能参与聊天;</禁止不懂装懂>"
 COT_NO_GAME_TOPICS = "<禁止主动参与游戏话题>在没有人主动与你聊天的情况下,你不应该参与任何游戏相关讨论,你不应该猜测任何游戏机制并进行回复,对于游戏相关内容,除非你的上下文有明确的内容可提供答案,否则一律禁止给出明确的答案;没有人主动问你,你也禁止主动参与游戏相关话题,如果聊天中只有游戏相关话题,并且没有人叫你,你应该直接取消回复</禁止主动参与游戏话题>"
 COT_NO_ECHO_IMAGES = "<禁止附和与解说图片>你不应该以任何形式复述或者转述别人说过的内容然后再进行评论,对一件事情发表观点不应该先复述;也不应该描述某张图片的内容,除非有人明确询问你</禁止附和与解说图片>"
@@ -36,6 +37,7 @@ COT_PARTS = {
     "cot_at_mention": COT_AT_MENTION,
     "gentle_language": COT_GENTLE_LANGUAGE,
     "cot_avoid_bot_chat": COT_AVOID_BOT_CHAT,
+    "cot_complex_reply": COT_COMPLEX_REPLY,
     "cot_no_bluffing": COT_NO_BLUFFING,
     "cot_no_game_topics": COT_NO_GAME_TOPICS,
     "cot_no_echo_images": COT_NO_ECHO_IMAGES,
@@ -49,6 +51,7 @@ COT_SWITCHES = {
     "at_mention_reply": "cot_at_mention",
     "gentle_language": "gentle_language",
     "avoid_bot_chat": "cot_avoid_bot_chat",
+    "complex_reply": "cot_complex_reply",
     "no_bluffing": "cot_no_bluffing",
     "no_game_topics": "cot_no_game_topics",
     "no_echo_images": "cot_no_echo_images",
@@ -81,6 +84,17 @@ def test_valuable_reply_sits_between_cross_chat_and_outro(prompt_store):
     text = _system(prompt_store, Scope.GROUP)
 
     assert text.index(COT_CROSS_CHAT) < text.index(COT_VALUABLE_REPLY) < text.index(COT_OUTRO)
+
+
+def test_cot_switches_are_declared_in_config():
+    """COT_SWITCHES 的每个开关都必须真的声明在 PromptOptimizations 里。
+
+    下面那条用例用 setattr 开关，对 dataclass 里不存在的字段也会静默成功，
+    所以「字段漏声明」这类问题要在这里单独兜一层。
+    """
+    optimizations = BotConfig().prompt_optimizations
+    missing = [name for name in COT_SWITCHES if not hasattr(optimizations, name)]
+    assert not missing, f"PromptOptimizations 缺少开关字段: {missing}"
 
 
 @pytest.mark.parametrize(("field", "block_id"), COT_SWITCHES.items(), ids=lambda item: item)
