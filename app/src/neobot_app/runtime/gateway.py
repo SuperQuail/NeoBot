@@ -82,7 +82,7 @@ class EventGateway:
             # 正常路径下用户消息此时已经入队，统一写入插件发送记录。
             # 事件被插件消费时用户消息不会入队，记录一条没有上下文的 assistant
             # 反而会误导模型，因此直接丢弃本批次。
-            if router is not None:
+            if router is not None and batch is not None:
                 if consumed:
                     # 事件被消费时用户消息不会入队；整批丢弃（包括显式记录与
                     # 插件后台任务的晚到写入），避免出现无上下文的 assistant。

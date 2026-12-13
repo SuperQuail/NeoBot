@@ -635,6 +635,15 @@ class CommandService:
                 bot_account=bot_account,
                 message_id=_response_message_id(result),
             )
+            # 网关批次已开启时直接入批：命令 handler 里可能先 ctx.reply 再
+            # ctx.send，按调用顺序入批才能还原真实发送顺序；批次关闭后由网关
+            # 在用户消息入队之后统一写入。
+            from neobot_app.message.history_recorder import CURRENT_SENT_BATCH
+
+            batch = CURRENT_SENT_BATCH.get()
+            if batch is not None and batch.open:
+                history.record(record)
+                return
             pending = _PENDING_SENT_RECORDS.get()
             if pending is not None and pending.open:
                 pending.records.append(record)
