@@ -162,14 +162,15 @@ def _build_agent_services(state: _BuildState) -> None:
         standby_service=standby_service,
         config_reload_callback=_reload_config_from_command,
         screenshots=browser["screenshots"],
-        sent_history=sent_history,
+        sent_history=sent_history_router,
     ),
     )
     if command_service is not None:
         # 软重启会重建浏览器实例：截图端口必须跟着换，否则 /help 会打到旧实例
         command_service.set_screenshots(browser["screenshots"])
-        # 队列与配置对象也可能换代：记录器每次构建都重建，必须显式换新
-        command_service.set_sent_history(sent_history)
+        # 命令与插件共用同一个可重绑定路由：网关批次能把两边记录按真实发送
+        # 顺序合并，软重启后也不会指向旧队列。
+        command_service.set_sent_history(sent_history_router)
     # 管理员卡片只画头像、不列 QQ 号：把 AvatarStore 接进命令服务（issue #85）
     command_service.set_avatar_store(avatar_store)
 

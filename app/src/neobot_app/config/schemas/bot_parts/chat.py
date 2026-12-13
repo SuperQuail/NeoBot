@@ -28,7 +28,7 @@ class SentHistoryConfig:
         default="default_off",
         metadata={
             "description": "插件直接发送（ctx.send / ctx.reply）的写入策略；"
-            "default_off/default_on 只影响自动发送，ctx.history.note 只受 never 限制；"
+            "default_off/default_on 只影响自动发送，ctx.history.note 受 enabled / never / exclude_plugins 限制；"
             "插件单次发送可显式传 record=True/False 覆盖默认值",
             "options": ["default_off", "default_on", "never"],
             "options_strict": True,

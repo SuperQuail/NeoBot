@@ -745,7 +745,7 @@ class RuntimePluginContext(PluginMessaging):
             self.logger.warning(
                 "插件发送记录未写入上下文",
                 plugin=self._plugin_name,
-                origin=origin,
+                origin=" ".join(str(origin or "").split())[:120],
                 error_type=type(exc).__name__,
                 error=str(exc),
             )

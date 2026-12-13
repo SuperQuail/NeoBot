@@ -75,7 +75,7 @@ class SentHistoryRecorder:
         except Exception as exc:  # pragma: no cover - 兜底：发送路径永远不能被打断
             self._log_warning(
                 "发送记录未写入会话上下文",
-                origin=getattr(record, "origin", ""),
+                origin=self._safe_origin(getattr(record, "origin", "")),
                 error_type=type(exc).__name__,
                 error=str(exc),
             )
@@ -209,8 +209,9 @@ class SentHistoryRecorder:
     @staticmethod
     def _safe_origin(origin: str) -> str:
         """来源标记会进 tool 回执/通知块与日志：压成单行、限长、去密钥。"""
-        text = " ".join(str(origin or "").split())[:120]
-        return redact_sensitive(text)
+        # 先脱敏再压行/截断：先截断可能把 URL userinfo 的 @ 切掉，正则匹配不到。
+        text = redact_sensitive(str(origin or ""))
+        return " ".join(text.split())[:120]
 
     @staticmethod
     def _plugin_name(origin: str) -> str:
@@ -250,7 +251,7 @@ class SentHistoryRecorder:
         except Exception as exc:  # pragma: no cover - 通知队列自身保证不抛
             self._log_warning(
                 "插件 note 未写入会话上下文",
-                origin=record.origin,
+                origin=self._safe_origin(record.origin),
                 error_type=type(exc).__name__,
                 error=str(exc),
             )
@@ -360,7 +361,7 @@ class SentHistoryRecorder:
         except Exception as exc:
             self._log_warning(
                 "发送记录未写入历史记录",
-                origin=record.origin,
+                origin=self._safe_origin(record.origin),
                 message_id=message_id,
                 error_type=type(exc).__name__,
                 error=str(exc),
@@ -375,7 +376,7 @@ class SentHistoryRecorder:
         try:
             logger.debug(
                 "发送记录已跳过",
-                origin=record.origin,
+                origin=self._safe_origin(record.origin),
                 kind=record.kind,
                 reason=reason,
             )
@@ -402,6 +403,8 @@ class PendingSentBatch:
 
     records: list[SentRecord] = field(default_factory=list)
     open: bool = True
+    #: 事件被插件消费：该批次不写上下文（包括显式记录与晚到的后台发送）。
+    dropped: bool = False
     token: Any = field(default=None, repr=False)
 
 
@@ -445,15 +448,19 @@ class SentHistoryRouter:
                 CURRENT_SENT_BATCH.reset(token)
             except ValueError:  # pragma: no cover - 跨上下文 flush 的兜底
                 pass
-        for record in batch.records:
-            self._forward(record)
+        if not batch.dropped:
+            for record in batch.records:
+                self._forward(record)
         batch.records.clear()
 
     def record(self, record: SentRecord) -> None:
         batch = CURRENT_SENT_BATCH.get()
-        if batch is not None and batch.open:
-            batch.records.append(record)
-            return
+        if batch is not None:
+            if batch.dropped:
+                return
+            if batch.open:
+                batch.records.append(record)
+                return
         self._forward(record)
 
     def _forward(self, record: SentRecord) -> None:

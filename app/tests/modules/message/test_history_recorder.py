@@ -422,3 +422,34 @@ def test_router_batch_defers_until_flush() -> None:
     # 批次关闭后（例如插件后台任务）直接写入，不再滞留。
     router.record(_record("第三条"))
     assert [record.text for record in written] == ["第一条", "第二条", "第三条"]
+
+
+def test_router_dropped_batch_ignores_late_background_writes() -> None:
+    import contextvars
+
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+
+    batch = router.begin_batch()
+    ctx = contextvars.copy_context()
+    router.record(_record("钩子里显式记录"))
+    batch.dropped = True
+    router.flush_batch(batch)
+    assert written == []
+
+    # 插件后台任务继承的是同一个批次对象：flush 之后才执行也不能写。
+    ctx.run(router.record, _record("后台晚到"))
+    assert written == []
+
+
+def test_safe_origin_redacts_before_truncating() -> None:
+    from neobot_app.message.history_recorder import SentHistoryRecorder
+
+    origin = "https://user:pass@example.com/" + "x" * 300
+    safe = SentHistoryRecorder._safe_origin(origin)
+
+    assert "pass" not in safe
+    assert len(safe) <= 120

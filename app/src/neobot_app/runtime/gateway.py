@@ -84,7 +84,9 @@ class EventGateway:
             # 反而会误导模型，因此直接丢弃本批次。
             if router is not None:
                 if consumed:
-                    batch.records.clear()
+                    # 事件被消费时用户消息不会入队；整批丢弃（包括显式记录与
+                    # 插件后台任务的晚到写入），避免出现无上下文的 assistant。
+                    batch.dropped = True
                 router.flush_batch(batch)
 
     async def _handle_event(self, raw_event: dict[str, Any]) -> bool:

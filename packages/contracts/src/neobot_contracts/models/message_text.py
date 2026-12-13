@@ -28,7 +28,7 @@ PLACEHOLDERS: dict[str, str] = {
 SKIP_TYPES = frozenset({"at", "mention", "reply"})
 
 
-def _segment_type(segment: Any) -> str:
+def _segment_type(segment: Any) -> tuple[str, Any]:
     if isinstance(segment, dict):
         value = segment.get("type")
         data = segment.get("data")
