@@ -2,8 +2,8 @@
 flow: 17-commands
 covers:
   - app/src/neobot_app/commands/
-verified_against: 5d26dec8
-verified_hash: ddfa4ba52e2a
+verified_against: bb5543d8
+verified_hash: 3ebf7200c30b
 ---
 
 # 17 命令系统：注册 / 解析 / 权限 / 内置命令
@@ -36,11 +36,11 @@ flowchart TD
     J --> K
     K --> L{"返回 None?"}
     L -- 是 --> L1["表示已自行发图/回复，不再补文本"]
-    L -- 否 --> M["sync_reply 立即回复文本"]
+    L -- 否 --> M["发送成功后暂存 SentRecord（sync_reply 则立即回复文本）"]
     F1 --> N["consumed = True"]
     L1 --> N
     M --> N
-    N --> O["事件管道据此跳过后续意愿判定"]
+    N --> O["事件管道据此跳过后续意愿判定；入口管线在用户消息入队后 flush 记录到上下文"]
 ```
 
 ## 时序
@@ -67,7 +67,10 @@ sequenceDiagram
         else 通过
             CS->>HD: 执行（含参数）
             HD-->>CS: 文本 / 卡片 / None
-            CS-->>EP: consumed（并可能 sync_reply）
+            CS->>CS: 发送成功后暂存 SentRecord
+            CS-->>EP: consumed（sent_records 待 flush，可能 sync_reply）
+            EP->>CS: 用户消息入队后 flush_sent_records
+            Note over CS: 异常路径：flush 已发出的记录后再抛
         end
     end
 ```

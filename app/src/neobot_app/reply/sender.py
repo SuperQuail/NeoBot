@@ -19,6 +19,12 @@ from neobot_contracts.ports.runtime_event import RuntimeEnvelope
 from neobot_contracts.time_context import now_utc
 
 from neobot_app.message.queue import SelfSentToolCall
+from neobot_app.message.self_sent import (
+    build_self_sent_message,
+    next_self_sent_message_id,
+    self_sent_event_id,
+    tool_call_payload,
+)
 from neobot_app.reply.debug import DebugHelper
 from neobot_app.reply.event import ReplyState
 from neobot_app.reply.output_guard import clean_segments, clean_text, should_drop
@@ -74,16 +80,6 @@ _DEFAULT_SELF_SENT_UOW_FACTORY: Any = None
 _DEFAULT_SELF_SENT_UOW_FACTORY_RESOLVED = False
 
 
-def self_sent_event_id(synthetic_msg_id: int) -> str:
-    """Bot 自身消息落库用的 event_id。
-
-    合成消息 id 取负的微秒时间戳（见 push_self_sent_message），天然唯一，
-    且与后端返回的真实 message_id 不在同一套标识空间里，因此不会与
-    用户消息的 event_id 冲突。
-    """
-    return f"self:{synthetic_msg_id}"
-
-
 def _default_self_sent_uow_factory() -> Any:
     """惰性创建写入 Bot 自身消息用的 UoW 工厂。
 
@@ -107,20 +103,6 @@ def _default_self_sent_uow_factory() -> Any:
         return None
     _DEFAULT_SELF_SENT_UOW_FACTORY = factory
     return factory
-
-
-def _tool_call_payload(tool_call: SelfSentToolCall | None) -> dict[str, Any] | None:
-    """工具元数据 → storage 契约里的不透明 dict（IncomingMessage.tool_call）。"""
-    if tool_call is None:
-        return None
-    return {
-        "name": tool_call.name,
-        "arguments": dict(tool_call.arguments or {}),
-        "result": dict(tool_call.result or {}),
-        "ok": bool(tool_call.ok),
-        "compact": bool(tool_call.compact),
-        "call_id": str(tool_call.call_id or ""),
-    }
 
 
 class ReplySender:
@@ -180,8 +162,6 @@ class ReplySender:
         #: 把「本地文件 → temp 图库(tmp_xxx)」的最小登记入口（
         #: CreatorImageService.register_local_image）。缺失时索引退化为 file: 路径。
         self._image_registrar = image_registrar
-        #: 自身发言合成消息 id 的高水位（严格递减，避免同一微秒内多条撞号）。
-        self._last_self_sent_id = 0
 
     # ── 状态流转 ────────────────────────────────────────────────
 
@@ -721,51 +701,18 @@ class ReplySender:
 
     def _next_self_sent_message_id(self) -> int:
         """生成严格递减的负数合成消息 id（与后端真实 id 不同源，天然不撞号）。"""
-        candidate = -int(time.time() * 1_000_000)
-        if candidate >= self._last_self_sent_id:
-            candidate = self._last_self_sent_id - 1
-        self._last_self_sent_id = candidate
-        return candidate
+        return next_self_sent_message_id()
 
     def _build_self_sent_message(
         self, conv_ref: ConversationRef, text: str, synthetic_msg_id: int, bot_account: int = 0
     ) -> Any:
         """把一段 Bot 自身发言构造为可入队的消息对象。"""
-        from neobot_adapter.model.basic import PostMessageMessagesender
-        from neobot_adapter.model.message import (
-            GroupMessage,
-            MessageSegment,
-            MessageTypeEnum,
-            PrivateMessage,
-        )
-
-        bot_qq = self._resolve_bot_account(bot_account)
-        message_segments = [MessageSegment(type="text", data={"text": text})]
-        sender = PostMessageMessagesender(user_id=bot_qq, nickname=self._bot_name)
-
-        # self_id 与 user_id 同值：历史回放时 is_bot_message 不看账号集合也能
-        # 认出这是「我自己发的」（官方合成号/账号未解析时账号集合可能对不上）。
-        if conv_ref.kind == "group":
-            return GroupMessage(
-                message_type=MessageTypeEnum.group,
-                message_id=synthetic_msg_id,
-                self_id=bot_qq,
-                user_id=bot_qq,
-                message=message_segments,
-                raw_message=text,
-                # 群 ID 可能是官方 openid 字符串：原样透传，绝不 int()
-                group_id=str(conv_ref.id) if conv_ref.id else 0,
-
-                sender=sender,
-            )
-        return PrivateMessage(
-            message_type=MessageTypeEnum.private,
-            message_id=synthetic_msg_id,
-            self_id=bot_qq,
-            user_id=bot_qq,
-            message=message_segments,
-            raw_message=text,
-            sender=sender,
+        return build_self_sent_message(
+            conv_ref,
+            text,
+            synthetic_msg_id,
+            bot_qq=self._resolve_bot_account(bot_account),
+            bot_name=self._bot_name,
         )
 
     def _emit_self_sent(
@@ -944,7 +891,7 @@ class ReplySender:
                         sender_name=self._bot_name,
                         text=text,
                         occurred_at=occurred_at or now_utc(),
-                        tool_call=_tool_call_payload(tool_call),
+                        tool_call=tool_call_payload(tool_call),
                     )
                 )
                 await uow.commit()
@@ -992,7 +939,7 @@ class ReplySender:
         不与 self:<合成消息id> / 真实 message_id 冲突。本方法永不抛异常：任何失败
         都只记日志，绝不能反噬工具执行路径。
         """
-        payload = _tool_call_payload(tool_call)
+        payload = tool_call_payload(tool_call)
         if payload is None:
             return
         try:

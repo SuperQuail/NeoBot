@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, List, Optional, Set
@@ -27,6 +28,7 @@ from neobot_adapter.model.message import (
 
 from neobot_app.bot_accounts import bot_accounts, is_bot_message, primary_bot_account
 from neobot_app.message.queue import MessageQueue, QueueEntryType, SelfSentToolCall
+from neobot_app.message.self_sent import text_sha256_16
 from neobot_app.time_context import epoch_seconds_int
 from neobot_app.user_profiles import UserProfileService
 
@@ -465,13 +467,23 @@ class ChatStreamManager:
 
     @staticmethod
     def _message_text(message: Any) -> str:
-        """取消息的纯文本，用于与本地记录做去重比对。"""
-        raw = getattr(message, "raw_message", None)
-        if raw:
-            return str(raw)
+        """取消息的纯文本，用于与本地记录做去重比对。
+
+        必须优先用 text 段而不是 ``raw_message``：OneBot 的 raw_message 会把
+        ``@`` 编成 ``[CQ:at,qq=...]``，而记录器落库的是去掉 @ 的正文；直接比
+        原文会让「带 @ 的群命令回复」在重启后去重失败、恢复成两条 assistant。
+        """
         parts: list[str] = []
         for segment in getattr(message, "message", None) or []:
-            data = getattr(segment, "data", None)
+            if isinstance(segment, dict):
+                segment_type = segment.get("type")
+                data = segment.get("data")
+            else:
+                segment_type = getattr(segment, "type", None)
+                data = getattr(segment, "data", None)
+            segment_type = getattr(segment_type, "value", segment_type)
+            if str(segment_type or "") in {"at", "mention", "reply"}:
+                continue
             if isinstance(data, dict):
                 text = data.get("text")
             else:
@@ -479,7 +491,10 @@ class ChatStreamManager:
                 text = getattr(data, "text", None)
             if text is not None:
                 parts.append(str(text))
-        return "".join(parts)
+        if parts:
+            return "".join(parts)
+        raw = str(getattr(message, "raw_message", None) or "")
+        return re.sub(r"\[CQ:[^\]]*\]", "", raw)
 
     async def _load_recent_self_messages(
         self,
@@ -537,12 +552,17 @@ class ChatStreamManager:
             # 非发送工具记录没有正文（text=""）：不能按「空文本 = 后端已有」判重，
             # 否则启动恢复会把整条工具历史吞掉。普通空消息仍维持旧行为。
             return getattr(record, "tool_call", None) is None
+        # 命令发送记录会在落库前脱敏/截断，和 backend 原文不再逐字相同；
+        # 记录器把原文短哈希写进了 tool 回执，恢复时按哈希判重。
+        record_hash = cls._record_text_hash(record)
         record_time = _to_epoch_seconds(getattr(record, "occurred_at", None))
         for message in backend_messages:
             if not is_bot_message(message):
                 continue
-            if cls._message_text(message).strip() != text:
-                continue
+            message_text = cls._message_text(message).strip()
+            if not (record_hash and text_sha256_16(message_text) == record_hash):
+                if message_text != text:
+                    continue
             message_time = getattr(message, "time", None)
             if record_time is None or not isinstance(message_time, int):
                 # 时间不可比时不判重：多一条 assistant 块只是多一段上下文，
@@ -551,6 +571,17 @@ class ChatStreamManager:
             if abs(message_time - record_time) <= SELF_SENT_DEDUP_WINDOW_SECONDS:
                 return True
         return False
+
+    @staticmethod
+    def _record_text_hash(record: Any) -> str:
+        """发送记录里保存的「原始文本短哈希」；旧记录/非发送工具返回空串。"""
+        payload = getattr(record, "tool_call", None)
+        if not isinstance(payload, dict):
+            return ""
+        meta = payload.get("meta")
+        if not isinstance(meta, dict):
+            return ""
+        return str(meta.get("text_sha256") or "").strip()
 
     @staticmethod
     def _record_sender_account(record: Any) -> int:
@@ -580,6 +611,7 @@ class ChatStreamManager:
             return None
         arguments = payload.get("arguments")
         result = payload.get("result")
+        meta = payload.get("meta")
         return SelfSentToolCall(
             name=name,
             arguments=dict(arguments) if isinstance(arguments, dict) else {},
@@ -587,6 +619,7 @@ class ChatStreamManager:
             ok=bool(payload.get("ok", True)),
             compact=bool(payload.get("compact", False)),
             call_id=str(payload.get("call_id") or ""),
+            meta=dict(meta) if isinstance(meta, dict) else {},
         )
 
     def _self_sent_entry(

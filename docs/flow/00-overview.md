@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/reply/
   - app/src/neobot_app/message/
   - packages/adapter/src/neobot_adapter/
-verified_against: aa2ae076
-verified_hash: 9e68fb42e905
+verified_against: bb5543d8
+verified_hash: c1e4ad6c62eb
 ---
 
 # 00 全局视图：进程启动 -> 入站 -> 处理 -> 出站 -> 停机
