@@ -49,6 +49,29 @@ def sqlite_url(path: Union[str, Path]) -> str:
     return f"sqlite+aiosqlite:///{resolved.as_posix()}"
 
 
+def pending_schema_upgrade(db_path: Path) -> str | None:
+    """仅已有业务表且存在正向迁移路径时返回目标版本，不创建 SQLite 文件。"""
+    import sqlite3
+    from contextlib import closing
+
+    from alembic.script import ScriptDirectory
+
+    if not db_path.is_file():
+        return None
+    with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )}
+        if not tables - {"alembic_version"}:
+            return None
+        current = tuple(row[0] for row in db.execute("SELECT version_num FROM alembic_version")) if "alembic_version" in tables else ()
+    scripts = ScriptDirectory(str(Path(__file__).resolve().parent / "alembic"))
+    head = scripts.get_current_head()
+    if not head or current == (head,):
+        return None
+    return head if next(scripts.iterate_revisions(head, current or "base"), None) else None
+
+
 def run_migrations(db_url: str) -> None:
     """使用 Alembic 自动迁移到最新版本，沿用宿主已配置的日志出口。"""
     from alembic import command
