@@ -7,6 +7,33 @@ from .core import ID_CONFIG_NOTE, Chat
 
 
 @dataclass
+class SentHistoryConfig:
+    """命令/插件已发送消息写入模型上下文的策略。"""
+
+    enabled: Optional[bool] = field(
+        default=True,
+        metadata={
+            "description": "总开关：是否把命令/插件已经发出的消息记录进模型上下文；"
+            "关闭后只影响之后的消息，已记录的历史保留"
+        },
+    )
+    record_commands: Optional[bool] = field(
+        default=True,
+        metadata={
+            "description": "命令回复（内置命令与插件命令，如 /大盘）是否写入模型上下文；"
+            "关闭后模型看不到命令已经返回的结果，容易重复查询"
+        },
+    )
+    max_chars: Optional[int] = field(
+        default=2000,
+        metadata={
+            "description": "单条消息写入模型上下文的最大字符数，超出截断并标注；"
+            "用户看到的原文不受影响。0 表示不截断，建议 200-20000"
+        },
+    )
+
+
+@dataclass
 class EnhancedChat(Chat):
     """支持消息队列时间戳的聊天配置。"""
 
@@ -214,6 +241,10 @@ class EnhancedChat(Chat):
             "description": "Bot 自身发言（含实时入队与历史灌入两个来源）与后台通知在消息队列中的权重；"
             "0.1 表示 10 条自身发言才等同 1 条用户消息，基本不挤占观测窗口与上下文窗口"
         },
+    )
+    sent_history: SentHistoryConfig = field(
+        default_factory=SentHistoryConfig,
+        metadata={"description": "命令回复写入模型上下文的记录策略"},
     )
     official_bot_reply_coefficient: Optional[float] = field(
         default=0.05,

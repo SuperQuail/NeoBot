@@ -9,6 +9,8 @@ import hashlib
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from neobot_contracts.ports.history import SentHistoryPort, SentRecord
+
 from neobot_app.bot_accounts import bot_account_for_message, identity_text, primary_bot_account
 from neobot_app.commands.builtin import build_builtin_commands
 from neobot_app.commands.model import (
@@ -48,6 +50,7 @@ class CommandService:
         image_output_dir: Any = None,
         help_cache_dir: Any = None,
         avatar_store: Any = None,
+        sent_history: SentHistoryPort | None = None,
     ) -> None:
         self._config = config
         self._adapter = adapter
@@ -67,6 +70,8 @@ class CommandService:
         self._help_cache_dir = help_cache_dir
         #: 头像存储（管理员卡片只画头像、不列号码；见 commands/card.py）
         self._avatar_store = avatar_store
+        #: 命令回复写入模型上下文的记录器（None = 不记录）。
+        self._sent_history = sent_history
         if register_builtins:
             for command in build_builtin_commands(self):
                 self._registry.register(command)
@@ -76,6 +81,10 @@ class CommandService:
     def set_restart_callback(self, callback: RestartCallback) -> None:
         """注入重启回调(/reboot 使用)。"""
         self._restart_callback = callback
+
+    def set_sent_history(self, sent_history: SentHistoryPort | None) -> None:
+        """注入/替换命令回复的上下文记录器（软重启后队列会重建）。"""
+        self._sent_history = sent_history
 
     def request_restart(self) -> bool:
         if self._restart_callback is None:
@@ -180,6 +189,7 @@ class CommandService:
             return CommandHandleResult(consumed=False)
 
         user_id = identity_text(getattr(message, "user_id", None))
+        bot_account = self._bot_account(message)
         parsed = self._registry.match(text)
         if parsed is None:
             # 非命令形态(如"大家 /help"):移交正常管线
@@ -195,6 +205,8 @@ class CommandService:
                 f"你没有权限使用 {command.display_name}"
                 f"(需要权限:{_permission_label(command.permission)})",
                 at_user_id=user_id,
+                origin=f"command:{command.name}",
+                bot_account=bot_account,
             )
             return CommandHandleResult(consumed=True)
 
@@ -221,6 +233,8 @@ class CommandService:
                     f"操作自己请在参数中加入 self（用法：/{command.name} {command.usage}）；"
                     "操作别人请让对方本人发送。",
                     at_user_id=user_id,
+                    origin=f"command:{command.name}",
+                    bot_account=bot_account,
                 )
                 return CommandHandleResult(consumed=True)
             else:
@@ -239,6 +253,7 @@ class CommandService:
             args=args,
             at_qqs=sorted(at_qqs),
             message=message,
+            bot_account=bot_account,
         )
         context.at_args_resolved = list(resolved)
         context.at_args_slots = tuple(sorted(at_slots))
@@ -258,7 +273,14 @@ class CommandService:
 
         if result_text is not None:
             # handler 返回 None 表示已自行发送回复(如图片),不再重复发送
-            await self._send_text(kind, queue_key, result_text, at_user_id=user_id)
+            await self._send_text(
+                kind,
+                queue_key,
+                result_text,
+                at_user_id=user_id,
+                origin=f"command:{command.name}",
+                bot_account=bot_account,
+            )
         return CommandHandleResult(consumed=True)
 
     # ── 消息解析辅助 ──
@@ -343,9 +365,23 @@ class CommandService:
     # ── 发送与日志 ──
 
     async def reply_to(
-        self, kind: str, conv_id: str, text: str, *, at_user_id: str | int | None
+        self,
+        kind: str,
+        conv_id: str,
+        text: str,
+        *,
+        at_user_id: str | int | None,
+        origin: str = "",
+        bot_account: int = 0,
     ) -> None:
-        await self._send_text(kind, conv_id, text, at_user_id=at_user_id)
+        await self._send_text(
+            kind,
+            conv_id,
+            text,
+            at_user_id=at_user_id,
+            origin=origin,
+            bot_account=bot_account,
+        )
 
     async def send_markdown_image(
         self,
@@ -462,7 +498,14 @@ class CommandService:
             return False
 
     async def _send_text(
-        self, kind: str, conv_id: str, text: str, *, at_user_id: str | int | None
+        self,
+        kind: str,
+        conv_id: str,
+        text: str,
+        *,
+        at_user_id: str | int | None,
+        origin: str = "",
+        bot_account: int = 0,
     ) -> None:
         if self._send_callback is not None:
             await self._send_callback(kind, conv_id, text, at_user_id)
@@ -481,9 +524,48 @@ class CommandService:
             return
         conv_ref = ConversationRef(kind="group" if kind == "group" else "private", id=str(conv_id))
         try:
-            await self._adapter.send(conv_ref, segments)
+            result = await self._adapter.send(conv_ref, segments)
         except Exception as exc:
             self._log(f"命令回复发送失败: {exc}")
+            return
+        self._record_sent(
+            conv_ref,
+            text,
+            origin=origin,
+            bot_account=bot_account,
+            result=result,
+        )
+
+    def _record_sent(
+        self,
+        conv_ref: Any,
+        text: str,
+        *,
+        origin: str,
+        bot_account: int,
+        result: Any,
+    ) -> None:
+        """把真实发送成功的命令回复写入模型上下文（失败只记日志，不外抛）。"""
+        history = self._sent_history
+        if history is None or not str(text or "").strip():
+            return
+        from neobot_app.reply.sender import send_response_ok
+
+        if not send_response_ok(result):
+            return
+        try:
+            history.record(
+                SentRecord(
+                    conversation=conv_ref,
+                    text=text,
+                    origin=origin or "command:unknown",
+                    kind="command",
+                    bot_account=bot_account,
+                    message_id=_response_message_id(result),
+                )
+            )
+        except Exception as exc:  # pragma: no cover - 记录器自身保证不抛，兜底防扩散
+            self._log(f"命令回复写入上下文失败: {exc}")
 
     async def save_sub_admins(self, new_list: list[str]) -> ConfigSaveResult:
         """保存次级管理员列表(经注入的回调,含配置写回与热重载)。
@@ -520,3 +602,20 @@ def _permission_label(level: int) -> str:
     from neobot_app.commands.model import permission_name
 
     return permission_name(level)
+
+
+def _response_message_id(result: Any) -> str | int | None:
+    """从适配器发送响应里取真实 message_id；拿不到返回 None。"""
+    data = getattr(result, "data", None)
+    if data is not None:
+        message_id = getattr(data, "message_id", None)
+        if message_id is not None:
+            return message_id
+    if isinstance(result, dict):
+        payload = result.get("data")
+        if isinstance(payload, dict):
+            message_id = payload.get("message_id")
+            if message_id is not None:
+                return message_id
+    message_id = getattr(result, "message_id", None)
+    return message_id if message_id is not None else None
