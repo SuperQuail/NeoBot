@@ -43,6 +43,11 @@ class SentRecord:
     bot_account: int = 0
     message_id: str | int | None = None
     occurred_at: datetime | None = None
+    #: 调用方是否显式要求写入/不写入；None 表示按配置默认策略。
+    #: 显式 True 可以绕过来源默认值（但绕不过 disabled / never / 排除名单）。
+    explicit: bool | None = None
+    #: 是否是主动推送（定时任务、开播通知等），受 record_proactive 控制。
+    proactive: bool = False
 
 
 @runtime_checkable

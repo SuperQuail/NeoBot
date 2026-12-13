@@ -10,7 +10,7 @@ from neobot_app.bootstrap._runtime import build_balance_checker
 from neobot_app.bootstrap._services import build_vision_detect_service
 from neobot_app.bootstrap._skills import build_skill_manager
 from neobot_app.core import DATA_DIR
-from neobot_app.message.history_recorder import SentHistoryRecorder
+from neobot_app.message.history_recorder import SentHistoryRecorder, SentHistoryRouter
 from neobot_app.skills.balance_guide import sync_balance_query_skill
 from neobot_app.skills.official_markdown_guide import sync_official_markdown_skill
 from .core_reuse import _reuse_or
@@ -145,6 +145,10 @@ def _build_agent_services(state: _BuildState) -> None:
         logger=logger_factory.get_logger("app.sent_history"),
         bot_name=str(getattr(getattr(config, "bot", None), "nick_name", "") or "Bot"),
     )
+    # 插件运行时在软重启时复用；用稳定的路由对象承接每代新的记录器。
+    sent_history_router = _reuse_or("sent_history_router", SentHistoryRouter)
+    sent_history_router.bind(sent_history)
+    state.sent_history_router = sent_history_router
 
     command_service = _reuse_or(
         "command_service",

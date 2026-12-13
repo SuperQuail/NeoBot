@@ -248,6 +248,34 @@ uv run --frozen python scripts/plugin_demo.py --port 19981
 
 群、直播响应和图片传输使用合成数据；平台响应解析、订阅服务、模板预览、数据库和面板实际运行。演示不读取用户真实配置，不连接真实 QQ 或付费模型，不能代替外部平台联调。
 
+## 把插件发送写入模型上下文
+
+宿主注入记录器后，`ctx.send` / `ctx.reply` / `send_image` / `send_audio` 会在
+**发送成功**后按配置写入模型上下文，让模型知道「自己刚发过什么」。默认策略由
+`chat.sent_history.plugin_writes` 决定（出厂 `default_off`）。
+
+```python
+await ctx.send_group(gid, "上证 3639.59", record=True)   # 显式记录（覆盖默认值）
+await ctx.send_group(gid, "高频广播", record=False)      # 显式不记
+await ctx.send_group(gid, "开播了", proactive=True)      # 主动推送，另受 record_proactive 控制
+```
+
+- `record=None`（默认）：按宿主配置；`True/False` 显式覆盖，但仍受总开关、
+  `never`、`exclude_plugins` 约束；
+- 文本段写正文，图片/语音/视频/文件/表情写占位符，`@` 不写入（与后端历史去重口径一致）；
+- 模型工具调用内部由插件自动发出的消息不重复记录，避免和 tool result 重复；
+  显式 `record=True` 的手动补记除外。
+
+绕过 `ctx.send` 直接调用适配器时，用 `ctx.history` 补记或只告知：
+
+```python
+ctx.history.record(conversation, "已经发到群里的原文", origin="plugin:my_plugin")
+ctx.history.note(conversation, "定时刷新完成，写入 8 条", source="plugin:my_plugin")
+```
+
+`note` 以 `[通知:source]` 的 user 块进入下一轮，不冒充 Bot 发言、不落库、重启即失；
+它适合「发生了什么」，不能替代 `record` 的「我已经说过」。
+
 ## 使用消息链
 
 OneBot 发送入口统一调用现有消息归一化规则，`Bot/PluginContext/Reply` 对 `MessageChain`、单段、段数组和文本使用相同载荷。适配器返回结果与异常仍按原接口传递。

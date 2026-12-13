@@ -26,7 +26,7 @@ from neobot_contracts.ports.history import SentRecord
 from neobot_contracts.time_context import now_utc
 
 from neobot_app.bot_accounts import primary_bot_account
-from neobot_app.message.queue import SelfSentToolCall
+from neobot_app.message.queue import NotificationEntry, SelfSentToolCall
 from neobot_app.message.self_sent import (
     build_self_sent_message,
     next_self_sent_message_id,
@@ -91,12 +91,25 @@ class SentHistoryRecorder:
         if settings is None or not bool(getattr(settings, "enabled", True)):
             self._log_drop(record, "disabled")
             return
-        if record.kind == "command" and not bool(getattr(settings, "record_commands", True)):
-            self._log_drop(record, "commands_disabled")
+
+        plugin_name = self._plugin_name(record.origin)
+        if plugin_name and self._plugin_excluded(settings, plugin_name):
+            self._log_drop(record, "plugin_excluded")
             return
-        if record.kind != "command":
-            # 插件直发/通知的写入策略在后续改动中接入；当前版本只覆盖命令链路。
-            self._log_drop(record, "kind_not_enabled")
+
+        if record.kind == "command":
+            if not bool(getattr(settings, "record_commands", True)):
+                self._log_drop(record, "commands_disabled")
+                return
+        elif record.kind == "plugin":
+            if not self._allow_plugin(settings, record):
+                return
+        elif record.kind == "note":
+            if self._plugin_writes(settings) == "never":
+                self._log_drop(record, "plugin_disabled")
+                return
+        else:
+            self._log_drop(record, "unknown_kind")
             return
 
         original_text = str(record.text or "")
@@ -108,6 +121,11 @@ class SentHistoryRecorder:
         queue = self._queue_for(record.conversation.kind)
         if queue is None:
             self._log_drop(record, "queue_unavailable")
+            return
+
+        if record.kind == "note":
+            # note 只是「让下一轮知道发生了什么」，不进 assistant 历史、不落库。
+            self._push_note(record, text, queue)
             return
 
         message_id = next_self_sent_message_id()
@@ -148,6 +166,78 @@ class SentHistoryRecorder:
             tool_call=tool_call,
             record=record,
         )
+
+    def _allow_plugin(self, settings: Any, record: SentRecord) -> bool:
+        """插件直发的门禁：显式覆盖 > 来源默认值 > 主动推送/工具调用抑制。"""
+        if record.explicit is False:
+            self._log_drop(record, "explicit_off")
+            return False
+        writes = self._plugin_writes(settings)
+        if writes == "never":
+            self._log_drop(record, "plugin_disabled")
+            return False
+        if record.explicit is None:
+            if self._inside_reply_tool():
+                # 模型已经拿到工具结果；自动记录再写一遍会重复。
+                self._log_drop(record, "inside_tool_call")
+                return False
+            if record.proactive and not bool(
+                getattr(settings, "record_proactive", False)
+            ):
+                self._log_drop(record, "proactive_disabled")
+                return False
+            if writes == "default_off":
+                self._log_drop(record, "plugin_default_off")
+                return False
+        return True
+
+    @staticmethod
+    def _plugin_writes(settings: Any) -> str:
+        value = str(
+            getattr(settings, "plugin_writes", "default_off") or "default_off"
+        ).strip().casefold()
+        return value if value in {"default_off", "default_on", "never"} else "default_off"
+
+    @staticmethod
+    def _plugin_name(origin: str) -> str:
+        text = str(origin or "").strip()
+        if text.casefold().startswith("plugin:"):
+            return text.split(":", 1)[1].strip()
+        return ""
+
+    @staticmethod
+    def _plugin_excluded(settings: Any, plugin_name: str) -> bool:
+        values = getattr(settings, "exclude_plugins", ()) or ()
+        wanted = plugin_name.strip().casefold()
+        return any(str(item).strip().casefold() == wanted for item in values)
+
+    @staticmethod
+    def _inside_reply_tool() -> bool:
+        try:
+            from neobot_app.agent_tools.invocation import CURRENT_REPLY_TOOL
+        except Exception:  # pragma: no cover - 独立使用记录器时不应因工具模块失败
+            return False
+        scope = CURRENT_REPLY_TOOL.get()
+        return bool(scope is not None and getattr(scope, "active", False))
+
+    def _push_note(self, record: SentRecord, text: str, queue: Any) -> None:
+        push = getattr(queue, "push_notification", None)
+        if not callable(push):
+            self._log_drop(record, "queue_unavailable")
+            return
+        try:
+            push(
+                str(record.conversation.id),
+                NotificationEntry(source=record.origin or "plugin", content=text),
+                occurred_at=self._occurred_at(record),
+            )
+        except Exception as exc:  # pragma: no cover - 通知队列自身保证不抛
+            self._log_warning(
+                "插件 note 未写入会话上下文",
+                origin=record.origin,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
 
     def _settings(self) -> Any:
         chat = getattr(self._config, "chat", None)
@@ -286,4 +376,28 @@ class SentHistoryRecorder:
             pass
 
 
-__all__ = ["SentHistoryRecorder"]
+class SentHistoryRouter:
+    """可重绑定的发送历史端口。
+
+    插件运行时在软重启时被复用，而记录器随队列重建；插件上下文如果直接持有
+    记录器就会指向旧队列。这里让插件拿到稳定的路由对象，每次构建把新记录器
+    ``bind`` 进来即可。
+    """
+
+    def __init__(self) -> None:
+        self._target: Any = None
+
+    def bind(self, target: Any) -> None:
+        self._target = target
+
+    def record(self, record: SentRecord) -> None:
+        target = self._target
+        if target is None:
+            return
+        try:
+            target.record(record)
+        except Exception:  # pragma: no cover - 目标实现自身保证不抛
+            pass
+
+
+__all__ = ["SentHistoryRecorder", "SentHistoryRouter"]

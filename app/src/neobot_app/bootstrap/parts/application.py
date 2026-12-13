@@ -50,6 +50,7 @@ def create_application(*, owns_plugins: bool = True) -> NeoBotApplication:
         skills_registry=markdown_skill_registry,
         screenshots=browser["screenshots"],
         command_registry=command_service.registry if command_service is not None else None,
+        sent_history=state.sent_history_router,
     ),
     )
 

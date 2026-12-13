@@ -24,11 +24,39 @@ class SentHistoryConfig:
             "关闭后模型看不到命令已经返回的结果，容易重复查询"
         },
     )
+    plugin_writes: Optional[str] = field(
+        default="default_off",
+        metadata={
+            "description": "插件直接发送（ctx.send / ctx.reply）与 ctx.history.note 的写入策略；"
+            "插件单次发送可显式传 record=True/False 覆盖默认值",
+            "options": ["default_off", "default_on", "never"],
+            "options_strict": True,
+            "option_labels": {
+                "default_off": "默认不记录（插件需显式 record=True）",
+                "default_on": "默认记录（插件可用 record=False 关闭）",
+                "never": "一律不记录（消息与 note 都禁止）",
+            },
+        },
+    )
+    record_proactive: Optional[bool] = field(
+        default=False,
+        metadata={
+            "description": "定时任务、开播通知等主动推送（proactive=True）是否写入上下文；"
+            "默认关闭，避免高频广播刷屏。插件显式 record=True 时仍会记录"
+        },
+    )
     max_chars: Optional[int] = field(
         default=2000,
         metadata={
             "description": "单条消息写入模型上下文的最大字符数，超出截断并标注；"
             "用户看到的原文不受影响。0 表示不截断；其余按 200-20000 执行，负值回落默认 2000"
+        },
+    )
+    exclude_plugins: Optional[List[str]] = field(
+        default_factory=list,
+        metadata={
+            "description": "这些插件写入上下文的内容（消息与 note）一律丢弃；"
+            "填 plugin.toml 的 name，如 aki_stock"
         },
     )
 

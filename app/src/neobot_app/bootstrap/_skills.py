@@ -102,6 +102,7 @@ def build_plugin_runtime(
     skills_registry: Any = None,
     screenshots: "ScreenshotPort | None" = None,
     command_registry: Any = None,
+    sent_history: Any = None,
 ) -> Any:
     plugin_dir = Path(config.plugins.dir)
     if not plugin_dir.is_absolute():
@@ -168,6 +169,7 @@ def build_plugin_runtime(
         skills_registry=skills_registry,
         screenshots=screenshots,
         app_commands=command_registry,
+        sent_history=sent_history,
         auto_install_dependencies=True,
         builtin_plugin_dirs=builtin_plugin_dirs(),
         state_store=state_store,
