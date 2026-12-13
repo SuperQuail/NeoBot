@@ -156,6 +156,7 @@ class BilibiliRuntime:
             screenshot_replies=bool(getattr(cfg, "live_interaction_screenshot_replies", False)),
             archive_service=archive_service,
             summary_every=int(getattr(cfg, "live_interaction_summary_every", 200) or 0),
+            max_send_failures=int(getattr(cfg, "max_send_failures", 3) or 3),
         )
         self.channel = BilibiliCrossChatChannel(
             self.service, self.engine, live_interactor=self.live_interactor
@@ -175,6 +176,10 @@ class BilibiliRuntime:
         if cfg is None:
             return
         live = self.live_interactor
+        max_send_failures = max(1, int(getattr(cfg, "max_send_failures", 3) or 3))
+        live._max_send_failures = max_send_failures
+        self.comment_monitor._send_retries.limit = max_send_failures
+        self.private_monitor._send_retries.limit = max_send_failures
         live._reply_chance = max(
             0.0,
             min(

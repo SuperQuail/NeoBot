@@ -2,12 +2,73 @@
 
 from __future__ import annotations
 
+import json
+
 from neobot_chat.schema.types import ToolDefinition
 
 from neobot_app.reply.tool_parts.common import _MAX_EMOJI_PAGE_SIZE, _tool_def
 
 
 class _EmojiToolsMixin:
+    async def _execute_inspect_emoji(self, args: dict) -> str:
+        if self._emoji is None:
+            return "错误：表情包服务未配置"
+        number = args.get("emoji_number")
+        if isinstance(number, bool) or not isinstance(number, (int, str)):
+            return "错误：emoji_number 必须为正整数"
+        try:
+            number = int(number)
+        except ValueError:
+            return "错误：emoji_number 必须为正整数"
+        entry = self._emoji.get_entry(number) if number > 0 else None
+        if entry is None:
+            return f"错误：表情包编号不存在：{number}"
+        if getattr(self._native_vision_provider, "native_vision", False) is not True:
+            return json.dumps(
+                {
+                    "ok": True,
+                    "emoji_number": number,
+                    "visual_review": False,
+                    "description": entry.analysis_text or entry.file_name,
+                    "message": "当前模型不支持视觉，图片未加载；请仅依据描述决定是否发送。",
+                },
+                ensure_ascii=False,
+            )
+        from neobot_app.skills.image_context_skill import ImageContextSkill
+
+        return await ImageContextSkill(emoji_service=self._emoji).execute("add_image", {"emoji_id": number})
+
+    def note_emoji_images_added(self, result: object) -> None:
+        """Remember only successful emoji image payloads, never tool arguments."""
+        parts = getattr(result, "image_parts", [])
+        if not parts:
+            return
+        try:
+            metadata = json.loads(str(result))
+        except (ValueError, TypeError):
+            return
+        if metadata.get("ok") is not True:
+            return
+        for image, part in zip(metadata.get("images", []), parts):
+            number = image.get("emoji_number")
+            url = part.get("image_url", {}).get("url")
+            if isinstance(number, int) and url:
+                self._emoji_pending_review[number] = url
+
+    def confirm_emoji_images_in_request(self, messages: list[dict]) -> None:
+        """Require a later model request to contain the exact selected image."""
+        urls = {
+            part.get("image_url", {}).get("url")
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for part in message["content"]
+            if isinstance(part, dict) and part.get("type") == "image_url"
+        }
+        for number, url in list(self._emoji_pending_review.items()):
+            if url in urls:
+                self._emoji_reviewed.add(number)
+                del self._emoji_pending_review[number]
+
     def _execute_list_emojis(self, args: dict) -> str:
         """分页列出自定义表情包（文本形式，编号可直接用于发送工具）。"""
         if self._emoji is None:
@@ -77,8 +138,24 @@ class _EmojiToolsMixin:
         if self._emoji is not None:
             tools.append(
                 _tool_def(
+                    "inspect_emoji",
+                    "按编号查看一张已选中的自定义表情包，不发送。先用候选文本、list_emojis 或 "
+                    "search_custom_emoji 选择，再调用本工具；不要把全部候选图片加入上下文。"
+                    "视觉模型必须在下一轮看到图片并确认适合当前语境后，才用 send_reply.emoji_numbers 发送。"
+                    "非视觉模型只返回描述，明确说明未看图，可依据描述决定是否发送。",
+                    {
+                        "properties": {
+                            "emoji_number": {"type": "integer", "minimum": 1, "description": "选中的表情包编号"},
+                        },
+                        "required": ["emoji_number"],
+                    },
+                ),
+            )
+            tools.append(
+                _tool_def(
                     "list_emojis",
-                    "分页查看自定义表情包库（非QQ表情）。返回的编号可直接用于 send_reply 的 emoji_numbers 参数。"
+                    "分页查看自定义表情包库（非QQ表情），只返回编号与描述。"
+                    "按描述选中后，视觉模型须先用 inspect_emoji 看图确认，再用 send_reply.emoji_numbers 发送。"
                     "列表按使用次数从少到多排列（使用次数均衡器），"
                     "因此优先选前面的编号。不确定用哪个表情包时先调用本工具；"
                     "已经有关键词时用 search_custom_emoji 更省 token。",

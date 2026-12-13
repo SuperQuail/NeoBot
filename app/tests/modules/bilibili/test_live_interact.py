@@ -942,6 +942,71 @@ async def test_once_schedule_is_not_consumed_when_offline(tmp_path: Path) -> Non
     assert interactor.list_schedules(5440)[0]["last_fired_date"] == "2026-05-01"
 
 
+async def test_once_schedule_stops_after_three_send_failures_and_persists(tmp_path: Path) -> None:
+    client = _FakeClient()
+    client.send_danmaku = AsyncMock(return_value=False)
+    provider = _FakeProvider("一次")
+    interactor = BilibiliLiveInteractor(client, provider=provider, data_dir=tmp_path)
+    await interactor.enable(5440)
+    await interactor.schedule(5440, "09:30", "once", "只发一次")
+
+    for _ in range(2):
+        assert await interactor._scan_schedules(_NOW) == []
+    interactor = BilibiliLiveInteractor(client, provider=provider, data_dir=tmp_path)
+    interactor._load()
+    assert await interactor._scan_schedules(_NOW) == []
+    schedule = interactor.list_schedules(5440)[0]
+    assert schedule["send_failures"] == 3
+    assert schedule["unreplyable"] is True
+    assert schedule["last_fired_date"] == ""
+    assert len(client.sent) == 0
+
+    generation_calls = len(provider.messages)
+    restarted = BilibiliLiveInteractor(client, provider=provider, data_dir=tmp_path)
+    restarted._load()
+    for _ in range(4):
+        assert await restarted._scan_schedules(_NOW) == []
+    assert restarted.list_schedules(5440)[0]["unreplyable"] is True
+    assert client.send_danmaku.await_count == 3
+    assert len(provider.messages) == generation_calls
+
+
+async def test_once_schedule_generation_and_send_errors_do_not_consume_budget(tmp_path: Path) -> None:
+    provider = _FakeProvider("一次")
+    interactor, client, _ = await _enabled(tmp_path, provider=provider, auto_reply=False)
+    await interactor.schedule(5440, "09:30", "once", "只发一次")
+    client.send_danmaku = AsyncMock(return_value=False)
+    assert await interactor._scan_schedules(_NOW) == []
+    provider.raises = True
+    for _ in range(4):
+        assert await interactor._scan_schedules(_NOW) == []
+    provider.raises = False
+    client.send_danmaku.side_effect = TimeoutError("send timeout")
+    for _ in range(4):
+        assert await interactor._scan_schedules(_NOW) == []
+    schedule = interactor.list_schedules(5440)[0]
+    assert schedule["send_failures"] == 1
+    assert schedule.get("unreplyable", False) is False
+    client.send_danmaku.side_effect = None
+    client.send_danmaku.return_value = True
+    assert len(await interactor._scan_schedules(_NOW)) == 1
+    assert "send_failures" not in interactor.list_schedules(5440)[0]
+
+
+async def test_once_schedule_uses_custom_send_limit(tmp_path: Path) -> None:
+    client = _FakeClient()
+    client.send_danmaku = AsyncMock(return_value=False)
+    interactor = BilibiliLiveInteractor(
+        client, provider=_FakeProvider("一次"), data_dir=tmp_path, max_send_failures=1,
+    )
+    await interactor.enable(5440)
+    await interactor.schedule(5440, "09:30", "once", "只发一次")
+    for _ in range(4):
+        assert await interactor._scan_schedules(_NOW) == []
+    assert client.send_danmaku.await_count == 1
+    assert interactor.list_schedules(5440)[0]["unreplyable"] is True
+
+
 async def test_schedule_validation_and_delete(tmp_path: Path) -> None:
     interactor, _client, _provider = await _enabled(tmp_path)
 

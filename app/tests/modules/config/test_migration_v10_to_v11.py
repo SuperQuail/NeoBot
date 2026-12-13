@@ -56,11 +56,11 @@ def test_fresh_config_defaults_to_official(monkeypatch, tmp_path) -> None:
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.3"
+    assert config.version == "0.11.4"
     assert config.adapter.mode == "official"
     raw = cfg_path.read_text(encoding="utf-8")
     assert 'mode = "official"' in raw
-    assert 'version = "0.11.3"' in raw
+    assert 'version = "0.11.4"' in raw
 
 
 def test_upgraded_config_defaults_to_onebot(monkeypatch, tmp_path) -> None:
@@ -76,11 +76,11 @@ def test_upgraded_config_defaults_to_onebot(monkeypatch, tmp_path) -> None:
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.3"
+    assert config.version == "0.11.4"
     assert config.adapter.mode == "onebot"
     raw = cfg_path.read_text(encoding="utf-8")
     assert 'mode = "onebot"' in raw
-    assert 'version = "0.11.3"' in raw
+    assert 'version = "0.11.4"' in raw
 
 
 def test_v11_to_v111_adds_developer_admin_default() -> None:

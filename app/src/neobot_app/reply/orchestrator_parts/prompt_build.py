@@ -242,6 +242,8 @@ class PromptBuildMixin:
         if self._prompt_builder is None:
             return []
         bot_account = self._event_bot_account(event)
+        # 图片标记只在原生视觉下接通：没有图片附录时，正文里的坐标指不到任何图片。
+        include_image_markers = self._native_vision_active()
         if event.conversation_ref is not None and event.conversation_ref.kind == "group":
             return await self._prompt_builder.build_group_chat_messages(
                 group_id=str(queue_key),
@@ -250,6 +252,7 @@ class PromptBuildMixin:
                 last_reply_message_id=last_reply_message_id,
                 all_new=all_new,
                 bot_account=bot_account,
+                include_image_markers=include_image_markers,
             )
         return await self._prompt_builder.build_friend_chat_messages(
             user_id=str(queue_key),
@@ -258,6 +261,7 @@ class PromptBuildMixin:
             last_reply_message_id=last_reply_message_id,
             all_new=all_new,
             bot_account=bot_account,
+            include_image_markers=include_image_markers,
         )
     def _resolve_last_reply(
         self,

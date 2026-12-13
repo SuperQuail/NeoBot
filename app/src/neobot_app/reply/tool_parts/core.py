@@ -70,6 +70,8 @@ class _CoreMixin:
         self._willing = willing_service
         self._numbering = numbering
         self._emoji = emoji_service
+        self._emoji_pending_review: dict[int, str] = {}
+        self._emoji_reviewed: set[int] = set()
         self._wait = wait_handler
         self._react_emoji = react_emoji_handler
         self._search_emoji = search_emoji_handler

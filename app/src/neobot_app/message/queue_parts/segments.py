@@ -23,6 +23,7 @@ class _QueueSegmentMixin:
         replied_messages: Optional[List[QueueMessage]] = None,
         reply_number_resolver: Optional[Callable[[int], int]] = None,
         wrap_at_mention: bool = False,
+        image_marker: Optional[Callable[[object, int], str]] = None,
     ) -> str:
         reply_by_id = {
             reply.message_id: reply
@@ -32,7 +33,14 @@ class _QueueSegmentMixin:
         if message.message:
             parts: list[str] = []
             has_at_bot = False
+            image_index = 0
             for segment in message.message:
+                seg_type = getattr(segment, "type", None)
+                if seg_type is None and isinstance(segment, dict):
+                    seg_type = segment.get("type")
+                if isinstance(seg_type, Enum):
+                    seg_type = seg_type.value
+                is_image = str(seg_type) in {"image", "cardimage"}
                 seg_text = self._normalize_inline_text(
                     self._segment_to_text(
                         segment,
@@ -40,6 +48,10 @@ class _QueueSegmentMixin:
                         reply_number_resolver=reply_number_resolver,
                     )
                 )
+                if is_image and image_marker is not None:
+                    seg_text = image_marker(message, image_index) + seg_text
+                if is_image:
+                    image_index += 1
                 if wrap_at_mention and self._is_at_bot_segment(segment, message):
                     has_at_bot = True
                     parts.append(

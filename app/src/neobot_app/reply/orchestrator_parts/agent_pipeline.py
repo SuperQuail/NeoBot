@@ -44,6 +44,7 @@ class AgentPipelineMixin:
                 numbering=numbering,
                 bot_account=bot_account_for_event(event, self._config),
                 include_boundary_markers=self._show_boundary_markers(),
+                include_image_markers=self._native_vision_active(),
             )
             member_block = ""
             if is_group:
@@ -313,6 +314,7 @@ class AgentPipelineMixin:
                 numbering=numbering,
                 bot_account=bot_account_for_event(event, self._config),
                 include_boundary_markers=self._show_boundary_markers(),
+                include_image_markers=self._native_vision_active(),
             )
             if new_role_messages:
                 messages.extend(new_role_messages)

@@ -89,9 +89,12 @@ class Bot:
 
 @dataclass
 class Chat:
-    native_vision_default_image_count: int = field(
-        default=4,
-        metadata={"description": "原生视觉每轮默认自动加载的图片数量，0 关闭自动加载；手动加图工具不受此数量限制"},
+    native_vision_total_image_threshold: int = field(
+        default=10,
+        metadata={
+            "aliases": ("native_vision_default_image_count",),
+            "description": "原生视觉自动图片阈值；当前上下文图片总数超过阈值时只提供元数据，由 Agent 按需加载；0 时始终仅提供元数据",
+        },
     )
     max_group_chat_observations: Optional[int] = field(
         default=200,

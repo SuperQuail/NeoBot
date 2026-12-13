@@ -28,6 +28,7 @@ from neobot_app.bilibili._compat import (
     resolve_client,
 )
 from neobot_app.bilibili.prompts import CommentContext, CommentNode
+from neobot_app.bilibili.send_retries import SendRetries
 from neobot_app.utils.atomic import atomic_write_text
 from neobot_app.utils.logger import get_module_logger
 
@@ -147,6 +148,7 @@ class BilibiliCommentMonitor:
         reply_cooldown_seconds: float = 60.0,
         feed_limit: int = 20,
         max_seen: int = 2000,
+        max_send_failures: int = 3,
         data_dir: Path | None = None,
     ) -> None:
         # client 既可以是 BilibiliClient，也可以是 BilibiliService（每轮重新解析，
@@ -159,6 +161,7 @@ class BilibiliCommentMonitor:
         self._cooldown = max(0.0, float(reply_cooldown_seconds or 0.0))
         self._feed_limit = max(1, int(feed_limit or 20))
         self._processed = RecentIds(max_seen)
+        self._send_retries = SendRetries(max_send_failures, max_seen)
         # data_dir 为空时不落盘（测试/纯内存用法）；生产由 runtime 传 DATA_DIR。
         self._state_path = (
             Path(data_dir) / "bilibili" / "comment_replies.json"
@@ -186,6 +189,7 @@ class BilibiliCommentMonitor:
             "poll_interval_seconds": float(
                 getattr(cfg, "poll_interval_seconds", 1800) or 1800
             ),
+            "max_send_failures": int(getattr(cfg, "max_send_failures", 3) or 3),
             "max_replies_per_poll": int(
                 getattr(cfg, "max_replies_per_poll", 50) or 50
             ),
@@ -245,6 +249,7 @@ class BilibiliCommentMonitor:
             "failures": self._failures,
             "next_poll_interval_seconds": self.next_poll_interval,
             "last_error": self._last_error,
+            "unreplyable": len(self._send_retries.unreplyable.keys()),
             "pending": len(self._pending),
         }
 
@@ -275,6 +280,7 @@ class BilibiliCommentMonitor:
         except Exception:
             logger.warning(f"B站评论已回复记忆读取失败，按空状态启动：{path}")
             return
+        self._send_retries.restore(data)
         for key in data.get("processed") or []:
             text = str(key or "").strip()
             if text:
@@ -288,7 +294,11 @@ class BilibiliCommentMonitor:
             atomic_write_text(
                 path,
                 json.dumps(
-                    {"version": 1, "processed": self._processed.keys()},
+                    {
+                        "version": 1,
+                        "processed": self._processed.keys(),
+                        **self._send_retries.state(),
+                    },
                     ensure_ascii=False,
                 ),
             )
@@ -334,7 +344,7 @@ class BilibiliCommentMonitor:
             event = self._pending.pop(key)
             if my_uid and event.user_uid == my_uid:
                 continue
-            if event.dedupe_key in self._processed:
+            if event.dedupe_key in self._processed or event.dedupe_key in self._send_retries.unreplyable:
                 continue
             if not self._cooldown_ok(event):
                 self._pending[key] = event
@@ -356,8 +366,8 @@ class BilibiliCommentMonitor:
                 continue
             if sent:
                 replied += 1
-            elif event.dedupe_key not in self._processed:
-                # 发送失败/暂时不满足条件：回池，下一轮重试。
+            elif event.dedupe_key not in self._processed and event.dedupe_key not in self._send_retries.unreplyable:
+                # 发送失败未达上限时回池，下一轮重试。
                 self._pending[key] = event
         return replied
 
@@ -396,7 +406,11 @@ class BilibiliCommentMonitor:
         dropped = 0
         for event in events:
             key = event.dedupe_key
-            if key in self._pending or key in self._processed:
+            if (
+                key in self._pending
+                or key in self._processed
+                or key in self._send_retries.unreplyable
+            ):
                 continue
             if len(self._pending) >= _PENDING_LIMIT:
                 # shortcut: 池满丢新事件，下一轮靠 feed 重新拉到；长期积压需换持久化队列。
@@ -423,6 +437,7 @@ class BilibiliCommentMonitor:
         if text is None:
             # 只有模型明确 skip/cancel 才返回 None：这条通知记掉，避免每轮重复生成
             # 烧 token；provider 异常由引擎抛出，会走回池重试，不在这里吞掉。
+            self._send_retries.clear(event.dedupe_key)
             self._processed.add(event.dedupe_key)
             self._save_state()
             logger.debug(f"B站评论跳过回复（oid={event.oid} rpid={event.parent_id}）")
@@ -437,8 +452,12 @@ class BilibiliCommentMonitor:
         )
         if not sent:
             self._failures += 1
-            logger.warning(f"B站评论回复发送失败（oid={event.oid} rpid={event.parent_id}）")
+            exhausted = self._send_retries.failed(event.dedupe_key)
+            self._save_state()
+            suffix = "，已标记无法回复" if exhausted else ""
+            logger.warning(f"B站评论回复发送失败（oid={event.oid} rpid={event.parent_id}）{suffix}")
             return False
+        self._send_retries.clear(event.dedupe_key)
         self._processed.add(event.dedupe_key)
         self._save_state()
         self._last_reply_at[f"{event.oid}:{event.root_id}"] = time.monotonic()

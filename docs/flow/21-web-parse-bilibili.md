@@ -6,7 +6,7 @@ covers:
   - app/src/neobot_app/analysis/
   - app/src/neobot_app/bilibili/
 verified_against: 156ac685
-verified_hash: e7e11b3efe2f
+verified_hash: 4acff7fc4e25
 ---
 
 # 21 网页解析 · 音频 · 本地分析 · 视频抽帧

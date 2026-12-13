@@ -56,6 +56,23 @@ def _user_message(content: str) -> dict[str, Any]:
     return {"role": "user", "content": content}
 
 
+def _image_marker(message_id: Any, image_index: int, *, prompt_store: Any = None) -> str:
+    """正文里的就地图片坐标标记。
+
+    图片本体仍在每次请求末尾的图片附录里（缓存安全：正文逐字节稳定），但模型
+    需要知道「原文哪个位置有图」，尤其是没自动加载、需要按需加载的图片。标记与
+    附录标注使用同一套坐标（真实消息 ID + 图片序号），可直接作为
+    ``image_context__add_image`` 的 message_id / image_index 参数。
+    """
+    marker = _label(
+        "image_marker",
+        prompt_store=prompt_store,
+        message_id=message_id,
+        image_index=image_index,
+    )
+    return marker or f"[image-context:{message_id}:{image_index}]"
+
+
 def _role_for_message(message: Any, bot_accounts: set[int]) -> str:
     # 双通道下两个 bot 的发言都算助手；消息级 self_id（自身回显）优先
     if is_bot_message(message, bot_accounts):
@@ -263,6 +280,7 @@ def build_role_messages(
     last_reply_message_id: int | None = None,
     all_new: bool = False,
     prompt_store: Any = None,
+    include_image_markers: bool = False,
 ) -> list[dict[str, Any]]:
     """为一个队列的所有条目构建角色消息列表(全量)。"""
     return _build_from_entries(
@@ -274,6 +292,7 @@ def build_role_messages(
         last_reply_message_id=last_reply_message_id,
         all_new=all_new,
         prompt_store=prompt_store,
+        include_image_markers=include_image_markers,
     )
 
 
@@ -287,6 +306,7 @@ def build_role_messages_from_entries(
     include_boundary_markers: bool = False,
     context_entries: list | None = None,
     prompt_store: Any = None,
+    include_image_markers: bool = False,
 ) -> list[dict[str, Any]]:
     """为新增的队列条目构建角色消息列表(增量,用于挂起恢复等场景)。
 
@@ -309,6 +329,7 @@ def build_role_messages_from_entries(
         all_new=False,
         label_context_entries=context_entries,
         prompt_store=prompt_store,
+        include_image_markers=include_image_markers,
     )
 
 
@@ -323,6 +344,7 @@ def _build_from_entries(
     all_new: bool,
     label_context_entries: list | None = None,
     prompt_store: Any = None,
+    include_image_markers: bool = False,
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, str]] = []
     # bot 账号来源：队列登记的全部通道账号 + 调用方传入的当前账号
@@ -376,7 +398,18 @@ def _build_from_entries(
                     continue
                 number = numbering._assign_number(replied_id) if numbering else None
                 sender = queue._message_sender_label(replied, sender_labels=sender_labels, sender_labels_by_user=sender_labels_by_user)
-                content = queue._render_message_content(replied)
+                content = queue._render_message_content(
+                    replied,
+                    image_marker=(
+                        (
+                            lambda _message, image_index: _image_marker(
+                                replied_id, image_index, prompt_store=prompt_store
+                            )
+                        )
+                        if include_image_markers
+                        else None
+                    ),
+                )
                 messages.append(
                     _render_role_message(
                         role=_role_for_message(replied, bot_accounts),
@@ -418,6 +451,15 @@ def _build_from_entries(
                     replied_messages=entry.replied_messages,
                     reply_number_resolver=numbering._assign_number if numbering else None,
                     wrap_at_mention=False,
+                    image_marker=(
+                        (
+                            lambda _message, image_index: _image_marker(
+                                msg_id, image_index, prompt_store=prompt_store
+                            )
+                        )
+                        if include_image_markers
+                        else None
+                    ),
                 )
                 messages.append(
                     _render_role_message(

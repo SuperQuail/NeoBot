@@ -6,7 +6,7 @@
 
 - **扫码登录**：`/login bilibili` 发送二维码图片，B站 App 扫码确认后 cookie 落到 data/bilibili/cookies.json；二维码 180 秒有效。
 - **评论/@ 回复轮询**：每 1800 秒（30 分钟）检查一次「回复我的 + @我的」；默认关闭（config.bilibili.comment_reply_enabled=false），避免不可控回复与 API 费用。每轮最多回复 50 条；未回完/发送失败/冷却中的事件进入回复池，后续轮次继续；同一会话 60 秒冷却，指数退避。旧通知不再因启动时间被丢弃。
-- **私信回复轮询**：同构；每轮最多 50 个会话，未轮到的进入待处理池，默认关闭。
+- **私信回复轮询**：每轮最多 50 个会话，未轮到的进入待处理池，默认关闭。评论和私信按消息累计发送返回失败次数，达到 `bilibili.max_send_failures`（默认 3）后持久化标记为无法回复，后续轮询跳过。私信合并回复时，每条待回复消息分别累计。模型生成或发送抛出异常时，沿用原有的回池重试语义。
 - **B站专用提示词**：评论/私信/跨聊天任务/直播/日记各有独立场景块；QQ 的 <活人感增强> 原样复用；评论/私信/跨聊天/直播回复必须调用 send_reply/cancel 工具，日记必须调用 send_dynamic/cancel。
 - **QQ-B站账号关联**：通过 agent 工具 link/unlink/get_link 把 B站 UID 关联到 QQ 号；首次关联把 bilibili_user/<uid> 档案合并进 user_profile/<qq>，回复时按关联回查档案。
 - **B站动态日记**：默认关闭；每日时间前 5 分钟刷新群聊摘要，日记 agent 用 read_diary_material 分页查看「今天新增/变化」的群聊摘要（只读 group_summary，不读私聊），通过 send_dynamic 发布或 cancel；不读写 QQ 空间。agent 工具 publish_bilibili_diary 支持 preview。
@@ -61,7 +61,7 @@
 
 按 6 个子 agent 的只读审计修复，登记见 dev-test/bilibili-fix-plan-2026-10-25.md。对外可见的变化：
 
-- **直播监听**：WS 增加收包超时（60s 无包重连）、心跳失败不再静默、重连退避带抖动、认证连续失败停用房间并上报；未登录时 /直播互动 开 直接提示而不是假成功；每房间弹幕排队上限 8 条、超过 15s 的弹幕只记历史不回复；定时弹幕改为「到点后本时段未发」且 once 发送成功才落盘；状态文件损坏会备份 .bad 并拒绝覆盖。
+- **直播监听**：WS 增加收包超时（60s 无包重连）、心跳失败不再静默、重连退避带抖动、认证连续失败停用房间并上报；未登录时 /直播互动 开 直接提示而不是假成功；每房间弹幕排队上限 8 条、超过 15s 的弹幕只记历史不回复；定时弹幕改为「到点后本时段未发」且 once 成功或达到发送失败上限后结束；状态文件损坏会备份 .bad 并拒绝覆盖。
 - **直播状态**：新增三态 live/offline/error/unauthenticated（`bilibili_live__status` 返回 live_state + live_error），不再把未登录/接口失败显示成「未开播」。
 - **评论/私信轮询**：私信「已回复」去重落盘到 data/bilibili/private_replies.json，重启不再重复回；生成失败（provider 超时/异常）会回池重试，只有模型显式 skip 才标记已处理；失败计数在正常轮询后清零，退避不再永久顶格。business_id→评论接口 type 按 1 视频 / 11 番剧 / 12 专栏 / 17 动态映射（B站真实通知的 11/17 语义仍待抓包校准）。
 - **日记**：素材快照改为发布成功后落盘，失败/预览不再消费当天 diff；快照原子写且定时与工具互斥；超长动态返回可重试错误，不再静默截断。
@@ -110,7 +110,7 @@
 - bilibili_live__snapshot / transcribe：按需截直播画面一帧、按需截 10–30 秒音频做 ASR（非实时字幕）
 - bilibili_live__enable / disable
 - bilibili_live__get_live_willingness / set_live_willingness / remove_live_willingness：查看/设置/移除直播间意愿系数（0~1，默认 1=所有非空弹幕都回；运行时内存生效）
-- bilibili_live__schedule / list_schedules / delete_schedule：本地时间 HH:MM，recurrence=once/daily/weekly；到点且房间在播才生成并发送，同一时段不重复；下播跳过。
+- bilibili_live__schedule / list_schedules / delete_schedule：本地时间 HH:MM，recurrence=once/daily/weekly；到点且房间在播才生成并发送。`daily/weekly` 每时段至多触发一次。`once` 发送成功或发送返回失败达到 `bilibili.max_send_failures` 后停止扫描重试，失败终态可通过 `list_schedules` 的 `unreplyable` 字段查看。
 - 所有自动回复、定时弹幕、手动发弹幕都先检查开播状态，下播不互动；只在开播阶段参与。
 - 普通自动回复不再自动截帧；主动观察会看画面，截图保留默认关闭；需要画面时用 bilibili_live__snapshot。
 - 跨聊天可通过 target_kind=bilibili + live:<room_id> 把任务派给直播间（同样仅开播时发送）。

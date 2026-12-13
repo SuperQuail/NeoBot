@@ -591,6 +591,22 @@ def migrate_v112_to_v113(old: dict) -> dict:
     return new
 
 
+@Config.migration(from_version="0.11.3", to_version="0.11.4")
+def migrate_v113_to_v114(old: dict) -> dict:
+    """迁移原生视觉配置名，保留旧图片数量值并补齐新的总图阈值。"""
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.4"
+    chat = old.get("chat")
+    migrated = dict(chat) if isinstance(chat, dict) else {}
+    if "native_vision_total_image_threshold" not in migrated:
+        migrated["native_vision_total_image_threshold"] = migrated.get(
+            "native_vision_default_image_count", 10
+        )
+    migrated.pop("native_vision_default_image_count", None)
+    new["chat"] = migrated
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

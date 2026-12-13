@@ -210,7 +210,7 @@ class AgentToolsetMixin:
         messages: list[dict],
         vision_context: ReplyVisionContext,
     ) -> None:
-        """按概率准备一轮表情包选择：把候选图片直接注入上下文，由 agent 决定发不发。
+        """按概率准备一轮表情包选择：仅注入候选描述，选中后按需查看图片。
 
         这里不再直接发送表情包。候选 = 固定爱用表情包 + 使用次数最少的随机槽位；
         所有候选都记 0.5 次曝光，避免不合适的表情包反复占用上下文。
@@ -222,9 +222,6 @@ class AgentToolsetMixin:
         if event.willing_decision is not None:
             if event.willing_decision.manager_name in ("background_drawing", "scheduled_task"):
                 return
-        if getattr(self._provider, "native_vision", False) is not True:
-            return
-
         prob = 0.1
         random_limit = 10
         favorite_limit = 10
@@ -259,19 +256,9 @@ class AgentToolsetMixin:
         if not candidates:
             return
 
-        from neobot_app.image.parser import _build_vision_image_part
-
-        parts: list[dict] = []
         numbers: list[int] = []
         labels: list[str] = []
         for number, entry in candidates:
-            try:
-                image_part = _build_vision_image_part(
-                    entry.file_path.read_bytes(), logger=self._logger
-                )
-            except Exception as exc:
-                self._logger.debug("表情包候选图片读取失败", number=number, error=str(exc))
-                continue
             numbers.append(number)
             favourite = "（爱用）" if getattr(entry, "is_favorite", False) else ""
             label = (
@@ -279,20 +266,20 @@ class AgentToolsetMixin:
                 f"{entry.analysis_text or entry.file_name}"
             )
             labels.append(label)
-            parts.extend([{"type": "text", "text": label}, image_part])
-        if not parts:
+        if not numbers:
             return
 
-        vision_context.manual_parts.extend(parts)
         messages.append(
             {
                 "role": "user",
                 "content": (
-                    "[表情包选择] 你觉得现在发一张表情包比较合适。"
-                    "下面是候选表情包的编号和图片；可以用 send_reply 的 emoji_numbers 参数发送（"
-                    "每张图单独一条消息，文字另外发），也可以只发图不配文字，"
-                    "如果觉得没有合适的，就不要发表情包，继续用 send_reply 正常回复。"
-                    "候选编号：" + "、".join(str(n) for n in numbers) + "。"
+                    "[表情包选择] 你觉得现在发一张表情包比较合适。候选只有文本描述，没有图片。"
+                    "先按描述选择最合适的候选；选择后必须调用 inspect_emoji，"
+                    "传 emoji_number 查看选中图片（也兼容 image_context__add_image 的 emoji_id）。"
+                    "不要一次加载所有候选。图片进入视觉上下文后的下一轮再确认是否合适；"
+                    "只有确认合适才可用 send_reply 的 emoji_numbers 参数发送。"
+                    "不可在看图之前发送；不合适就不发并正常回复。非视觉模型无法查看图片，"
+                    "可依据候选描述合理选择并发送，或不发。候选：\n" + "\n".join(labels)
                 ),
             }
         )

@@ -110,6 +110,7 @@ class BilibiliLiveInteractor(
         screenshot_replies: bool = False,
         archive_service: Any = None,
         summary_every: int = 200,
+        max_send_failures: int = 3,
     ) -> None:
         # service 可以是 BilibiliService 或 BilibiliClient；每轮用 resolve_client 取当前 client。
         self._service = service
@@ -160,6 +161,7 @@ class BilibiliLiveInteractor(
         self._screenshot_replies = bool(screenshot_replies)
         self._archive_service = archive_service
         self._summary_every = max(0, int(summary_every or 0))
+        self._max_send_failures = max(1, int(max_send_failures or 3))
         self._summary_counts: dict[str, int] = defaultdict(int)
         self._room_memory: dict[str, str] = {}
         self._user_memory: dict[int, str] = {}

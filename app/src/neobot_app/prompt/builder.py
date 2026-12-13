@@ -352,6 +352,7 @@ class PromptBuilder:
         last_reply_message_id: int | None = None,
         all_new: bool = False,
         bot_account: int | None = None,
+        include_image_markers: bool = False,
     ) -> list[dict[str, str]]:
         """群聊聊天记录 -> 角色消息列表(user/assistant)。"""
         return build_role_messages(
@@ -363,6 +364,7 @@ class PromptBuilder:
             last_reply_message_id=last_reply_message_id,
             all_new=all_new,
             prompt_store=self._store,
+            include_image_markers=include_image_markers,
         )
 
     async def build_friend_chat_messages(
@@ -374,6 +376,7 @@ class PromptBuilder:
         last_reply_message_id: int | None = None,
         all_new: bool = False,
         bot_account: int | None = None,
+        include_image_markers: bool = False,
     ) -> list[dict[str, str]]:
         """私聊聊天记录 -> 角色消息列表(user/assistant)。"""
         return build_role_messages(
@@ -385,6 +388,7 @@ class PromptBuilder:
             last_reply_message_id=last_reply_message_id,
             all_new=all_new,
             prompt_store=self._store,
+            include_image_markers=include_image_markers,
         )
 
     # ── 新出现的群友档案 ──

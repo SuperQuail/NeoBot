@@ -127,7 +127,7 @@ class GenerateMixin:
             loader = ImageContextSkill(adapter=self._adapter)
             loaded = await loader.load_message(
                 event.message,
-                max_images=self._get_native_vision_default_image_count(),
+                max_images=self._get_native_vision_total_image_threshold(),
             )
             common_image_parts = labelled_tool_images(
                 loaded,

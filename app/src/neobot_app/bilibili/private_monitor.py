@@ -29,6 +29,7 @@ from neobot_app.bilibili._compat import (
     resolve_client,
 )
 from neobot_app.bilibili.prompts import PrivateMessageContext
+from neobot_app.bilibili.send_retries import SendRetries
 from neobot_app.utils.atomic import atomic_write_text
 from neobot_app.utils.logger import get_module_logger
 
@@ -65,6 +66,7 @@ class BilibiliPrivateMonitor:
         session_check_count: int = 50,
         message_size: int = 20,
         max_seen: int = 2000,
+        max_send_failures: int = 3,
         data_dir: Path | None = None,
     ) -> None:
         self._client = client
@@ -76,6 +78,7 @@ class BilibiliPrivateMonitor:
         self._session_check_count = max(1, int(session_check_count or 50))
         self._message_size = max(1, int(message_size or 20))
         self._processed = RecentIds(max_seen)
+        self._send_retries = SendRetries(max_send_failures, max_seen)
         #: 已回复去重落盘位置；data_dir 为空时不落盘（测试/纯内存用法）。
         self._state_path = (
             Path(data_dir) / "bilibili" / "private_replies.json"
@@ -109,6 +112,7 @@ class BilibiliPrivateMonitor:
             "poll_interval_seconds": float(
                 getattr(cfg, "poll_interval_seconds", 1800) or 1800
             ),
+            "max_send_failures": int(getattr(cfg, "max_send_failures", 3) or 3),
             "max_replies_per_poll": int(
                 getattr(cfg, "max_replies_per_poll", 50) or 50
             ),
@@ -168,6 +172,7 @@ class BilibiliPrivateMonitor:
             "failures": self._failures,
             "next_poll_interval_seconds": self.next_poll_interval,
             "last_error": self._last_error,
+            "unreplyable": len(self._send_retries.unreplyable.keys()),
             "pending_sessions": len(self._pending_talkers),
             "processed_messages": self._processed_count,
         }
@@ -183,6 +188,7 @@ class BilibiliPrivateMonitor:
         except Exception:
             logger.warning(f"B站私信已回复记忆读取失败，按空状态启动：{path}")
             return
+        self._send_retries.restore(data)
         for key in data.get("processed") or []:
             text = str(key or "").strip()
             if text:
@@ -196,7 +202,11 @@ class BilibiliPrivateMonitor:
             atomic_write_text(
                 path,
                 json.dumps(
-                    {"version": 1, "processed": self._processed.keys()},
+                    {
+                        "version": 1,
+                        "processed": self._processed.keys(),
+                        **self._send_retries.state(),
+                    },
                     ensure_ascii=False,
                 ),
             )
@@ -293,7 +303,11 @@ class BilibiliPrivateMonitor:
         pending: list[PrivateMessageEvent] = []
         for msg in ordered:
             event = _message_event(msg, talker_id, my_uid)
-            if event is None or event.msg_key in self._processed:
+            if (
+                event is None
+                or event.msg_key in self._processed
+                or event.msg_key in self._send_retries.unreplyable
+            ):
                 continue
             pending.append(event)
         if not pending:
@@ -316,8 +330,19 @@ class BilibiliPrivateMonitor:
         sent = await call_client(client.send_message, latest.talker_id, text)
         if not sent:
             self._failures += 1
-            self._pending_talkers.add(talker_id)
-            logger.warning(f"B站私信发送失败（talker_id={talker_id}）")
+            # 一次回复覆盖本轮合并的全部消息，每条消息分别累计自己的失败次数。
+            for event in pending:
+                self._send_retries.failed(event.msg_key)
+            exhausted = all(
+                event.msg_key in self._send_retries.unreplyable for event in pending
+            )
+            if exhausted:
+                self._pending_talkers.discard(talker_id)
+            else:
+                self._pending_talkers.add(talker_id)
+            self._save_state()
+            suffix = "，已标记无法回复" if exhausted else ""
+            logger.warning(f"B站私信发送失败（talker_id={talker_id}）{suffix}")
             return False
         self._mark_processed(pending)
         self._pending_talkers.discard(talker_id)
@@ -327,6 +352,7 @@ class BilibiliPrivateMonitor:
 
     def _mark_processed(self, events: list[PrivateMessageEvent]) -> None:
         for event in events:
+            self._send_retries.clear(event.msg_key)
             if self._processed.add(event.msg_key):
                 self._processed_count += 1
         self._save_state()

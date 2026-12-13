@@ -6,7 +6,7 @@ covers:
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
 verified_against: 8f34a593
-verified_hash: be7e2aff8da7
+verified_hash: f1ca6522d512
 ---
 
 # 24 提示词系统与聊天流快照
