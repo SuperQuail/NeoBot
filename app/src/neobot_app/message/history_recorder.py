@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from typing import Any
 
 from neobot_contracts.models import ConversationRef, IncomingMessage
@@ -98,12 +99,12 @@ class SentHistoryRecorder:
             self._log_drop(record, "kind_not_enabled")
             return
 
-        text = str(record.text or "")
-        if not text.strip():
+        original_text = str(record.text or "")
+        if not original_text.strip():
             self._log_drop(record, "empty")
             return
 
-        text = self._prepare_text(text, settings)
+        text = self._prepare_text(original_text, settings)
         queue = self._queue_for(record.conversation.kind)
         if queue is None:
             self._log_drop(record, "queue_unavailable")
@@ -127,6 +128,12 @@ class SentHistoryRecorder:
                 # 有真实 message_id 才代表这条记录能与后端发送回执对上；
                 # 补记/拿不到回执时标 false，排障时不至于把伪造当成事实。
                 "verified": record.message_id is not None,
+                # 原始文本的短哈希：脱敏/截断后落库的文本与后端原文不再逐字相同，
+                # 重启恢复时用它做去重，避免同一句话被恢复成两条 assistant 历史。
+                # 用 strip 后的原文：chatstream 侧取后端文本也会 strip，两边口径一致。
+                "text_sha256": hashlib.sha256(
+                    original_text.strip().encode("utf-8")
+                ).hexdigest()[:16],
                 **({"message_id": str(record.message_id)} if record.message_id is not None else {}),
             },
         )
@@ -163,7 +170,11 @@ class SentHistoryRecorder:
             limit = int(value)
         except (TypeError, ValueError):
             limit = DEFAULT_MAX_CHARS
-        if limit <= 0:
+        if limit < 0:
+            # 负值按非法值回落默认，而不是当成「不截断」——后者会让配置手滑
+            # 直接把整段命令输出灌进上下文。
+            limit = DEFAULT_MAX_CHARS
+        if limit == 0:
             return 0
         return max(MIN_MAX_CHARS, min(MAX_MAX_CHARS, limit))
 

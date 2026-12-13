@@ -644,11 +644,22 @@ class BilibiliRuntime:
         from neobot_app.commands.model import PERM_SUPER_ADMIN, Command
 
         async def _send(
-            kind: str, conv_id: str, text: str, *, at_user_id: int | None = None
+            kind: str,
+            conv_id: str,
+            text: str,
+            *,
+            at_user_id: int | None = None,
+            origin: str = "command:login",
+            bot_account: int = 0,
         ) -> None:
             try:
                 await command_service.reply_to(
-                    kind, conv_id, text, at_user_id=at_user_id
+                    kind,
+                    conv_id,
+                    text,
+                    at_user_id=at_user_id,
+                    origin=origin,
+                    bot_account=bot_account,
                 )
             except Exception as exc:
                 self._logger.exception(
@@ -711,14 +722,28 @@ class BilibiliRuntime:
                     text = "B站登录成功。"
                     if reason:
                         text += f"\n注意：{reason}"
-                    await _send(ctx.kind, ctx.conv_id, text)
+                    await _send(
+                        ctx.kind,
+                        ctx.conv_id,
+                        text,
+                        origin=f"command:{ctx.command.name}",
+                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
+                    )
                 elif reason:
-                    await _send(ctx.kind, ctx.conv_id, f"B站登录未完成：{reason}")
+                    await _send(
+                        ctx.kind,
+                        ctx.conv_id,
+                        f"B站登录未完成：{reason}",
+                        origin=f"command:{ctx.command.name}",
+                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
+                    )
                 else:
                     await _send(
                         ctx.kind,
                         ctx.conv_id,
                         "B站登录超时或未确认，请重新发送 /login bilibili。",
+                        origin=f"command:{ctx.command.name}",
+                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
                     )
 
             task = asyncio.create_task(_run())

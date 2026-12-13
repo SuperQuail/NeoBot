@@ -192,6 +192,12 @@ class MessageNumbering:
         poke_count = 0
         for entry in messages:
             if entry.kind == QueueEntryType.MESSAGE and entry.message is not None:
+                # Bot 自己的发言（含命令回复/发送记录）不能当作「期间收到的新消息」：
+                # 增量注入只应告诉模型别人说了什么，否则模型可能对着自己的输出自问自答。
+                if is_bot_message(
+                    entry.message, getattr(queue, "bot_accounts", ()) or ()
+                ):
+                    continue
                 lines.extend(
                     self._format_replied_messages(
                         entry, queue, sender_labels_by_user=sender_labels_by_user

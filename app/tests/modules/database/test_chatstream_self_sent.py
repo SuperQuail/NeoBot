@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -140,6 +141,7 @@ async def _save_bot_record(
     *,
     event_id: str = "self:-1",
     sender_id: int = BOT_QQ,
+    tool_call: dict | None = None,
 ) -> None:
     """模拟 push_self_sent_message 的落库结果。"""
     async with uow_factory() as uow:
@@ -151,6 +153,7 @@ async def _save_bot_record(
                 sender_name="测试机器人",
                 text=text,
                 occurred_at=occurred_at,
+                tool_call=tool_call,
             )
         )
         await uow.commit()
@@ -252,6 +255,40 @@ async def test_group_history_keeps_bot_record_outside_dedup_window(uow_factory):
 
     assert _texts(group_queue, str(GROUP_ID)) == ["在吗", "在的", "在的"]
     assert _roles(group_queue, str(GROUP_ID)) == ["user", "assistant", "tool", "assistant", "tool"]
+
+
+async def test_group_history_dedups_processed_record_by_original_text_hash(uow_factory):
+    """记录器落库前会脱敏/截断；恢复时按回执里的原文哈希与后端全文判重。"""
+    conv = ConversationRef(kind="group", id=str(GROUP_ID))
+    full_text = "上证综指 " + "3639.59 " * 12
+    truncated = full_text[:200] + "…（已截断）"
+    digest = hashlib.sha256(full_text.strip().encode("utf-8")).hexdigest()[:16]
+    adapter = FakeAdapter(
+        group_history={
+            str(GROUP_ID): [
+                _backend_message(1, USER_QQ, "/大盘", _epoch(0)),
+                _backend_message(2, BOT_QQ, full_text, _epoch(20)),
+            ]
+        }
+    )
+    await _save_bot_record(
+        uow_factory,
+        conv,
+        truncated,
+        _at(23),
+        event_id="self:-4444",
+        tool_call={
+            "name": "send_reply",
+            "arguments": {"text": truncated},
+            "result": {"ok": True, "text_sha256": digest},
+        },
+    )
+    manager, group_queue, _ = _make_manager(adapter, uow_factory)
+
+    await manager._process_group_history(GroupData(group_id=GROUP_ID), max_observations=20)
+
+    assert _texts(group_queue, str(GROUP_ID)) == ["/大盘", full_text]
+    assert _roles(group_queue, str(GROUP_ID)) == ["user", "assistant", "tool"]
 
 
 async def test_merge_never_dedups_other_senders(uow_factory):

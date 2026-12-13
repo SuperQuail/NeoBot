@@ -13,7 +13,7 @@ class SentHistoryConfig:
     enabled: Optional[bool] = field(
         default=True,
         metadata={
-            "description": "总开关：是否把命令/插件已经发出的消息记录进模型上下文；"
+            "description": "总开关：是否把命令（含插件命令）已经发出的消息记录进模型上下文；"
             "关闭后只影响之后的消息，已记录的历史保留"
         },
     )
@@ -28,7 +28,7 @@ class SentHistoryConfig:
         default=2000,
         metadata={
             "description": "单条消息写入模型上下文的最大字符数，超出截断并标注；"
-            "用户看到的原文不受影响。0 表示不截断，建议 200-20000"
+            "用户看到的原文不受影响。0 表示不截断；其余按 200-20000 执行，负值回落默认 2000"
         },
     )
 

@@ -34,6 +34,9 @@ class CommandHandleResult:
 
     consumed: bool = False
     background: str | None = None
+    #: 命令同步回复产生的发送记录。命令处理时先暂存，等入站消息入队后由
+    #: 管线统一 flush，避免 transcript 里出现「先回复、后收到命令」的倒序。
+    sent_records: list[Any] = field(default_factory=list)
     sync_reply_fallback: str = ""
 
 

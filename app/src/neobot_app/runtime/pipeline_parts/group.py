@@ -53,12 +53,13 @@ class _PipelineGroupMixin:
         command_consumed = False
         command_background: str | None = None
         command_fallback = ""
+        command_result: Any = None
         if self._command_service is not None:
-            result = await self._command_service.handle_message(message, kind="group", queue_key=queue_key)
-            if result is not None and result.consumed:
+            command_result = await self._command_service.handle_message(message, kind="group", queue_key=queue_key)
+            if command_result is not None and command_result.consumed:
                 command_consumed = True
-                command_background = result.background
-                command_fallback = getattr(result, "sync_reply_fallback", "")
+                command_background = command_result.background
+                command_fallback = getattr(command_result, "sync_reply_fallback", "")
 
         # 插件消息处理器请求的「交主管线」意图（spec(5) R13/R14）：与命令
         # sync_reply 共用同一条通路 —— 消息照常入队（作为上下文保留），但由
@@ -91,6 +92,15 @@ class _PipelineGroupMixin:
         self._group_queue.push(queue_key, message, replied_messages=replied_messages)
         if command_consumed:
             self._group_queue.mark_command_consumed(queue_key, getattr(message, "message_id", None))
+        # 命令回复暂存到入站消息入队之后才写入上下文，保证 transcript 顺序
+        # 始终是「用户命令 -> Bot 回复」。
+        flush_sent_records = (
+            getattr(self._command_service, "flush_sent_records", None)
+            if self._command_service is not None
+            else None
+        )
+        if command_result is not None and callable(flush_sent_records):
+            flush_sent_records(getattr(command_result, "sent_records", None))
 
         message_text: str | None = None
         if addressed_upgrade:

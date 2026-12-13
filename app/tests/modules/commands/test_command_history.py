@@ -65,11 +65,14 @@ def _service(handler, *, response: object | None = None, history=None) -> Comman
 
 
 async def _handle(service: CommandService):
-    return await service.handle_message(
+    result = await service.handle_message(
         _text_message("/行情", at_qqs=[BOT]),
         kind="group",
         queue_key="834993813",
     )
+    # 真实入口管线在入站消息入队后 flush；这里模拟同一步。
+    service.flush_sent_records(getattr(result, "sent_records", None))
+    return result
 
 
 async def test_command_result_is_recorded_as_sent_history() -> None:
@@ -133,6 +136,28 @@ async def test_history_failure_does_not_break_command() -> None:
     result = await _handle(service)
 
     assert result.consumed is True
+
+
+async def test_records_wait_for_pipeline_flush() -> None:
+    history = SpyHistory()
+
+    async def handler(_ctx):
+        return "结果"
+
+    service = _service(handler, history=history)
+    result = await service.handle_message(
+        _text_message("/行情", at_qqs=[BOT]),
+        kind="group",
+        queue_key="834993813",
+    )
+
+    assert history.records == []
+    assert len(result.sent_records) == 1
+    service.flush_sent_records(result.sent_records)
+    assert [record.text for record in history.records] == ["结果"]
+    # 再 flush 一次是幂等的：入口管线与兜底 tick 都可能调用。
+    service.flush_sent_records(result.sent_records)
+    assert len(history.records) == 1
 
 
 async def test_history_can_be_replaced_after_rebuild() -> None:

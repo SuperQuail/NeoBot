@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from datetime import datetime, timezone
@@ -45,6 +46,11 @@ SELF_SENT_DEDUP_WINDOW_SECONDS = 30
 #: 非发送工具调用记录的 event_id 前缀（ReplySender.persist_tool_call 写入）。
 #: 这类行没有聊天正文，恢复时只能还原成 compact 的 TOOL_CALL 条目。
 _TOOL_CALL_EVENT_PREFIX = "tool:"
+
+
+def _text_sha16(text: str) -> str:
+    """与 SentHistoryRecorder 一致：原始文本 sha256 的前 16 位。"""
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:16]
 
 
 def _to_epoch_seconds(value: Any) -> Optional[int]:
@@ -537,12 +543,17 @@ class ChatStreamManager:
             # 非发送工具记录没有正文（text=""）：不能按「空文本 = 后端已有」判重，
             # 否则启动恢复会把整条工具历史吞掉。普通空消息仍维持旧行为。
             return getattr(record, "tool_call", None) is None
+        # 命令发送记录会在落库前脱敏/截断，和 backend 原文不再逐字相同；
+        # 记录器把原文短哈希写进了 tool 回执，恢复时按哈希判重。
+        record_hash = cls._record_text_hash(record)
         record_time = _to_epoch_seconds(getattr(record, "occurred_at", None))
         for message in backend_messages:
             if not is_bot_message(message):
                 continue
-            if cls._message_text(message).strip() != text:
-                continue
+            message_text = cls._message_text(message).strip()
+            if not (record_hash and _text_sha16(message_text) == record_hash):
+                if message_text != text:
+                    continue
             message_time = getattr(message, "time", None)
             if record_time is None or not isinstance(message_time, int):
                 # 时间不可比时不判重：多一条 assistant 块只是多一段上下文，
@@ -551,6 +562,17 @@ class ChatStreamManager:
             if abs(message_time - record_time) <= SELF_SENT_DEDUP_WINDOW_SECONDS:
                 return True
         return False
+
+    @staticmethod
+    def _record_text_hash(record: Any) -> str:
+        """发送记录里保存的「原始文本短哈希」；旧记录/非发送工具返回空串。"""
+        payload = getattr(record, "tool_call", None)
+        if not isinstance(payload, dict):
+            return ""
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return ""
+        return str(result.get("text_sha256") or "").strip()
 
     @staticmethod
     def _record_sender_account(record: Any) -> int:

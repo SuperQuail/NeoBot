@@ -184,6 +184,45 @@ def test_zero_max_chars_means_no_truncation() -> None:
     assert queue.last_tool_call.arguments["text"] == text
 
 
+def test_negative_max_chars_falls_back_to_default() -> None:
+    recorder, queue = _recorder(config=_config(max_chars=-1))
+    recorder.record(_record("丁" * 3000))
+
+    recorded = queue.last_tool_call.arguments["text"]
+    assert recorded.startswith("丁" * 2000)
+    assert "已截断" in recorded
+
+
+def test_receipt_carries_original_text_hash() -> None:
+    recorder, queue = _recorder()
+    recorder.record(_record("token=sk-abcdefgh12345678 查询完成"))
+
+    receipt = queue.last_tool_call.result
+    # 落库文本已脱敏，但回执里保留原始文本哈希，重启去重仍能对上。
+    assert len(receipt["text_sha256"]) == 16
+    assert queue.last_tool_call.arguments["text"] != "token=sk-abcdefgh12345678 查询完成"
+
+
+def test_private_conversation_uses_friend_queue() -> None:
+    group_queue, friend_queue = FakeQueue(), FakeQueue()
+    recorder = SentHistoryRecorder(
+        config=_config(),
+        group_queue=group_queue,
+        friend_queue=friend_queue,
+        bot_name="测试机器人",
+    )
+    recorder.record(
+        SentRecord(
+            conversation=ConversationRef(kind="private", id="30001"),
+            text="在的",
+            origin="command:测试",
+        )
+    )
+
+    assert group_queue.pushed == []
+    assert [key for key, _message, _kwargs in friend_queue.pushed] == ["30001"]
+
+
 def test_redacts_secrets_before_recording() -> None:
     recorder, queue = _recorder()
     recorder.record(_record("api_key=sk-abcdefgh12345678 查询完成"))

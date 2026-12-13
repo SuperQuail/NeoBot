@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -26,6 +28,26 @@ SendCallback = Callable[[str, str, str, str | int | None], Awaitable[Any]]
 ConfigSaveCallback = Callable[[list[str]], Awaitable[ConfigSaveResult]]
 RestartCallback = Callable[[], Any]
 ConfigReloadCallback = Callable[[], Awaitable[Any]]
+
+
+class _PendingSends:
+    """一次命令处理期间暂存的发送记录。
+
+    命令回复在入站消息入队之前就发出去了；直接写进队列会让 transcript 出现
+    「Bot 先回答、用户再发命令」的倒序。这里先暂存，由入口管线在入站消息
+    入队后统一 flush。
+    """
+
+    __slots__ = ("records", "open")
+
+    def __init__(self) -> None:
+        self.records: list[SentRecord] = []
+        self.open = True
+
+
+_PENDING_SENT_RECORDS: ContextVar[_PendingSends | None] = ContextVar(
+    "command_pending_sent_records", default=None
+)
 
 
 class CommandService:
@@ -171,7 +193,52 @@ class CommandService:
         kind: str,
         queue_key: str,
     ) -> CommandHandleResult:
-        """处理一条消息,返回是否已消费及是否需同步触发回复管线。
+        """处理一条消息，返回是否已消费及是否需同步触发回复管线。
+
+        命令同步回复产生的发送记录会暂存在结果里（``sent_records``），由
+        入站管线在消息入队之后调用 :meth:`flush_sent_records` 写入上下文。
+        """
+        pending = _PendingSends()
+        token = _PENDING_SENT_RECORDS.set(pending)
+        try:
+            result = await self._handle_message(message, kind=kind, queue_key=queue_key)
+        finally:
+            _PENDING_SENT_RECORDS.reset(token)
+            pending.open = False
+        if pending.records and result is not None:
+            result.sent_records = pending.records
+            # 兜底：调用方没有 flush（例如直接调用 handle_message 的脚本/测试）
+            # 时，下一个事件循环 tick 自行写入；入口管线是同步 flush，会先清空。
+            try:
+                asyncio.get_running_loop().call_soon(
+                    self.flush_sent_records, pending.records
+                )
+            except RuntimeError:  # pragma: no cover - handle_message 总是运行在事件循环里
+                self.flush_sent_records(pending.records)
+        return result
+
+    def flush_sent_records(self, records: list[SentRecord] | None) -> None:
+        """把暂存的发送记录写入上下文（由入站消息入队后调用）。"""
+        if not records:
+            return
+        while records:
+            record = records.pop(0)
+            history = self._sent_history
+            if history is None:
+                continue
+            try:
+                history.record(record)
+            except Exception as exc:  # pragma: no cover - 记录器自身保证不抛
+                self._log(f"命令回复写入上下文失败: {exc}")
+
+    async def _handle_message(
+        self,
+        message: Any,
+        *,
+        kind: str,
+        queue_key: str,
+    ) -> CommandHandleResult:
+        """handle_message 的实际实现（解析、权限、执行与发送）。
 
         - 群聊:必须被 @bot 且文本为命令形态
         - 私聊:文本为命令形态即可
@@ -549,21 +616,24 @@ class CommandService:
         history = self._sent_history
         if history is None or not str(text or "").strip():
             return
-        from neobot_app.reply.sender import send_response_ok
-
-        if not send_response_ok(result):
-            return
         try:
-            history.record(
-                SentRecord(
-                    conversation=conv_ref,
-                    text=text,
-                    origin=origin or "command:unknown",
-                    kind="command",
-                    bot_account=bot_account,
-                    message_id=_response_message_id(result),
-                )
+            from neobot_app.reply.sender import send_response_ok
+
+            if not send_response_ok(result):
+                return
+            record = SentRecord(
+                conversation=conv_ref,
+                text=text,
+                origin=origin or "command:unknown",
+                kind="command",
+                bot_account=bot_account,
+                message_id=_response_message_id(result),
             )
+            pending = _PENDING_SENT_RECORDS.get()
+            if pending is not None and pending.open:
+                pending.records.append(record)
+                return
+            history.record(record)
         except Exception as exc:  # pragma: no cover - 记录器自身保证不抛，兜底防扩散
             self._log(f"命令回复写入上下文失败: {exc}")
 
