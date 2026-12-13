@@ -43,7 +43,7 @@ def _normalize_schedule(value: Any) -> dict[str, Any] | None:
     prompt = str(value.get("prompt") or "").strip()
     if clock is None or recurrence not in _RECURRENCES or not prompt:
         return None
-    record = {
+    record: dict[str, Any] = {
         "id": str(value.get("id") or uuid4().hex[:12]),
         "time": clock,
         "recurrence": recurrence,
