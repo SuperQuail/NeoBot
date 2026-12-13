@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/reply/flow_registry.py
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
-verified_against: 52171059
-verified_hash: eba53f7f5b1a
+verified_against: 6b8037bb
+verified_hash: be7e2aff8da7
 ---
 
 # 24 提示词系统与聊天流快照
@@ -47,7 +47,7 @@ flowchart TD
     H --> H1["Stage.SYSTEM_PREFIX: cot_intro → 子块 → cot_outro"]
     H1 --> H2["Stage.SYSTEM_MAIN: group_chat / friend_chat"]
     H2 --> H3["模板漏写时补回 numbering_guide"]
-    H3 --> H4["Stage.SYSTEM_APPEND: 稳定追加块"]
+    H3 --> H4["Stage.SYSTEM_APPEND: 稳定追加块（per_round 不在此渲染）"]
     H4 --> I["SystemPrompt: text + consumed + rendered + skipped"]
     I --> J["build_context: Stage.CONTEXT<br/>system 已消费的去重键置空"]
     J --> K["编排器组装 messages 并发给 provider"]
@@ -62,6 +62,11 @@ flowchart TD
 
 块被跳过不丢信息：`block_skip_reason` 返回的中文原因进 `SystemPrompt.skipped`，同时记一条
 debug「提示词块已跳过」——排查「这段为什么没注入」先看那里，而不是猜配置。
+
+`per_round` 的 `SYSTEM_APPEND` 块（`skill_index` / `tool_packages` / `available_skills` /
+`tool_restriction` / `native_vision` / `official_platform_note` / `at_mention_priority`）不归
+`build_system` 渲染，也不会出现在 `skipped` 或日志里：它们由编排器
+`_append_round_blocks` 用本轮 features/dynamic 追加。
 
 ## 时序
 

@@ -23,7 +23,11 @@ from neobot_app.prompt.render import render_template, template_placeholders
 
 @dataclass(frozen=True)
 class SystemPrompt:
-    """一次 system 提示词构建的结果（含构建元信息，便于调试/面板）。"""
+    """一次 system 提示词构建的结果（含构建元信息，便于调试/面板）。
+
+    ``rendered`` / ``skipped`` 只描述**本构建器负责的稳定块**；``per_round``
+    块由回复编排器用本轮 features/dynamic 追加，不会出现在这两项里。
+    """
 
     text: str
     consumed: frozenset[str] = frozenset()
@@ -187,6 +191,11 @@ class PromptComposer:
             text = _merge(text, f"<消息编号说明>\n{guide}\n</消息编号说明>")
 
         for block in blocks_for(Stage.SYSTEM_APPEND, ctx.scope):
+            if block.per_round:
+                # per_round 块由回复编排器（_append_round_blocks）用本轮
+                # features/dynamic 追加；基础构建既不该渲染它们，也不该把
+                # “缺少 agent_mode/dynamic”记成跳过——那是日志假阳性。
+                continue
             reason = self.block_skip_reason(block, ctx)
             if reason:
                 skipped.append((block.id, reason))
