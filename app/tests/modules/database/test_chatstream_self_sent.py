@@ -528,3 +528,49 @@ async def test_local_self_history_is_not_capped_at_twenty(uow_factory):
     assert len(texts) == 30
     assert texts[0] == "自身发言0"
     assert texts[-1] == "自身发言29"
+
+
+def _backend_image_message(message_id, user_id, time_, *, group_id=GROUP_ID):
+    payload = {
+        "message_id": message_id,
+        "user_id": user_id,
+        "time": time_,
+        "raw_message": "[CQ:image,file=x.png]",
+        "message": [{"type": "image", "data": {"file": "x.png"}}],
+        "sender": {"user_id": user_id, "nickname": f"U{user_id}"},
+        "group_id": group_id,
+    }
+    return GetSignalMsgData(**payload)
+
+
+async def test_image_record_dedups_by_shared_placeholder(uow_factory):
+    """媒体占位符与发送记录同口径：软重启后图片不会被补成第二条。"""
+    conv = ConversationRef(kind="group", id=str(GROUP_ID))
+    digest = hashlib.sha256("[图片]".encode("utf-8")).hexdigest()[:16]
+    adapter = FakeAdapter(
+        group_history={
+            str(GROUP_ID): [
+                _backend_message(1, USER_QQ, "发个图", _epoch(0)),
+                _backend_image_message(2, BOT_QQ, _epoch(20)),
+            ]
+        }
+    )
+    await _save_bot_record(
+        uow_factory,
+        conv,
+        "[图片]",
+        _at(23),
+        event_id="self:-5555",
+        tool_call={
+            "name": "send_reply",
+            "arguments": {"text": "[图片]"},
+            "result": {"ok": True},
+            "meta": {"text_sha256": digest},
+        },
+    )
+    manager, group_queue, _ = _make_manager(adapter, uow_factory)
+
+    await manager._process_group_history(GroupData(group_id=GROUP_ID), max_observations=20)
+
+    assert len(_texts(group_queue, str(GROUP_ID))) == 2
+    assert _roles(group_queue, str(GROUP_ID)) == ["user", "assistant", "tool"]

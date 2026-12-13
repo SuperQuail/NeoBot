@@ -32,8 +32,8 @@ covers:
   - scripts/plugin_ecosystem.py
   - scripts/plugin_demo.py
   - scripts/plugin_demo/
-verified_against: 34ad0d91
-verified_hash: b67fe666ad8c
+verified_against: ced3a367
+verified_hash: ab96a74ab0b0
 ---
 
 # 08b 插件运行时：门面动作矩阵 · 热重载回滚 · 安装器 · 钩子总线
@@ -53,7 +53,7 @@ verified_hash: b67fe666ad8c
 * `sdk/`：模型契约、动作/资源/教程/页面、运行代绑定，以及插件工程生成、确定性 ZIP、安装、存储租约与维护期升级工具；详见[插件 SDK 与工程验收](../04-功能文档/插件SDK与工程验收.md)。
 
 统一动作通过 `control.invoke_action` 在插件名字锁内定位当前就绪记录，绑定其实际上下文后校验身份、权限、输入和输出。
-停用插件只读取包内静态契约，不执行入口。发送入口在 `Bot` 与上下文统一归一化，消息链可按段查询并保留未知段。
+停用插件只读取包内静态契约，不执行入口。发送入口在 `Bot` 与上下文统一归一化，消息链可按段查询并保留未知段。宿主注入 `history` 后，`ctx.send` / `ctx.reply` / `send_image` / `send_audio` 在发送成功后按配置写入模型上下文（`record=None` 走 `chat.sent_history.plugin_writes`，`True/False` 显式覆盖）；`ctx.history.record/note` 用于补记与只告知，写入失败不影响发送。
 
 静态契约先统一校验 Schema 子节点容器与正则表达式，再进行默认值脱敏和字段引用检查。畸形声明返回字段位置诊断，`check --json` 仍输出结构化失败报告；内部遍历不重复添加同类兜底。
 

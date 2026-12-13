@@ -43,6 +43,16 @@ class SentRecord:
     bot_account: int = 0
     message_id: str | int | None = None
     occurred_at: datetime | None = None
+    #: 调用方是否显式要求写入/不写入；None 表示按配置默认策略。
+    #: 显式 True 可以绕过来源默认值（但绕不过 disabled / never / 排除名单）。
+    explicit: bool | None = None
+    #: 是否是主动推送（定时任务、开播通知等），受 record_proactive 控制。
+    proactive: bool = False
+    #: 宿主强制写入的插件身份（不由 origin 解析，避免插件自定义 origin 绕过排除名单）。
+    plugin: str = ""
+    #: 是否核实过发送回执；None 表示由实现方按 message_id 推断。
+    #: 插件手动补记自报的 message_id 不应被当成已核实。
+    verified: bool | None = None
 
 
 @runtime_checkable

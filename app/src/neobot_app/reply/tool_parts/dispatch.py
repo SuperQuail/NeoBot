@@ -8,6 +8,7 @@ from typing import Any
 from neobot_chat.schema.exceptions import ToolError
 from neobot_chat.schema.types import ToolDefinition
 
+from neobot_app.agent_tools.invocation import reply_tool_scope
 from neobot_app.reply.tool_parts.common import _SKILL_GUARD_BASE_TOOLS, _SKILL_INTERNAL_KEYS
 
 #: 官方 QQ 机器人协议没有等价能力的工具：官方通道下不暴露、也不允许执行。
@@ -98,6 +99,7 @@ class _DispatchMixin:
                 return f"Error: 工具 {name} 不存在或当前部署未启用"
         return f"Error: 工具 {name} 与当前模型视觉能力不匹配，请使用当前提供的图片工具"
 
+    @reply_tool_scope
     async def execute(self, name: str, args: dict) -> str:
         # allowed-tools 白名单拦截（须在 skills__read_* 等所有路由之前）
         if not self.is_tool_authorized(name):

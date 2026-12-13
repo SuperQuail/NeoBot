@@ -35,6 +35,7 @@ class EventGateway:
         request_handler: object,
         lifecycle_handler: object,
         logger: Logger | None = None,
+        sent_history_router: Any = None,
     ) -> None:
         self._event_source = event_source
         self._hook_bus = hook_bus
@@ -43,6 +44,8 @@ class EventGateway:
         self._request_handler = request_handler
         self._lifecycle_handler = lifecycle_handler
         self._logger = logger or NullLogger()
+        #: 入站事件期间暂存插件发送记录，等用户消息入队后统一写入。
+        self._sent_history_router = sent_history_router
         self._subscriptions: list[Any] = []
         self._started = False
 
@@ -70,6 +73,23 @@ class EventGateway:
     # ── main entry-point ─────────────────────────────────────
 
     async def handle(self, raw_event: dict[str, Any]) -> None:
+        router = self._sent_history_router
+        batch = router.begin_batch() if router is not None else None
+        consumed = False
+        try:
+            consumed = await self._handle_event(raw_event)
+        finally:
+            # 正常路径下用户消息此时已经入队，统一写入插件发送记录。
+            # 事件被插件消费时用户消息不会入队，记录一条没有上下文的 assistant
+            # 反而会误导模型，因此直接丢弃本批次。
+            if router is not None and batch is not None:
+                if consumed:
+                    # 事件被消费时用户消息不会入队；整批丢弃（包括显式记录与
+                    # 插件后台任务的晚到写入），避免出现无上下文的 assistant。
+                    batch.dropped = True
+                router.flush_batch(batch)
+
+    async def _handle_event(self, raw_event: dict[str, Any]) -> bool:
         skip_ai_reply = bool(raw_event.get("_neobot_skip_ai_reply", False))
         clean_event = dict(raw_event)
         clean_event.pop("_neobot_skip_ai_reply", None)
@@ -102,9 +122,10 @@ class EventGateway:
                 request_type=raw_event.get("request_type"),
                 meta_event_type=raw_event.get("meta_event_type"),
             )
-            return
+            return True
 
         await self._route(ctx, agent_intent=agent_intent)
+        return False
 
     # ── routing (ex-EventRouter) ─────────────────────────────
 

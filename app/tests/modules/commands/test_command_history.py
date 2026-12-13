@@ -208,3 +208,76 @@ async def test_history_can_be_replaced_after_rebuild() -> None:
 
     assert first.records == []
     assert len(second.records) == 1
+
+
+async def test_command_records_join_gateway_batch_in_send_order() -> None:
+    """插件钩子先发、命令后发时，共用一个批次后顺序仍是真实发送顺序。"""
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+
+    async def handler(_ctx):
+        return "命令结果"
+
+    service = _service(handler, history=router)
+    batch = router.begin_batch()
+    # 模拟网关先派发插件钩子：插件回复先发出、先入批。
+    router.record(
+        SentRecord(
+            conversation=ConversationRef(kind="group", id="834993813"),
+            text="插件回复",
+            origin="plugin:demo",
+            kind="plugin",
+            explicit=True,
+        )
+    )
+
+    result = await service.handle_message(
+        _text_message("/行情", at_qqs=[BOT]),
+        kind="group",
+        queue_key="834993813",
+    )
+    service.flush_sent_records(result.sent_records)
+    assert written == []
+
+    router.flush_batch(batch)
+    assert [(record.kind, record.text) for record in written] == [
+        ("plugin", "插件回复"),
+        ("command", "命令结果"),
+    ]
+
+
+async def test_command_handler_reply_then_plugin_send_keeps_order() -> None:
+    """命令 handler 里先 reply 再 ctx.send 时，按调用顺序入批，不能倒序。"""
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+    batch = router.begin_batch()
+
+    async def handler(ctx):
+        await ctx.reply("命令先")
+        router.record(
+            SentRecord(
+                conversation=ConversationRef(kind="group", id="834993813"),
+                text="插件后",
+                origin="plugin:demo",
+                kind="plugin",
+                explicit=True,
+            )
+        )
+        return None
+
+    service = _service(handler, history=router)
+    result = await service.handle_message(
+        _text_message("/行情", at_qqs=[BOT]),
+        kind="group",
+        queue_key="834993813",
+    )
+    service.flush_sent_records(result.sent_records)
+    router.flush_batch(batch)
+
+    assert [record.text for record in written] == ["命令先", "插件后"]

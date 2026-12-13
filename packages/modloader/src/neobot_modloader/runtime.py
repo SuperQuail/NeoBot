@@ -103,6 +103,7 @@ class PluginRuntime:
         media_sender: Any | None = None,
         screenshots: ScreenshotPort | None = None,
         app_commands: Any | None = None,
+        sent_history: Any | None = None,
         dependency_installer: PythonDependencyInstaller | None = None,
         auto_install_dependencies: bool = False,
         builtin_plugin_dirs: Sequence[Path] | None = None,
@@ -121,6 +122,8 @@ class PluginRuntime:
         self._state_store = state_store
         self.installer = installer
         self.adapter = adapter
+        #: 插件发送写入模型上下文的端口（宿主注入；None = 空实现）。
+        self.sent_history = sent_history
         self.logger_factory = logger_factory
         #: 生成时代际绑定：软重启时由组合根调用 bind_generation 整体替换，
         #: 插件侧通过 property/解析器读取当前值，避免构造期捕获上一代对象。
@@ -2355,6 +2358,7 @@ class PluginRuntime:
                 plugin_control=self.control,
                 source=loaded.source,
                 generation_provider=self._current_generation,
+                history=self.sent_history,
             )
             from .sdk.storage import prepare_runtime_storage
 

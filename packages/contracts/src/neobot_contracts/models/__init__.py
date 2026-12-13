@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from neobot_contracts.models.base import ConversationRef, IncomingMessage, MemoryRecord
+from neobot_contracts.models.message_text import render_message_text
 from neobot_contracts.models.memory import (
     ArchiveMemory,
     CreatorImageRecord,
@@ -22,6 +23,7 @@ __all__ = [
     "CrossChatSessionRecord",
     "ConversationRef",
     "IncomingMessage",
+    "render_message_text",
     "MemoryRecord",
     "ArchiveMemory",
     "CreatorImageRecord",

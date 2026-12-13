@@ -52,6 +52,7 @@ class _BuildState:
     reply_orchestrator: Any = None
     sandbox: Any = None
     scheduled_task_manager: Any = None
+    sent_history_router: Any = None
     self_heal_manager: Any = None
     skill_manager: Any = None
     sleep_service: Any = None

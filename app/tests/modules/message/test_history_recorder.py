@@ -15,12 +15,16 @@ class FakeQueue:
 
     def __init__(self, *, explode: bool = False) -> None:
         self.pushed: list[tuple[str, object, dict]] = []
+        self.notifications: list[tuple[str, object, dict]] = []
         self.explode = explode
 
     def push(self, key: str, message: object, **kwargs: object) -> None:
         if self.explode:
             raise RuntimeError("队列不可用")
         self.pushed.append((key, message, dict(kwargs)))
+
+    def push_notification(self, key: str, notification: object, **kwargs: object) -> None:
+        self.notifications.append((key, notification, dict(kwargs)))
 
     @property
     def last_tool_call(self):
@@ -65,13 +69,19 @@ def _config(
     enabled: bool = True,
     record_commands: bool = True,
     max_chars: int = 2000,
+    plugin_writes: str = "default_off",
+    record_proactive: bool = False,
+    exclude_plugins: tuple[str, ...] = (),
 ) -> SimpleNamespace:
     return SimpleNamespace(
         chat=SimpleNamespace(
             sent_history=SimpleNamespace(
                 enabled=enabled,
                 record_commands=record_commands,
+                plugin_writes=plugin_writes,
+                record_proactive=record_proactive,
                 max_chars=max_chars,
+                exclude_plugins=list(exclude_plugins),
             )
         ),
         bot=SimpleNamespace(account=10001, nick_name="测试机器人"),
@@ -95,14 +105,28 @@ def _recorder(
     return recorder, group_queue
 
 
-def _record(text: str = "上证 3639.59", *, kind: str = "command", message_id=None) -> SentRecord:
+def _record(
+    text: str = "上证 3639.59",
+    *,
+    kind: str = "command",
+    message_id=None,
+    explicit=None,
+    proactive: bool = False,
+    origin: str | None = None,
+    plugin: str = "",
+    verified: bool | None = None,
+) -> SentRecord:
     return SentRecord(
         conversation=ConversationRef(kind="group", id="888888"),
         text=text,
-        origin="command:A股概况",
+        origin=origin or ("command:A股概况" if kind == "command" else "plugin:aki_stock"),
         kind=kind,
         bot_account=10001,
         message_id=message_id,
+        explicit=explicit,
+        proactive=proactive,
+        plugin=plugin,
+        verified=verified,
     )
 
 
@@ -264,3 +288,168 @@ def test_without_event_loop_only_enqueues() -> None:
 
     assert len(queue.pushed) == 1
     assert factory.saved == []
+
+
+# ── 插件直发 / note 策略 ──────────────────────────────────────
+
+
+def test_plugin_send_default_off_is_not_recorded() -> None:
+    recorder, queue = _recorder()
+    recorder.record(_record(kind="plugin"))
+    assert queue.pushed == []
+
+
+def test_plugin_send_explicit_true_overrides_default_off() -> None:
+    recorder, queue = _recorder()
+    recorder.record(_record(kind="plugin", explicit=True))
+    assert len(queue.pushed) == 1
+
+
+def test_plugin_send_default_on_records() -> None:
+    recorder, queue = _recorder(config=_config(plugin_writes="default_on"))
+    recorder.record(_record(kind="plugin"))
+    assert len(queue.pushed) == 1
+
+
+def test_plugin_send_explicit_false_overrides_default_on() -> None:
+    recorder, queue = _recorder(config=_config(plugin_writes="default_on"))
+    recorder.record(_record(kind="plugin", explicit=False))
+    assert queue.pushed == []
+
+
+def test_plugin_send_never_blocks_explicit_true() -> None:
+    recorder, queue = _recorder(config=_config(plugin_writes="never"))
+    recorder.record(_record(kind="plugin", explicit=True))
+    assert queue.pushed == []
+
+
+def test_proactive_send_needs_opt_in() -> None:
+    recorder, queue = _recorder(config=_config(plugin_writes="default_on"))
+    recorder.record(_record(kind="plugin", proactive=True))
+    assert queue.pushed == []
+
+    recorder.record(_record(kind="plugin", proactive=True, explicit=True))
+    assert len(queue.pushed) == 1
+
+
+def test_proactive_config_allows_auto_record() -> None:
+    recorder, queue = _recorder(
+        config=_config(plugin_writes="default_on", record_proactive=True)
+    )
+    recorder.record(_record(kind="plugin", proactive=True))
+    assert len(queue.pushed) == 1
+
+
+def test_excluded_plugin_is_dropped_even_when_explicit() -> None:
+    recorder, queue = _recorder(config=_config(exclude_plugins=("aki_stock",)))
+    recorder.record(_record(kind="plugin", explicit=True))
+    assert queue.pushed == []
+
+
+def test_note_uses_notification_entry() -> None:
+    recorder, queue = _recorder()
+    recorder.record(
+        _record("自选股刷新完成", kind="note", origin="plugin:aki_stock")
+    )
+
+    assert queue.pushed == []
+    assert len(queue.notifications) == 1
+    key, notification, _kwargs = queue.notifications[0]
+    assert key == "888888"
+    assert notification.source == "plugin:aki_stock"
+    assert notification.content == "自选股刷新完成"
+
+
+def test_note_respects_never_and_exclude() -> None:
+    recorder, queue = _recorder(config=_config(plugin_writes="never"))
+    recorder.record(_record("x", kind="note"))
+    assert queue.notifications == []
+
+    recorder, queue = _recorder(config=_config(exclude_plugins=("aki_stock",)))
+    recorder.record(_record("x", kind="note"))
+    assert queue.notifications == []
+
+
+def test_auto_record_inside_reply_tool_is_suppressed() -> None:
+    from neobot_app.agent_tools.invocation import CURRENT_REPLY_TOOL, ReplyToolScope
+
+    recorder, queue = _recorder(config=_config(plugin_writes="default_on"))
+    scope = ReplyToolScope()
+    token = CURRENT_REPLY_TOOL.set(scope)
+    try:
+        recorder.record(_record(kind="plugin"))
+        assert queue.pushed == []
+        # 显式记录仍生效：插件明确要求补记时不受工具调用抑制影响。
+        recorder.record(_record(kind="plugin", explicit=True))
+        assert len(queue.pushed) == 1
+    finally:
+        scope.active = False
+        CURRENT_REPLY_TOOL.reset(token)
+
+
+def test_exclusion_uses_host_plugin_identity_not_origin() -> None:
+    recorder, queue = _recorder(config=_config(exclude_plugins=("aki_stock",)))
+    recorder.record(
+        _record(kind="plugin", explicit=True, origin="custom", plugin="aki_stock")
+    )
+    assert queue.pushed == []
+
+
+def test_manual_record_is_not_verified_even_with_message_id() -> None:
+    recorder, queue = _recorder()
+    recorder.record(
+        _record(kind="plugin", explicit=True, message_id=9, verified=False)
+    )
+    assert queue.last_tool_call.result["verified"] is False
+    assert queue.last_tool_call.result["message_id"] == "9"
+
+
+def test_router_batch_defers_until_flush() -> None:
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+
+    batch = router.begin_batch()
+    router.record(_record("第一条"))
+    router.record(_record("第二条"))
+    assert written == []
+
+    router.flush_batch(batch)
+    assert [record.text for record in written] == ["第一条", "第二条"]
+
+    # 批次关闭后（例如插件后台任务）直接写入，不再滞留。
+    router.record(_record("第三条"))
+    assert [record.text for record in written] == ["第一条", "第二条", "第三条"]
+
+
+def test_router_dropped_batch_ignores_late_background_writes() -> None:
+    import contextvars
+
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+
+    batch = router.begin_batch()
+    ctx = contextvars.copy_context()
+    router.record(_record("钩子里显式记录"))
+    batch.dropped = True
+    router.flush_batch(batch)
+    assert written == []
+
+    # 插件后台任务继承的是同一个批次对象：flush 之后才执行也不能写。
+    ctx.run(router.record, _record("后台晚到"))
+    assert written == []
+
+
+def test_safe_origin_redacts_before_truncating() -> None:
+    from neobot_app.message.history_recorder import SentHistoryRecorder
+
+    origin = "https://user:pass@example.com/" + "x" * 300
+    safe = SentHistoryRecorder._safe_origin(origin)
+
+    assert "pass" not in safe
+    assert len(safe) <= 120

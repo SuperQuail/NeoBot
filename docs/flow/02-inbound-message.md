@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/message/queue.py
   - app/src/neobot_app/runtime/gateway.py
   - app/src/neobot_app/runtime/inbound_pipeline.py
-verified_against: f3c37fa6
-verified_hash: 4491b639c3f4
+verified_against: a5c9e930
+verified_hash: a68e7fcadc16
 ---
 
 # 02 适配器入站：反向 WS -> 事件网关 -> 队列 -> 事件管道
@@ -48,13 +48,13 @@ flowchart TD
     L --> M["EventGateway.handle 组装 EventContext"]
     M --> N["hook_bus.dispatch 插件钩子"]
     N --> O{"ctx.consumed?"}
-    O -- 是 --> O1["插件已接管, 结束"]
+    O -- 是 --> O1["插件已接管, 丢弃本批次, 结束"]
     O -- 否 --> P{"post_type"}
     P -- message --> Q["EventPipeline.handle_*_message_event"]
     P -- notice --> R["NoticeHandler 撤回/表情回应/戳一戳"]
     P -- request --> S["OneBotRequestHandler"]
     P -- meta_event --> T["LifecycleHandler 心跳"]
-    Q --> U["去重 -> 工具输入短路 -> 命令 -> 入队"]
+    Q --> U["去重 -> 工具输入短路 -> 命令 -> 入队<br/>-> flush 插件发送记录"]
     U --> V["意愿判定 -> 回复管线（见 03）"]
     K -.分发循环意外退出.-> W["_on_dispatch_task_done 告警（不再静默）"]
 ```
@@ -78,9 +78,11 @@ sequenceDiagram
     CORE->>Q: put_nowait(event)
     ADP->>Q: get_message(block=True, 0.1s)
     ADP->>GW: dispatcher.publish(event)
+    GW->>GW: begin 发送记录批次
     GW->>GW: hook_bus.dispatch + consumed 判定
     GW->>EP: handle_group/private_message_event
     EP->>Q: push 进会话队列
+    GW->>GW: 入队后 flush（consumed 则丢弃）
     Note over EP: 去重 / 命令 / 意愿判定在此之后
 ```
 

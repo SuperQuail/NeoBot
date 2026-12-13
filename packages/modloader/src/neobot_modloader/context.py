@@ -9,7 +9,8 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from neobot_adapter.model.response import SendMsgResponse
-from neobot_contracts.models import ConversationRef
+from neobot_contracts.models import ConversationRef, render_message_text
+from neobot_contracts.ports.history import NullSentHistory, SentHistoryPort, SentRecord
 from neobot_contracts.ports.logging import Logger, NullLogger
 from neobot_contracts.ports.output import NullOutput, OutputPort
 from neobot_contracts.ports.screenshot import ScreenshotPort
@@ -294,6 +295,36 @@ class PluginCommandRegistrar:
         self._renames.clear()
 
 
+class PluginHistoryFacade:
+    """插件手动补记/通知入口（``ctx.history``）。
+
+    自动记录覆盖 ``ctx.send`` / ``ctx.reply``；插件绕过它们直接调用适配器时，
+    用这里的 ``record`` 补记。两者都只做「写入」，失败只记插件日志。
+    """
+
+    def __init__(self, context: "RuntimePluginContext") -> None:
+        self._context = context
+
+    def record(
+        self,
+        conversation: ConversationRef,
+        text: str,
+        *,
+        origin: str = "",
+        message_id: str | int | None = None,
+    ) -> None:
+        """补记一条已经真实发出的消息（显式写入，允许覆盖默认值）。"""
+        self._context._record_manual(
+            conversation, text, origin=origin, message_id=message_id, kind="plugin"
+        )
+
+    def note(self, conversation: ConversationRef, text: str, *, source: str = "") -> None:
+        """只告诉模型「发生了什么」，不冒充 Bot 发言；不落库、重启即失。"""
+        self._context._record_manual(
+            conversation, text, origin=source, message_id=None, kind="note"
+        )
+
+
 class RuntimePluginContext(PluginMessaging):
     """新 Plugin API 的内部运行时上下文。"""
 
@@ -322,6 +353,7 @@ class RuntimePluginContext(PluginMessaging):
         app_commands: Any | None = None,
         source: str = THIRD_PARTY_SOURCE,
         generation_provider: Any | None = None,
+        history: SentHistoryPort | None = None,
     ) -> None:
         super().__init__()
         self._plugin_name = plugin_name
@@ -351,6 +383,8 @@ class RuntimePluginContext(PluginMessaging):
         else:
             self._generation_provider = generation_provider
         self._app_commands = app_commands
+        self._history = history or NullSentHistory()
+        self._history_facade = PluginHistoryFacade(self)
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self.agents = PluginAgentRegistrar(
             plugin_name=plugin_name,
@@ -471,23 +505,44 @@ class RuntimePluginContext(PluginMessaging):
     def output(self) -> OutputPort:
         return self._output
 
+    @property
+    def history(self) -> PluginHistoryFacade:
+        """手动补记/告知模型的口子（``ctx.send/reply`` 已自动记录）。"""
+        return self._history_facade
+
     def record_subscription(self, subscription: Any) -> None:
         self._record_subscription(subscription)
 
     async def send_private(
-        self, user_id: int | str, message: MessagePayload, *, proactive: bool = False
+        self,
+        user_id: int | str,
+        message: MessagePayload,
+        *,
+        proactive: bool = False,
+        record: bool | None = None,
     ) -> SendMsgResponse:
-        """私聊发送；proactive 语义同 send()。"""
+        """私聊发送；proactive / record 语义同 send()。"""
         return await self.send(
-            ConversationRef(kind="private", id=str(user_id)), message, proactive=proactive
+            ConversationRef(kind="private", id=str(user_id)),
+            message,
+            proactive=proactive,
+            record=record,
         )
 
     async def send_group(
-        self, group_id: int | str, message: MessagePayload, *, proactive: bool = False
+        self,
+        group_id: int | str,
+        message: MessagePayload,
+        *,
+        proactive: bool = False,
+        record: bool | None = None,
     ) -> SendMsgResponse:
-        """群聊发送；proactive 语义同 send()。"""
+        """群聊发送；proactive / record 语义同 send()。"""
         return await self.send(
-            ConversationRef(kind="group", id=str(group_id)), message, proactive=proactive
+            ConversationRef(kind="group", id=str(group_id)),
+            message,
+            proactive=proactive,
+            record=record,
         )
 
     async def send(
@@ -496,6 +551,7 @@ class RuntimePluginContext(PluginMessaging):
         message: MessagePayload,
         *,
         proactive: bool = False,
+        record: bool | None = None,
     ) -> SendMsgResponse:
         """向会话发送消息。
 
@@ -504,11 +560,23 @@ class RuntimePluginContext(PluginMessaging):
         消息发送；OneBot/local 后端忽略该语义。传 False 时保持普通回复路径，
         也不向适配器多传关键字参数，兼容只实现 send(conversation, message)
         的第三方适配器。
+
+        record 控制这条消息是否写入模型上下文：None = 按宿主配置的插件默认
+        策略；True/False = 显式开启/关闭（仍受总开关与 never/排除名单约束）。
         """
         payload = normalize_message_payload(message)
         if proactive:
-            return await self._adapter.send(conversation, payload, proactive=True)
-        return await self._adapter.send(conversation, payload)
+            result = await self._adapter.send(conversation, payload, proactive=True)
+        else:
+            result = await self._adapter.send(conversation, payload)
+        self._record_sent(
+            conversation,
+            self._render_payload_text(payload),
+            result,
+            proactive=proactive,
+            record=record,
+        )
+        return result
 
     async def send_image(
         self,
@@ -518,6 +586,7 @@ class RuntimePluginContext(PluginMessaging):
         data: bytes | None = None,
         filename: str | None = None,
         proactive: bool = False,
+        record: bool | None = None,
     ) -> SendMsgResponse:
         """发送图片；proactive 语义同 send()。
 
@@ -529,9 +598,17 @@ class RuntimePluginContext(PluginMessaging):
         # 只在需要主动消息时才传该参数，兼容未声明 proactive 的旧注入实现
         proactive_kwargs = {"proactive": True} if proactive else {}
         if path is not None:
-            return await self._media_sender.send_image(
+            result = await self._media_sender.send_image(
                 self._adapter, conversation, path=path, **proactive_kwargs
             )
+            self._record_sent(
+                conversation,
+                "[图片]",
+                result,
+                proactive=proactive,
+                record=record,
+            )
+            return result
         if data is not None:
             if self._file_server is None:
                 raise RuntimeError("FileServer not configured")
@@ -544,20 +621,148 @@ class RuntimePluginContext(PluginMessaging):
             temp_path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 temp_path.write_bytes(data)
-                return await self._media_sender.send_image(
+                result = await self._media_sender.send_image(
                     self._adapter, conversation, path=temp_path, **proactive_kwargs
                 )
+                self._record_sent(
+                    conversation,
+                    "[图片]",
+                    result,
+                    proactive=proactive,
+                    record=record,
+                )
+                return result
             finally:
                 temp_path.unlink(missing_ok=True)
         raise ValueError("Must provide path or data+filename")
 
-    async def send_audio(self, conversation: ConversationRef, *, path: Path) -> SendMsgResponse:
+    async def send_audio(
+        self,
+        conversation: ConversationRef,
+        *,
+        path: Path,
+        record: bool | None = None,
+    ) -> SendMsgResponse:
         if self._media_sender is None:
             raise RuntimeError("MediaSender not configured")
-        return await self._media_sender.send_audio(self._adapter, conversation, path=Path(path))
+        result = await self._media_sender.send_audio(
+            self._adapter, conversation, path=Path(path)
+        )
+        self._record_sent(
+            conversation, "[语音]", result, proactive=False, record=record
+        )
+        return result
 
-    async def reply(self, event: dict[str, Any] | BaseModel, message: MessagePayload) -> SendMsgResponse:
-        return await self.send(self.conversation_from_event(event), message)
+    async def reply(
+        self,
+        event: dict[str, Any] | BaseModel,
+        message: MessagePayload,
+        *,
+        record: bool | None = None,
+    ) -> SendMsgResponse:
+        """回复入站事件（自动记录时带上事件里的 bot 账号）。"""
+        data = event.model_dump(mode="python") if isinstance(event, BaseModel) else dict(event)
+        conversation = self.conversation_from_event(data)
+        payload = normalize_message_payload(message)
+        result = await self._adapter.send(conversation, payload)
+        try:
+            bot_account = int(data.get("self_id") or 0)
+        except (TypeError, ValueError):
+            bot_account = 0
+        self._record_sent(
+            conversation,
+            self._render_payload_text(payload),
+            result,
+            proactive=False,
+            record=record,
+            bot_account=bot_account,
+        )
+        return result
+
+    # ── 发送历史 ────────────────────────────────────────────────
+
+    @property
+    def _plugin_origin(self) -> str:
+        return f"plugin:{self._plugin_name}"
+
+    def _record_sent(
+        self,
+        conversation: ConversationRef,
+        text: str,
+        result: Any,
+        *,
+        proactive: bool,
+        record: bool | None,
+        bot_account: int = 0,
+    ) -> None:
+        if record is False or not self._send_ok(result):
+            return
+        message_id = getattr(getattr(result, "data", None), "message_id", None)
+        self._record_manual(
+            conversation,
+            text,
+            origin=self._plugin_origin,
+            message_id=message_id,
+            kind="plugin",
+            explicit=record,
+            proactive=proactive,
+            bot_account=bot_account,
+            verified=message_id is not None,
+        )
+
+    def _record_manual(
+        self,
+        conversation: ConversationRef,
+        text: str,
+        *,
+        origin: str,
+        message_id: str | int | None,
+        kind: str,
+        explicit: bool | None = True,
+        proactive: bool = False,
+        bot_account: int = 0,
+        verified: bool = False,
+    ) -> None:
+        value = str(text or "")
+        if not value.strip():
+            return
+        try:
+            self._history.record(
+                SentRecord(
+                    conversation=conversation,
+                    text=value,
+                    origin=origin or self._plugin_origin,
+                    kind=kind,
+                    explicit=explicit,
+                    proactive=proactive,
+                    bot_account=bot_account,
+                    message_id=message_id,
+                    plugin=self._plugin_name,
+                    verified=verified,
+                )
+            )
+        except Exception as exc:  # pragma: no cover - 记录器自身保证不抛
+            self.logger.warning(
+                "插件发送记录未写入上下文",
+                plugin=self._plugin_name,
+                origin=" ".join(str(origin or "").split())[:120],
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+
+    @staticmethod
+    def _send_ok(result: Any) -> bool:
+        if result is False or result is None:
+            return False
+        status = getattr(result, "status", None)
+        if status is None and isinstance(result, dict):
+            status = result.get("status")
+        return status != "failed"
+
+    @staticmethod
+    def _render_payload_text(payload: Any) -> str:
+        """把消息负载渲染成写进上下文的纯文本（与后端去重共用 contracts 口径）。"""
+        return render_message_text(payload)
 
     def conversation_from_event(self, event: dict[str, Any] | BaseModel) -> ConversationRef:
         data = event.model_dump(mode="python") if isinstance(event, BaseModel) else dict(event)

@@ -674,6 +674,23 @@ await ctx.send_image(conversation, path=image_path, proactive=True)
 - 不传或传 `False` 保持普通回复路径，也不会向适配器多传关键字参数
   （兼容只实现 `send(conversation, message)` 的第三方适配器）。
 
+### 发送进入模型上下文
+
+宿主注入记录器后，`ctx.send` / `ctx.reply` / `ctx.send_image` / `ctx.send_audio`
+（以及 `Reply.send/text/private/group/image`）会在发送成功后按
+`chat.sent_history.plugin_writes`（出厂 `default_off`）写入模型上下文：
+
+```python
+await ctx.send_group(group_id, "上证 3639.59", record=True)   # 显式记录
+await ctx.send_group(group_id, "高频广播", record=False)      # 显式不记
+await ctx.send_group(group_id, "开播了", proactive=True)      # 主动推送另受 record_proactive 控制
+```
+
+`record=None` 走默认策略；`True/False` 显式覆盖，但仍受总开关、`never`、
+`exclude_plugins` 约束。绕过发送接口直接调用适配器时，用
+`ctx.history.record(conversation, text)` 补记；`ctx.history.note(conversation, text)`
+只以 `[通知:...]` 告知事实，不冒充 Bot 发言、不落库。
+
 ## 插件依赖
 
 插件可以在 `plugin.toml` 或 `Plugin(...)` 里声明前置插件，声明支持版本约束：
