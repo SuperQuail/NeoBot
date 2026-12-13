@@ -36,6 +36,13 @@ class PromptOptimizations:
             "尽量不交流，避免浪费部署者资金"
         },
     )
+    complex_reply: Optional[bool] = field(
+        default=True,
+        metadata={
+            "description": "cot 子块开关：<复杂回复> 回复包含多列数据、表格、代码或复杂排版时，"
+            "改用 segments + raw:true 或 send_long_reply，避免被 send_reply 切分"
+        },
+    )
     no_bluffing: Optional[bool] = field(
         default=True,
         metadata={
