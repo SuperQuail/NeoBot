@@ -16,7 +16,7 @@ covers:
   - app/src/neobot_app/runtime/hot_reload_registry.py
   - app/src/neobot_app/runtime/plugin_config_reload.py
   - app/src/neobot_app/bootstrap/_skills.py
-verified_against: cbe7fb2b
+verified_against: 8d6c467a
 verified_hash: 3e880ed0def5
 ---
 

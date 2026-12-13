@@ -32,7 +32,7 @@ covers:
   - scripts/plugin_ecosystem.py
   - scripts/plugin_demo.py
   - scripts/plugin_demo/
-verified_against: cbe7fb2b
+verified_against: 8d6c467a
 verified_hash: e65b609cf043
 ---
 
