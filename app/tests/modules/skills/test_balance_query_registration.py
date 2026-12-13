@@ -50,3 +50,25 @@ def test_missing_config_does_not_register() -> None:
     manager = build_all_skills(config=None)
 
     assert manager.get("balance_query") is None
+
+
+def test_refresh_updates_hosts_and_unregisters_when_hint_removed() -> None:
+    from neobot_app.skills import refresh_balance_query_skill
+
+    config = BotConfig()
+    manager = build_all_skills(config=config)
+    assert manager.get("balance_query") is None
+
+    model = config.models.get("deepseek-flash")
+    assert model is not None
+    model.balance_query_hint = "GET https://api.example.com/balance"
+    refresh_balance_query_skill(manager=manager, config=config)
+    assert manager.get("balance_query")._allowed_hosts == {"api.example.com"}
+
+    model.balance_query_hint = "GET https://billing.example.com/query"
+    refresh_balance_query_skill(manager=manager, config=config)
+    assert manager.get("balance_query")._allowed_hosts == {"billing.example.com"}
+
+    model.balance_query_hint = ""
+    refresh_balance_query_skill(manager=manager, config=config)
+    assert manager.get("balance_query") is None

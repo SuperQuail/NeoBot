@@ -123,3 +123,49 @@ def test_allowed_hosts_are_extracted_from_hints() -> None:
 
     assert hosts == {"api.example.com", "billing.example.com"}
     assert balance_query_hint_count(config) == 2
+
+
+def _write_skill_md(root: Path) -> Path:
+    skill_dir = root / "skills" / "balance-query"
+    skill_dir.mkdir(parents=True)
+    path = skill_dir / "SKILL.md"
+    path.write_text(
+        "---\nname: balance-query\ndescription: 余额\nkeywords: 余额\n---\n\n# 旧文档\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_sync_removes_discovered_bare_name(tmp_path: Path) -> None:
+    """discover() 以裸名加载过旧 SKILL.md，禁用后必须一并清掉。"""
+    from neobot_chat.skills import SkillRegistry
+
+    path = _write_skill_md(tmp_path)
+    registry = SkillRegistry(root=tmp_path / "skills").discover()
+    assert "balance-query" in registry.skills
+
+    ok = sync_balance_query_skill(
+        registry=registry, data_dir=tmp_path, config=BotConfig(), logger=None
+    )
+
+    assert ok is False
+    assert registry.skills == {}
+    assert not path.exists()
+
+
+def test_sync_with_hint_replaces_bare_name_with_owner_entry(tmp_path: Path) -> None:
+    from neobot_chat.skills import SkillRegistry
+
+    _write_skill_md(tmp_path)
+    registry = SkillRegistry(root=tmp_path / "skills").discover()
+    config = BotConfig()
+    model = config.models.get("deepseek-flash")
+    assert model is not None
+    model.balance_query_hint = "GET https://api.example.com/balance"
+
+    ok = sync_balance_query_skill(
+        registry=registry, data_dir=tmp_path, config=config, logger=None
+    )
+
+    assert ok is True
+    assert set(registry.skills) == {"balance:balance-query"}

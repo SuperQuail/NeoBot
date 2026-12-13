@@ -154,7 +154,7 @@ skills__load_tools(skills=["archive_crud", "browser"])
 ## 相关配置
 
 - `agent.skill.disabled_skills`：禁用的 skill 名称列表（黑名单），空列表表示全部启用
-- `models.registry[].balance_query_hint`：各模型的余额查询方式（地址/方法/鉴权/返回字段）。只有至少一个模型配置了含可解析 URL 的提示时才会注册 `balance_query` 并生成 `balance-query` Markdown 技能；工具只允许请求提示中出现的主机，未配置或解析不出 URL 时会移除已生成的技能文档
+- `models.registry[].balance_query_hint`：各模型的余额查询方式（地址/方法/鉴权/返回字段）。只有至少一个模型配置了含可解析 URL 的提示时才会注册 `balance_query` 并生成 `balance-query` Markdown 技能；工具只允许请求提示中出现的主机（按主机名匹配），未配置或解析不出 URL 时会移除已生成的技能文档；配置重载会同步刷新工具注册与主机白名单
 - `agent.file_operation.enabled`：是否启用文件操作 Agent
 
 ## 相关代码文件

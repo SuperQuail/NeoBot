@@ -666,3 +666,15 @@ def test_inject_skills_limits_to_three() -> None:
         {"messages": [{"role": "user", "content": "你好"}], "_matched_skills": ["x"]},
     )
     assert "_matched_skills" not in stale
+
+
+def test_unregister_accepts_qualified_and_bare_names() -> None:
+    registry = SkillRegistry(root=Path("/tmp/skills"))
+    registry.register_many("weather", [_skill("forecast")])
+    assert registry.unregister("weather:forecast") is True
+    assert registry.skills == {}
+
+    registry.register_many("weather", [_skill("forecast")])
+    assert registry.unregister("forecast") is True
+    assert registry.skills == {}
+    assert registry.unregister("forecast") is False

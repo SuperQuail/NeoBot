@@ -287,6 +287,21 @@ class SkillRegistry:
             self._skills.pop(name, None)
         return removed
 
+    def unregister(self, name: str) -> bool:
+        """按 key 或裸名注销单个 Skill，返回是否真的移除了。
+
+        ``discover()`` 以裸名入库、``register_many()`` 以 ``owner:name`` 入库；
+        生成型 Skill 需要两种 key 都能清掉，否则会残留旧条目。
+        """
+        if name in self._skills:
+            self._skills.pop(name, None)
+            return True
+        for key, skill in list(self._skills.items()):
+            if skill.name == name:
+                self._skills.pop(key, None)
+                return True
+        return False
+
     def match(self, query: str, limit: int | None = None) -> list[Skill]:
         """根据查询文本匹配相关 skills（基于 keywords 关键词）。
 

@@ -129,6 +129,14 @@ def _remove_balance_query_skill(
             except Exception as exc:
                 if logger is not None:
                     logger.warning(f"注销余额查询技能失败: {exc}")
+        # discover() 以裸名注册过同一份 SKILL.md，必须一并删掉，否则旧文档条目残留。
+        unregister_one = getattr(registry, "unregister", None)
+        if callable(unregister_one):
+            try:
+                unregister_one(SKILL_DIR_NAME)
+            except Exception as exc:
+                if logger is not None:
+                    logger.warning(f"注销余额查询裸名技能失败: {exc}")
     skill_dir = Path(data_dir) / "skills" / SKILL_DIR_NAME
     skill_path = skill_dir / "SKILL.md"
     try:
@@ -182,6 +190,9 @@ def sync_balance_query_skill(
         unregister = getattr(registry, "unregister_owner", None)
         if callable(unregister):
             unregister(SKILL_OWNER)
+        unregister_one = getattr(registry, "unregister", None)
+        if callable(unregister_one):
+            unregister_one(SKILL_DIR_NAME)
         register_many = getattr(registry, "register_many", None)
         if not callable(register_many):
             return False

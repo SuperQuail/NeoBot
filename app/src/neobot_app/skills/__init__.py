@@ -62,6 +62,34 @@ DEFAULT_EAGER_TOOL_SKILLS = frozenset(
 )
 
 
+def refresh_balance_query_skill(
+    *,
+    manager: Any,
+    config: Any,
+    disabled_skills: list[str] | None = None,
+    logger: Any = None,
+) -> None:
+    """配置重载时刷新 balance_query 的注册状态与主机白名单。
+
+    SkillManager 只在启动时构建；重载后如果只刷新 Markdown 文档，工具仍是
+    启动快照（新增/修改/删除 hint 都不生效）。这里注销旧的 Python 技能并按
+    当前配置重新注册。
+    """
+    if manager is None:
+        return
+    try:
+        if manager.get("balance_query") is not None:
+            manager.unregister("balance_query")
+        hosts = balance_query_allowed_hosts(config)
+        disabled = {str(item) for item in (disabled_skills or [])}
+        if "balance_query" in disabled or not hosts:
+            return
+        manager.register(BalanceQuerySkill(allowed_hosts=hosts))
+    except Exception as exc:  # pragma: no cover - 重载失败只记日志
+        if logger is not None:
+            logger.warning(f"刷新余额查询技能失败: {exc}")
+
+
 def build_all_skills(
     *,
     disabled_skills: list[str] | None = None,
