@@ -32,8 +32,8 @@ covers:
   - scripts/plugin_ecosystem.py
   - scripts/plugin_demo.py
   - scripts/plugin_demo/
-verified_against: 8d6c467a
-verified_hash: e65b609cf043
+verified_against: bab92784
+verified_hash: 6dcce24e63e3
 ---
 
 # 08b 插件运行时：门面动作矩阵 · 热重载回滚 · 安装器 · 钩子总线

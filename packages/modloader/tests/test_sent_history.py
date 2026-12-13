@@ -151,3 +151,34 @@ async def test_history_facade_records_manual_and_note(tmp_path):
     assert history.records[0].text == "补记一条"
     assert history.records[1].kind == "note"
     assert history.records[1].origin == "plugin:demo"
+
+
+async def test_reply_facade_forwards_record_flag(tmp_path):
+    from neobot_modloader import Reply
+
+    history = FakeHistory()
+    ctx = _context(tmp_path, history)
+    event = {"message_type": "group", "group_id": 888888, "self_id": 10001, "user_id": 2}
+    reply = Reply(ctx, event)
+
+    await reply.send("不记录", record=False)
+    await reply.text("记录", record=True)
+
+    assert [record.text for record in history.records] == ["记录"]
+
+
+async def test_unknown_and_card_segments_get_placeholders(tmp_path):
+    history = FakeHistory()
+    ctx = _context(tmp_path, history)
+
+    await ctx.send_group(
+        "888888",
+        [
+            {"type": "text", "data": {"text": "卡片："}},
+            {"type": "json", "data": {"data": "{}"}},
+            {"type": "official_markdown", "data": {"content": "# hi"}},
+            {"type": "unknown_thing", "data": {}},
+        ],
+    )
+
+    assert history.records[0].text == "卡片：[卡片][Markdown][unknown_thing]"

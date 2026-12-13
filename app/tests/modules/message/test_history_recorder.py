@@ -113,6 +113,8 @@ def _record(
     explicit=None,
     proactive: bool = False,
     origin: str | None = None,
+    plugin: str = "",
+    verified: bool | None = None,
 ) -> SentRecord:
     return SentRecord(
         conversation=ConversationRef(kind="group", id="888888"),
@@ -123,6 +125,8 @@ def _record(
         message_id=message_id,
         explicit=explicit,
         proactive=proactive,
+        plugin=plugin,
+        verified=verified,
     )
 
 
@@ -381,3 +385,40 @@ def test_auto_record_inside_reply_tool_is_suppressed() -> None:
     finally:
         scope.active = False
         CURRENT_REPLY_TOOL.reset(token)
+
+
+def test_exclusion_uses_host_plugin_identity_not_origin() -> None:
+    recorder, queue = _recorder(config=_config(exclude_plugins=("aki_stock",)))
+    recorder.record(
+        _record(kind="plugin", explicit=True, origin="custom", plugin="aki_stock")
+    )
+    assert queue.pushed == []
+
+
+def test_manual_record_is_not_verified_even_with_message_id() -> None:
+    recorder, queue = _recorder()
+    recorder.record(
+        _record(kind="plugin", explicit=True, message_id=9, verified=False)
+    )
+    assert queue.last_tool_call.result["verified"] is False
+    assert queue.last_tool_call.result["message_id"] == "9"
+
+
+def test_router_batch_defers_until_flush() -> None:
+    from neobot_app.message.history_recorder import SentHistoryRouter
+
+    written: list = []
+    router = SentHistoryRouter()
+    router.bind(SimpleNamespace(record=written.append))
+
+    batch = router.begin_batch()
+    router.record(_record("第一条"))
+    router.record(_record("第二条"))
+    assert written == []
+
+    router.flush_batch(batch)
+    assert [record.text for record in written] == ["第一条", "第二条"]
+
+    # 批次关闭后（例如插件后台任务）直接写入，不再滞留。
+    router.record(_record("第三条"))
+    assert [record.text for record in written] == ["第一条", "第二条", "第三条"]

@@ -9,7 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from neobot_adapter.model.response import SendMsgResponse
-from neobot_contracts.models import ConversationRef
+from neobot_contracts.models import ConversationRef, render_message_text
 from neobot_contracts.ports.history import NullSentHistory, SentHistoryPort, SentRecord
 from neobot_contracts.ports.logging import Logger, NullLogger
 from neobot_contracts.ports.output import NullOutput, OutputPort
@@ -697,15 +697,17 @@ class RuntimePluginContext(PluginMessaging):
     ) -> None:
         if record is False or not self._send_ok(result):
             return
+        message_id = getattr(getattr(result, "data", None), "message_id", None)
         self._record_manual(
             conversation,
             text,
             origin=self._plugin_origin,
-            message_id=getattr(getattr(result, "data", None), "message_id", None),
+            message_id=message_id,
             kind="plugin",
             explicit=record,
             proactive=proactive,
             bot_account=bot_account,
+            verified=message_id is not None,
         )
 
     def _record_manual(
@@ -719,6 +721,7 @@ class RuntimePluginContext(PluginMessaging):
         explicit: bool | None = True,
         proactive: bool = False,
         bot_account: int = 0,
+        verified: bool = False,
     ) -> None:
         value = str(text or "")
         if not value.strip():
@@ -734,6 +737,8 @@ class RuntimePluginContext(PluginMessaging):
                     proactive=proactive,
                     bot_account=bot_account,
                     message_id=message_id,
+                    plugin=self._plugin_name,
+                    verified=verified,
                 )
             )
         except Exception as exc:  # pragma: no cover - 记录器自身保证不抛
@@ -756,40 +761,8 @@ class RuntimePluginContext(PluginMessaging):
 
     @staticmethod
     def _render_payload_text(payload: Any) -> str:
-        """把消息负载渲染成写进上下文的纯文本。
-
-        与 chatstream 的还原口径一致：只取 text 段，at/mention/reply 跳过
-        （群命令回复带 @，原文里没有它）；图片/语音等用占位符。
-        """
-        if isinstance(payload, str):
-            return payload
-        parts: list[str] = []
-        for segment in payload or []:
-            if isinstance(segment, str):
-                parts.append(segment)
-                continue
-            if isinstance(segment, dict):
-                segment_type = segment.get("type")
-                data = segment.get("data")
-            else:
-                segment_type = getattr(segment, "type", None)
-                data = getattr(segment, "data", None)
-            segment_type = str(getattr(segment_type, "value", segment_type) or "")
-            text = data.get("text") if isinstance(data, dict) else getattr(data, "text", None)
-            if segment_type == "text":
-                if text is not None:
-                    parts.append(str(text))
-            elif segment_type == "image":
-                parts.append("[图片]")
-            elif segment_type in {"record", "audio"}:
-                parts.append("[语音]")
-            elif segment_type == "video":
-                parts.append("[视频]")
-            elif segment_type == "file":
-                parts.append("[文件]")
-            elif segment_type == "face":
-                parts.append("[表情]")
-        return "".join(parts)
+        """把消息负载渲染成写进上下文的纯文本（与后端去重共用 contracts 口径）。"""
+        return render_message_text(payload)
 
     def conversation_from_event(self, event: dict[str, Any] | BaseModel) -> ConversationRef:
         data = event.model_dump(mode="python") if isinstance(event, BaseModel) else dict(event)

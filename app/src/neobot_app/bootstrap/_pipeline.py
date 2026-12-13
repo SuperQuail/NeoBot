@@ -328,6 +328,7 @@ def build_pipelines_and_app(
     bot_detector: Any,
     scheduled_task_manager: Any,
     problem_solver_manager: Any,
+    sent_history_router: Any = None,
     markdown_image_converter: Any,
     plugin_runtime: Any,
     report_service: Any,
@@ -402,6 +403,7 @@ def build_pipelines_and_app(
         request_handler=request_handler,
         lifecycle_handler=lifecycle_handler,
         logger=logger_factory.get_logger("app.event_gateway"),
+        sent_history_router=sent_history_router,
     )
 
     # 只有「需要等待外部框架连入」的适配器才装配连接探针：内嵌 local 适配器

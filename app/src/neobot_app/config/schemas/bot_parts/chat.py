@@ -13,7 +13,7 @@ class SentHistoryConfig:
     enabled: Optional[bool] = field(
         default=True,
         metadata={
-            "description": "总开关：是否把命令（含插件命令）已经发出的消息记录进模型上下文；"
+            "description": "总开关：是否把命令与插件已经发出的消息记录进模型上下文；"
             "关闭后只影响之后的消息，已记录的历史保留"
         },
     )
@@ -27,7 +27,8 @@ class SentHistoryConfig:
     plugin_writes: Optional[str] = field(
         default="default_off",
         metadata={
-            "description": "插件直接发送（ctx.send / ctx.reply）与 ctx.history.note 的写入策略；"
+            "description": "插件直接发送（ctx.send / ctx.reply）的写入策略；"
+            "default_off/default_on 只影响自动发送，ctx.history.note 只受 never 限制；"
             "插件单次发送可显式传 record=True/False 覆盖默认值",
             "options": ["default_off", "default_on", "never"],
             "options_strict": True,

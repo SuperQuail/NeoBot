@@ -12,15 +12,21 @@ class FakeContext:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any, Any]] = []
 
-    async def reply(self, event: dict[str, Any], message: Any) -> str:
+    async def reply(
+        self, event: dict[str, Any], message: Any, *, record: bool | None = None
+    ) -> str:
         self.calls.append(("reply", event, message))
         return "ok"
 
-    async def send_private(self, user_id: int, message: Any) -> str:
+    async def send_private(
+        self, user_id: int, message: Any, *, record: bool | None = None
+    ) -> str:
         self.calls.append(("private", user_id, message))
         return "ok"
 
-    async def send_group(self, group_id: int, message: Any) -> str:
+    async def send_group(
+        self, group_id: int, message: Any, *, record: bool | None = None
+    ) -> str:
         self.calls.append(("group", group_id, message))
         return "ok"
 

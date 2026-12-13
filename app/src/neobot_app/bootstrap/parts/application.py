@@ -211,6 +211,7 @@ def create_application(*, owns_plugins: bool = True) -> NeoBotApplication:
         bot_detector=memory_svcs["bot_detector"],
         scheduled_task_manager=scheduled_task_manager,
         problem_solver_manager=problem_solver_manager,
+        sent_history_router=state.sent_history_router,
         markdown_image_converter=markdown_image_converter,
         plugin_runtime=plugin_runtime,
         report_service=usage["report_service"],

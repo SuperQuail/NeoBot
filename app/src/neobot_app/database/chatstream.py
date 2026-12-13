@@ -11,7 +11,7 @@ from typing import Any, Callable, List, Optional, Set
 from dataclasses import dataclass
 from contextlib import asynccontextmanager
 
-from neobot_contracts.models import ConversationRef
+from neobot_contracts.models import ConversationRef, render_message_text
 
 from neobot_adapter import OneBotAdapter
 from neobot_adapter.model.basic import PostMessageMessagesender
@@ -471,28 +471,14 @@ class ChatStreamManager:
 
         必须优先用 text 段而不是 ``raw_message``：OneBot 的 raw_message 会把
         ``@`` 编成 ``[CQ:at,qq=...]``，而记录器落库的是去掉 @ 的正文；直接比
-        原文会让「带 @ 的群命令回复」在重启后去重失败、恢复成两条 assistant。
+        原文会让「带 @ 的群命令回复」在重启后去重失败。渲染口径与发送侧共用
+        ``neobot_contracts.models.render_message_text``，媒体占位符也对得上。
         """
-        parts: list[str] = []
-        for segment in getattr(message, "message", None) or []:
-            if isinstance(segment, dict):
-                segment_type = segment.get("type")
-                data = segment.get("data")
-            else:
-                segment_type = getattr(segment, "type", None)
-                data = getattr(segment, "data", None)
-            segment_type = getattr(segment_type, "value", segment_type)
-            if str(segment_type or "") in {"at", "mention", "reply"}:
-                continue
-            if isinstance(data, dict):
-                text = data.get("text")
-            else:
-                # 后端历史模型（GetSignalMsgData.message[].data 是对象而非 dict）
-                text = getattr(data, "text", None)
-            if text is not None:
-                parts.append(str(text))
-        if parts:
-            return "".join(parts)
+        segments = getattr(message, "message", None)
+        if segments:
+            text = render_message_text(segments)
+            if text:
+                return text
         raw = str(getattr(message, "raw_message", None) or "")
         return re.sub(r"\[CQ:[^\]]*\]", "", raw)
 

@@ -115,12 +115,25 @@ class RuntimePluginContext(Protocol):
     @property
     def screenshots(self) -> ScreenshotPort | None: ...
 
+    @property
+    def history(self) -> Any: ...
+
     async def send_private(
-        self, user_id: int, message: str | list[dict[str, Any]], *, proactive: bool = False
+        self,
+        user_id: int,
+        message: str | list[dict[str, Any]],
+        *,
+        proactive: bool = False,
+        record: bool | None = None,
     ) -> Any: ...
 
     async def send_group(
-        self, group_id: int, message: str | list[dict[str, Any]], *, proactive: bool = False
+        self,
+        group_id: int,
+        message: str | list[dict[str, Any]],
+        *,
+        proactive: bool = False,
+        record: bool | None = None,
     ) -> Any: ...
 
     async def send(
@@ -129,6 +142,7 @@ class RuntimePluginContext(Protocol):
         message: str | list[dict[str, Any]],
         *,
         proactive: bool = False,
+        record: bool | None = None,
     ) -> Any: ...
 
     async def send_image(
@@ -139,6 +153,7 @@ class RuntimePluginContext(Protocol):
         data: bytes | None = None,
         filename: str | None = None,
         proactive: bool = False,
+        record: bool | None = None,
     ) -> Any: ...
 
     async def send_audio(
@@ -146,9 +161,16 @@ class RuntimePluginContext(Protocol):
         conversation: ConversationRef,
         *,
         path: Path,
+        record: bool | None = None,
     ) -> Any: ...
 
-    async def reply(self, event: dict[str, Any] | Any, message: str | list[dict[str, Any]]) -> Any: ...
+    async def reply(
+        self,
+        event: dict[str, Any] | Any,
+        message: str | list[dict[str, Any]],
+        *,
+        record: bool | None = None,
+    ) -> Any: ...
 
     def conversation_from_event(self, event: dict[str, Any] | Any) -> ConversationRef: ...
 

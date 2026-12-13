@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from neobot_contracts.models import ConversationRef, IncomingMessage
@@ -92,7 +94,9 @@ class SentHistoryRecorder:
             self._log_drop(record, "disabled")
             return
 
-        plugin_name = self._plugin_name(record.origin)
+        plugin_name = str(getattr(record, "plugin", "") or "").strip() or self._plugin_name(
+            record.origin
+        )
         if plugin_name and self._plugin_excluded(settings, plugin_name):
             self._log_drop(record, "plugin_excluded")
             return
@@ -142,10 +146,14 @@ class SentHistoryRecorder:
             arguments={"text": text},
             result={
                 "ok": True,
-                "origin": record.origin,
+                "origin": self._safe_origin(record.origin),
                 # 有真实 message_id 才代表这条记录能与后端发送回执对上；
                 # 补记/拿不到回执时标 false，排障时不至于把伪造当成事实。
-                "verified": record.message_id is not None,
+                "verified": (
+                    record.verified
+                    if getattr(record, "verified", None) is not None
+                    else record.message_id is not None
+                ),
                 **({"message_id": str(record.message_id)} if record.message_id is not None else {}),
             },
             # 原始文本短哈希只用于重启去重，放进 meta：tool 回执完整渲染 result，
@@ -199,6 +207,12 @@ class SentHistoryRecorder:
         return value if value in {"default_off", "default_on", "never"} else "default_off"
 
     @staticmethod
+    def _safe_origin(origin: str) -> str:
+        """来源标记会进 tool 回执/通知块与日志：压成单行、限长、去密钥。"""
+        text = " ".join(str(origin or "").split())[:120]
+        return redact_sensitive(text)
+
+    @staticmethod
     def _plugin_name(origin: str) -> str:
         text = str(origin or "").strip()
         if text.casefold().startswith("plugin:"):
@@ -228,7 +242,9 @@ class SentHistoryRecorder:
         try:
             push(
                 str(record.conversation.id),
-                NotificationEntry(source=record.origin or "plugin", content=text),
+                NotificationEntry(
+                    source=self._safe_origin(record.origin) or "plugin", content=text
+                ),
                 occurred_at=self._occurred_at(record),
             )
         except Exception as exc:  # pragma: no cover - 通知队列自身保证不抛
@@ -376,6 +392,24 @@ class SentHistoryRecorder:
             pass
 
 
+@dataclass
+class PendingSentBatch:
+    """一次入站事件处理期间的发送记录批次。
+
+    事件入口先派发插件钩子、后把用户消息推入队列；插件在钩子里发出的回复
+    必须先暂存，等队列 push 之后再统一写入，transcript 才不会倒序。
+    """
+
+    records: list[SentRecord] = field(default_factory=list)
+    open: bool = True
+    token: Any = field(default=None, repr=False)
+
+
+CURRENT_SENT_BATCH: ContextVar[PendingSentBatch | None] = ContextVar(
+    "sent_history_batch", default=None
+)
+
+
 class SentHistoryRouter:
     """可重绑定的发送历史端口。
 
@@ -390,7 +424,39 @@ class SentHistoryRouter:
     def bind(self, target: Any) -> None:
         self._target = target
 
+    def begin_batch(self) -> PendingSentBatch:
+        """开始一次入站事件的发送记录批次（在插件钩子派发之前调用）。"""
+        batch = PendingSentBatch()
+        batch.token = CURRENT_SENT_BATCH.set(batch)
+        return batch
+
+    def flush_batch(self, batch: PendingSentBatch | None) -> None:
+        """关闭批次并写入（在用户消息入队之后调用）。
+
+        入口管线同步 flush；插件后台任务继承的是同一个批次对象，关闭后调
+        ``record`` 会直接写入，不会丢记录。
+        """
+        if batch is None:
+            return
+        batch.open = False
+        token, batch.token = batch.token, None
+        if token is not None:
+            try:
+                CURRENT_SENT_BATCH.reset(token)
+            except ValueError:  # pragma: no cover - 跨上下文 flush 的兜底
+                pass
+        for record in batch.records:
+            self._forward(record)
+        batch.records.clear()
+
     def record(self, record: SentRecord) -> None:
+        batch = CURRENT_SENT_BATCH.get()
+        if batch is not None and batch.open:
+            batch.records.append(record)
+            return
+        self._forward(record)
+
+    def _forward(self, record: SentRecord) -> None:
         target = self._target
         if target is None:
             return
@@ -400,4 +466,4 @@ class SentHistoryRouter:
             pass
 
 
-__all__ = ["SentHistoryRecorder", "SentHistoryRouter"]
+__all__ = ["PendingSentBatch", "SentHistoryRecorder", "SentHistoryRouter"]
