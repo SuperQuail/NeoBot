@@ -611,6 +611,7 @@ class ChatStreamManager:
             return None
         arguments = payload.get("arguments")
         result = payload.get("result")
+        meta = payload.get("meta")
         return SelfSentToolCall(
             name=name,
             arguments=dict(arguments) if isinstance(arguments, dict) else {},
@@ -618,7 +619,7 @@ class ChatStreamManager:
             ok=bool(payload.get("ok", True)),
             compact=bool(payload.get("compact", False)),
             call_id=str(payload.get("call_id") or ""),
-            meta=dict(payload.get("meta") or {}),
+            meta=dict(meta) if isinstance(meta, dict) else {},
         )
 
     def _self_sent_entry(

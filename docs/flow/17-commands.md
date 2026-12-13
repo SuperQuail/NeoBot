@@ -2,8 +2,8 @@
 flow: 17-commands
 covers:
   - app/src/neobot_app/commands/
-verified_against: 156ac685
-verified_hash: 5a42fef5da9a
+verified_against: bb5543d8
+verified_hash: 3ebf7200c30b
 ---
 
 # 17 命令系统：注册 / 解析 / 权限 / 内置命令
@@ -70,6 +70,7 @@ sequenceDiagram
             CS->>CS: 发送成功后暂存 SentRecord
             CS-->>EP: consumed（sent_records 待 flush，可能 sync_reply）
             EP->>CS: 用户消息入队后 flush_sent_records
+            Note over CS: 异常路径：flush 已发出的记录后再抛
         end
     end
 ```
