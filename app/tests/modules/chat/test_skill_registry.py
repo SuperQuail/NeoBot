@@ -668,13 +668,36 @@ def test_inject_skills_limits_to_three() -> None:
     assert "_matched_skills" not in stale
 
 
-def test_unregister_accepts_qualified_and_bare_names() -> None:
+def test_unregister_accepts_qualified_name_and_discovered_bare_name(tmp_path: Path) -> None:
     registry = SkillRegistry(root=Path("/tmp/skills"))
     registry.register_many("weather", [_skill("forecast")])
     assert registry.unregister("weather:forecast") is True
     assert registry.skills == {}
 
+    # owner:name 条目不能被裸名兜底误删。
     registry.register_many("weather", [_skill("forecast")])
-    assert registry.unregister("forecast") is True
-    assert registry.skills == {}
     assert registry.unregister("forecast") is False
+    assert set(registry.skills) == {"weather:forecast"}
+
+    skill_dir = tmp_path / "forecast"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: forecast\ndescription: 天气\n---\n正文", encoding="utf-8"
+    )
+    discovered = SkillRegistry(root=tmp_path).discover()
+    assert discovered.unregister("forecast") is True
+    assert discovered.skills == {}
+    assert discovered.unregister("forecast") is False
+
+
+def test_unregister_bare_name_does_not_touch_other_owner_same_name(tmp_path: Path) -> None:
+    skill_dir = tmp_path / "balance-query"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: balance-query\ndescription: 余额\n---\n旧文档", encoding="utf-8"
+    )
+    registry = SkillRegistry(root=tmp_path).discover()
+    registry.register_many("plugin", [_skill("balance-query")])
+
+    assert registry.unregister("balance-query") is True
+    assert set(registry.skills) == {"plugin:balance-query"}

@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: 6b8037bb
-verified_hash: 405ff34f28fa
+verified_against: 4670ab7c
+verified_hash: e4fafc057a14
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -383,6 +383,9 @@ flowchart TD
     L --> M["execute 按最终名精确路由，令牌不匹配回「工具不可用或已更新」"]
     M --> N["技能抛异常：先脱敏再作为文本返回，不向模型抛栈"]
 ```
+
+配置重载时 `_reload_side_effects` 会重新同步 Markdown 文档、清理 `discover()` 的裸名旧条目，
+并刷新 `SkillManager` 中 `balance_query` 的主机白名单；工具注册不是启动后的静态快照。
 
 前缀**可以被多个技能共享**（`tool_prefix` 属性，`base.py:83`），因此路由必须按最终名精确匹配
 （`_final_owners`），不能按技能名反查 —— 这正是 `agent_tools` 五个包能共用前缀的前提。

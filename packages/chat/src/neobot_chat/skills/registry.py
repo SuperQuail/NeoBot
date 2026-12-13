@@ -288,16 +288,17 @@ class SkillRegistry:
         return removed
 
     def unregister(self, name: str) -> bool:
-        """按 key 或裸名注销单个 Skill，返回是否真的移除了。
+        """按 key 或 ``discover()`` 的裸名注销单个 Skill，返回是否真的移除了。
 
         ``discover()`` 以裸名入库、``register_many()`` 以 ``owner:name`` 入库；
-        生成型 Skill 需要两种 key 都能清掉，否则会残留旧条目。
+        生成型 Skill 需要两种 key 都能清掉，否则会残留旧条目。裸名兜底只匹配
+        没有 owner 的条目，**不会**误删其他 owner 下的同名技能。
         """
         if name in self._skills:
             self._skills.pop(name, None)
             return True
         for key, skill in list(self._skills.items()):
-            if skill.name == name:
+            if ":" not in key and skill.name == name:
                 self._skills.pop(key, None)
                 return True
         return False
