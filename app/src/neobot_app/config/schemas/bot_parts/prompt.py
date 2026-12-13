@@ -39,8 +39,7 @@ class PromptOptimizations:
     complex_reply: Optional[bool] = field(
         default=True,
         metadata={
-            "description": "cot 子块开关：<复杂回复> 回复包含多列数据、表格、代码或复杂排版时，"
-            "改用 segments + raw:true 或 send_long_reply，避免被 send_reply 切分"
+            "description": "cot 子块开关：<复杂回复> 回复前先判断回复内容是否复杂"
         },
     )
     no_bluffing: Optional[bool] = field(

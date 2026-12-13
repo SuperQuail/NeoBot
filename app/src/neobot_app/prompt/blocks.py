@@ -289,7 +289,7 @@ BLOCKS: tuple[Block, ...] = (
             config_flag("prompt_optimizations.cot_enabled"),
             config_flag("prompt_optimizations.complex_reply"),
         ),
-        note="cot 子块：Bot要发送复杂消息时，应使用特定工具，避免send_reply切分。",
+        note="cot 子块：Bot回复前先判断回复是否复杂。",
     ),
     Block(
         "cot_no_bluffing",
