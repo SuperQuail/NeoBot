@@ -671,6 +671,9 @@ class BilibiliRuntime:
                 )
 
         async def _handler(ctx: Any) -> None:
+            command_name = getattr(getattr(ctx, "command", None), "name", "") or "login"
+            origin = f"command:{command_name}"
+            bot_account = int(getattr(ctx, "bot_account", 0) or 0)
             args = [str(a).lower() for a in (ctx.args or [])]
             if args and args[0] not in ("bilibili", "b站", "bili"):
                 await ctx.reply("用法：/login bilibili（扫码登录B站）")
@@ -726,24 +729,24 @@ class BilibiliRuntime:
                         ctx.kind,
                         ctx.conv_id,
                         text,
-                        origin=f"command:{ctx.command.name}",
-                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
+                        origin=origin,
+                        bot_account=bot_account,
                     )
                 elif reason:
                     await _send(
                         ctx.kind,
                         ctx.conv_id,
                         f"B站登录未完成：{reason}",
-                        origin=f"command:{ctx.command.name}",
-                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
+                        origin=origin,
+                        bot_account=bot_account,
                     )
                 else:
                     await _send(
                         ctx.kind,
                         ctx.conv_id,
                         "B站登录超时或未确认，请重新发送 /login bilibili。",
-                        origin=f"command:{ctx.command.name}",
-                        bot_account=int(getattr(ctx, "bot_account", 0) or 0),
+                        origin=origin,
+                        bot_account=bot_account,
                     )
 
             task = asyncio.create_task(_run())
