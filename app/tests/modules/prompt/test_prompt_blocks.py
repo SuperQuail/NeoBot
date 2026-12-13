@@ -67,7 +67,14 @@ def _ctx(block: Block, store, config):
 
 def _run_stage(block: Block, composer: PromptComposer, ctx) -> tuple[bool, list[str]]:
     """按块自身阶段走对应构建路径，返回 (该块是否产出消息/文本, 产出文本列表)。"""
-    if block.stage in (Stage.SYSTEM_PREFIX, Stage.SYSTEM_MAIN, Stage.SYSTEM_APPEND):
+    if block.stage in (Stage.SYSTEM_PREFIX, Stage.SYSTEM_MAIN):
+        system = composer.build_system(ctx)
+        return block.id in system.rendered, [system.text]
+    if block.stage is Stage.SYSTEM_APPEND:
+        if block.per_round:
+            # per_round 块由编排器追加，按它的真实路径（render_status_text）验证。
+            text = composer.render_status_text(block.id, ctx)
+            return bool(text), [text]
         system = composer.build_system(ctx)
         return block.id in system.rendered, [system.text]
     if block.stage is Stage.CONTEXT:
