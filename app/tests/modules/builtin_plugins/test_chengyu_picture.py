@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from bs4 import BeautifulSoup
 import pytest
 
+from neobot_app.builtin_plugins.minigame.games.chengyu import ChengyuCard
 from neobot_app.builtin_plugins.minigame.parts.chengyu_picture import render_chengyu_html
 from test_minigame_plugin import FakeScreenshots, build, open_chengyu_group, submit_idiom
 
@@ -24,14 +24,13 @@ def picture(**overrides):
         "step_score": 1,
         "previous_word": "",
         "words": [],
-        "word_pending": "",
         "footer": "",
     }
     data.update(overrides)
     data["subtitle"] = (
         f"群友对弈 · 第 {data['round_number']} 轮 · 第 {data['steps']}/{data['target']} 条 · {data['status']}"
     )
-    return BeautifulSoup(render_chengyu_html(SimpleNamespace(**data)), "html.parser")
+    return BeautifulSoup(render_chengyu_html(ChengyuCard(**data)), "html.parser")
 
 
 @pytest.mark.parametrize(("target", "steps"), [(1, 0), (6, 3), (10, 10), (100, 41)])
@@ -57,10 +56,10 @@ def test_second_round_carries_tail_and_uses_round_scoring():
         assert expected in doc.get_text()
 
 
-def test_pending_word_is_literal_and_does_not_advance_tail_or_history():
+def test_completed_card_escapes_word_history():
     submitted = "<img src=x onerror=alert(1)>"
-    doc = picture(status="待判定", steps=1, words=["一见钟情"], word_pending=submitted)
-    assert submitted in doc.get_text()
+    doc = picture(status="接龙中", steps=2, words=[submitted, "一见钟情"])
+    assert submitted in doc.select_one(".history").get_text()
     assert not doc.select("img[src=x]")
     assert doc.select_one(".chengyu-seal").get_text(strip=True) == "情"
     assert "一见钟情" in doc.select_one(".history").get_text()
@@ -71,11 +70,15 @@ async def test_failed_image_receipt_preserves_open_submit_and_stop_text(tmp_path
     monkeypatch.setattr(harness.ctx, "send_image", AsyncMock(return_value={"status": "failed"}))
     try:
         opening = await open_chengyu_group(harness)
-        assert "本轮每条 +1 分" in opening.background
+        assert opening.consumed and not opening.background
+        assert len(harness.replies) == 3 and "小明" in harness.replies[-1]
+        assert "本轮词录" not in harness.replies[-1]
         accepted = await submit_idiom(harness, "一技之长")
-        assert "本轮词录：一技之长" in accepted
+        assert accepted.count("一技之长") == 1 and "+1" in accepted
+        assert "本轮词录" not in accepted and "结果卡已发送" not in accepted
         await harness.send("/mg stop")
-        assert "本轮词录：一技之长" in harness.replies[-1]
+        assert len(harness.replies) == 4 and "结束" in harness.replies[-1]
+        assert "本轮词录" not in harness.replies[-1]
         assert await harness.plugin.service.count_records() == 1
     finally:
         await harness.close()

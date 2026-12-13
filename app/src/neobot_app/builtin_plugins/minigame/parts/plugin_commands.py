@@ -28,7 +28,7 @@ class _PluginCommandsMixin:
             aliases=("游戏",),
             params=(
                 ("游戏", "玩法名或别名，如 瓶 / 漂流瓶 / 成语接龙 / 签到 / 抽签"),
-                ("stop", "结束当前会话的进行中一局（发起者或次级管理员）"),
+                ("stop", "结束自己发起的成语接龙，次级管理员可指定房号"),
                 ("rank", "积分排行榜，可跟页码"),
                 ("积分", "查看自己的积分（只读）"),
                 ("help", "查看玩法规则，如 /mg help 瓶"),
@@ -137,7 +137,7 @@ class _PluginCommandsMixin:
             ),
         )
 
-    async def stop_command(self, command_ctx: Any, *, rest: str) -> str:
+    async def stop_command(self, command_ctx: Any, *, rest: str) -> str | None:
         game: Any = self.game_by_id("chengyu")
         if game is None:
             return "当前没有可结束的小游戏会话（成语接龙玩法未启用）。"
@@ -149,8 +149,7 @@ class _PluginCommandsMixin:
             conversation_id=str(getattr(command_ctx, "conv_id", "") or ""),
             game="chengyu",
         )
-        result = await game.stop(request)
-        return result or "本局已结束。"
+        return await game.stop(request, room_id=rest)
 
     async def points_text(self, user_id: Any) -> str:
         assert self.service is not None

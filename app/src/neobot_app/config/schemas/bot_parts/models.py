@@ -118,9 +118,9 @@ class DeepSeekModelSettings(ModelSettings):
         default="high",
         metadata={
             "description": "思考强度控制（旧版入口，OpenAI 样式）：仅当模型条目的顶层 reasoning_effort "
-            "留空时生效；low/medium 映射为 high，xhigh 映射为 max，可选 high（默认）或 max。"
+            "留空时生效；minimal/none 映射为 low，medium/xhigh 映射为 high，可选 low / high / max。"
             "新配置请用模型条目的顶层 reasoning_effort 字段",
-            "options": ["high", "max"],
+            "options": ["low", "high", "max"],
             "options_strict": True,
             "hidden": True,
         },
@@ -206,7 +206,8 @@ class ModelDefinition:
             "description": "推理强度（本模型顶层开关）：留空 = 不单独下发，沿用供应商默认"
             "（DeepSeek 模型仍按旧 settings 思考参数）。OpenAI 系下发请求体 reasoning_effort，"
             "Claude 系下发 output_config.effort（选带 claude: 前缀的档位）。"
-            "Anthropic 供应商自动按 Claude 系且没有 none / minimal；DeepSeek 官方只认 high / max。"
+            "Anthropic 供应商自动按 Claude 系且没有 none / minimal；DeepSeek 官方接受 low / high / max"
+            "（minimal / none → low，medium / xhigh → high）。"
             "仅对话 / 视觉 / 其它模型生效",
             "options": list(EFFORT_OPTIONS),
             "options_strict": True,

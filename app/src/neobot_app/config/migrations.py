@@ -368,9 +368,10 @@ def migrate_v7_to_v8(old: dict) -> dict:
     return new
 
 
-#: 旧 settings.deepseek_reasoning_effort -> 顶层 reasoning_effort。沿用 DeepSeek provider
-#: 的历史归并规则（low/medium->high，xhigh->max）；none/minimal 在旧字段里本来就无效，
-#: 迁移时跳过，避免把一个「关闭推理」的语义搬成 high。
+#: 旧 settings.deepseek_reasoning_effort -> 顶层 reasoning_effort。**冻结的历史映射**：
+#: 描述旧版本升级时需要保留的语义（low/medium->high，xhigh->max），不随运行时映射表
+#: （neobot_chat.reasoning）更新——跟着改会让从 0.8 直升的用户档位突然变弱。
+#: none/minimal 在旧字段里本来就无效，迁移时跳过，避免把「关闭推理」的语义搬成 high。
 _LEGACY_EFFORT_TO_TOP_LEVEL: dict[str, str] = {
     "low": "high",
     "medium": "high",

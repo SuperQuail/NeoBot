@@ -175,13 +175,16 @@ def test_schema_metadata_options_labels_and_groups_are_static() -> None:
         ("high", "anthropic", ("high", "claude")),
         ("none", "openai", ("none", "openai")),
         ("minimal", "openai", ("minimal", "openai")),
-        # DeepSeek 官方只认 high / max：非 high/max 档位在解析时就归并成真正下发的值
-        ("none", "deepseek", ("high", "openai")),
-        ("minimal", "deepseek", ("high", "openai")),
-        ("low", "deepseek", ("high", "openai")),
+        # DeepSeek 官方接受 low / high / max：按官方映射表归并（none 归到 low）
+        ("none", "deepseek", ("low", "openai")),
+        ("minimal", "deepseek", ("low", "openai")),
+        ("low", "deepseek", ("low", "openai")),
         ("medium", "deepseek", ("high", "openai")),
-        ("xhigh", "deepseek", ("max", "openai")),
-        ("xhigh", "DeepSeek-Offical", ("max", "openai")),
+        ("xhigh", "deepseek", ("high", "openai")),
+        ("xhigh", "DeepSeek-Offical", ("high", "openai")),
+        # ultra 不在 NeoBot 的档位里（面板选不到），DeepSeek 路径按非法值处理，不下发
+        ("ultra", "deepseek", (None, "openai")),
+        ("bogus", "deepseek", (None, "openai")),
         # Claude 系没有 none / minimal 档位：选了视为无效，由调用方告警
         ("none", "anthropic", (None, "claude")),
         ("minimal", "anthropic", (None, "claude")),
@@ -216,9 +219,10 @@ def test_resolve_reasoning_effort(value, provider_kind, expected) -> None:
         ("high", {"provider_kind": "anthropic"}, "Claude 系 · high"),
         ("none", {"provider_kind": "anthropic"}, "none（Claude 系不支持）"),
         # DeepSeek：归并档位 / 不支持的 Claude 系 / 思考关闭都要在展示层说清楚
-        ("low", {"provider_kind": "deepseek"}, "low（实际下发 high）"),
-        ("low", {"provider_kind": "DeepSeek-Offical"}, "low（实际下发 high）"),
-        ("xhigh", {"provider_kind": "deepseek"}, "xhigh（实际下发 max）"),
+        ("low", {"provider_kind": "deepseek"}, "low"),
+        ("low", {"provider_kind": "DeepSeek-Offical"}, "low"),
+        ("none", {"provider_kind": "deepseek"}, "none（实际下发 low）"),
+        ("xhigh", {"provider_kind": "deepseek"}, "xhigh（实际下发 high）"),
         (
             "claude:max",
             {"provider_kind": "deepseek"},
@@ -397,17 +401,17 @@ def test_loader_top_level_effort_overrides_legacy_private_key(tmp_path, monkeypa
 @pytest.mark.parametrize(
     ("configured", "expected"),
     [
-        ("none", "high"),
-        ("minimal", "high"),
-        ("low", "high"),
+        ("none", "low"),
+        ("minimal", "low"),
+        ("low", "low"),
         ("medium", "high"),
-        ("xhigh", "max"),
+        ("xhigh", "high"),
     ],
 )
 def test_loader_normalizes_deepseek_secondary_efforts_with_warning(
     tmp_path, monkeypatch, loguru_messages, configured, expected
 ) -> None:
-    """DeepSeek 只认 high / max：其余档位在解析时归并，运行时 settings / 日志 / 请求体三方一致。"""
+    """DeepSeek 按官方表归并到 low / high / max，运行时 settings / 日志 / 请求体三方一致。"""
     for key, value in _ENV.items():
         monkeypatch.setenv(key, value)
     body = (
@@ -422,14 +426,20 @@ def test_loader_normalizes_deepseek_secondary_efforts_with_warning(
     Config.load(_write_config(tmp_path, body), BotConfig)
 
     registered = _registered("chat-a")
-    # 既然最终只发 high / max，运行时 settings 与启动日志都必须显示真正下发的值
+    # 最终只发 low / high / max，运行时 settings 与启动日志都必须显示真正下发的值
     assert registered.settings.reasoning_effort == expected
     assert _payload(registered)["reasoning_effort"] == expected
     assert any(f"推理强度: {expected}" in message for message in loguru_messages)
     warnings = [
-        message for message in loguru_messages if f"推理强度 {configured} 在 DeepSeek 官方只支持 high / max" in message
+        message
+        for message in loguru_messages
+        if f"推理强度 {configured} 在 DeepSeek 官方只支持 low / high / max" in message
     ]
-    assert warnings, "静默归并会让用户以为所选档位真的生效"
+    if configured == expected:
+        # low 是官方档位，原样下发：不该再出现「已归并」告警
+        assert not warnings
+    else:
+        assert warnings, "静默归并会让用户以为所选档位真的生效"
 
 
 def test_loader_rejects_claude_format_on_deepseek_with_warning(tmp_path, monkeypatch, loguru_messages) -> None:

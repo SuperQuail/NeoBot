@@ -38,7 +38,7 @@ POINTS_RANK_MAX_PAGE_SIZE = 100
 
 MENU_FOOTER = (
     "其他：/mg rank [页码] 排行榜 · /mg 积分 查积分 · /mg help <游戏> 规则 · "
-    "/mg stop 结束当前会话局\n"
+    "/mg stop 结束自己发起的成语接龙\n"
     "也可以直接对我说话（例如「我想玩漂流瓶」「签到」「抽签」），由我陪你玩。"
 )
 

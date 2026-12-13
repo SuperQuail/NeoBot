@@ -341,7 +341,7 @@ def test_models_view_labels_reasoning_effort_effectiveness() -> None:
     payload = models_view(SimpleNamespace(models=models))
     labels = {row["model_ref"]: row["reasoning_effort_label"] for row in payload["library"]}
 
-    assert labels["ds-low"] == "low（实际下发 high）"
+    assert labels["ds-low"] == "low"
     assert labels["ds-claude"] == "Claude 系 · max（DeepSeek 不支持 Claude 系）"
     assert labels["ds-off"] == "high（思考已关闭，不下发）"
     assert labels["anth"] == "Claude 系 · high"
