@@ -8,7 +8,7 @@ covers:
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
 verified_against: 4670ab7c
-verified_hash: e4fafc057a14
+verified_hash: 59d01a522634
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -386,6 +386,8 @@ flowchart TD
 
 配置重载时 `_reload_side_effects` 会重新同步 Markdown 文档、清理 `discover()` 的裸名旧条目，
 并刷新 `SkillManager` 中 `balance_query` 的主机白名单；工具注册不是启动后的静态快照。
+未启用时的删除有边界：只有正文 sha256 与 frontmatter 指纹对得上的文件（以及升级前遗留的
+旧格式生成文件）才会被删，用户自己写或改过的 `SKILL.md` 一律保留，只记一条 info。
 
 前缀**可以被多个技能共享**（`tool_prefix` 属性，`base.py:83`），因此路由必须按最终名精确匹配
 （`_final_owners`），不能按技能名反查 —— 这正是 `agent_tools` 五个包能共用前缀的前提。

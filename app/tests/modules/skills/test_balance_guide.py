@@ -7,6 +7,8 @@ from pathlib import Path
 from neobot_app.config.schemas.bot import BotConfig
 from neobot_app.skills.balance_guide import (
     NO_HINT_NOTE,
+    _DOCUMENT_HEADING,
+    _legacy_frontmatter,
     balance_query_allowed_hosts,
     balance_query_hint_count,
     build_balance_query_document,
@@ -77,9 +79,8 @@ def test_sync_writes_file_and_registers_skill(tmp_path: Path) -> None:
 
 
 def test_sync_without_hint_removes_stale_skill(tmp_path: Path) -> None:
-    skill_path = tmp_path / "skills" / "balance-query" / "SKILL.md"
-    skill_path.parent.mkdir(parents=True)
-    skill_path.write_text("stale", encoding="utf-8")
+    # 升级前落盘的旧版生成文件没有指纹，仍应当被清理。
+    skill_path = _write_skill_md(tmp_path)
     registry = FakeRegistry()
     registry.registered["balance"] = [object()]
 
@@ -125,12 +126,13 @@ def test_allowed_hosts_are_extracted_from_hints() -> None:
     assert balance_query_hint_count(config) == 2
 
 
-def _write_skill_md(root: Path) -> Path:
+def _write_skill_md(root: Path, body: str = "") -> Path:
+    """按旧版本的写法落盘一份 SKILL.md（没有指纹标记）。"""
     skill_dir = root / "skills" / "balance-query"
     skill_dir.mkdir(parents=True)
     path = skill_dir / "SKILL.md"
     path.write_text(
-        "---\nname: balance-query\ndescription: 余额\nkeywords: 余额\n---\n\n# 旧文档\n",
+        _legacy_frontmatter() + (body or f"{_DOCUMENT_HEADING}\n\n旧文档\n"),
         encoding="utf-8",
     )
     return path
