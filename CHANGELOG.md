@@ -1,5 +1,24 @@
 # Changelog
 
+<!-- qegg:release 2.3.0 -->
+## v2.3.0 - 2026-12-13
+
+### Features
+
+- [`0d89f4b`](https://github.com/SuperQuail/NeoBot/commit/0d89f4b3f8eadf4078d13387294bce20ffe0d1bc): 新增 cot 子块 `<复杂回复>`：回复前先在 think 里判断内容是否以表格、代码或复杂排版为主、或纯文本会被 `send_reply` 切得很散；需要保留排版时用 `segments` 里带 `raw:true` 的条目，内容确实很长再走 `send_long_reply`。对应新配置项 `prompt_optimizations.complex_reply`（默认开启）。 ([#350](https://github.com/SuperQuail/NeoBot/pull/350) by @ABPolaris)
+- [`6c72030`](https://github.com/SuperQuail/NeoBot/commit/6c72030ac795fb36b71bff2536b8d97f4ef02a9f): 插件发送（`ctx.send` / `ctx.reply` / `send_image` / `send_audio`）现在可以进入模型上下文，并提供 `ctx.history.record/note` 手动补记与只告知入口。写入策略由 `chat.sent_history.plugin_writes`（出厂 `default_off`）、`record_proactive`、`exclude_plugins` 控制；`never` 同时禁止消息与 note。模型工具调用内部由插件自动发出的消息不重复记录，显式 `record=True` 的手动补记除外。 ([#378](https://github.com/SuperQuail/NeoBot/pull/378) by @ABPolaris)
+
+### Bug Fixes
+
+- [`2cf5cbd`](https://github.com/SuperQuail/NeoBot/commit/2cf5cbd336e8fd3fb6c8bca843adfb58b17e1944): `balance_query` 不再无条件注册：只有至少一个模型配置了含可解析 URL 的 `balance_query_hint` 时才注册，工具也只能请求这些 hint 中出现的主机；未配置 hint 或解析不出 URL 时不会生成技能，启动/重载还会删除已生成的 `data/skills/balance-query/SKILL.md`。保留原技能名与 `agent.skill.disabled_skills` 黑名单语义。清理只针对本模块生成且未被改动的文件（frontmatter 写入正文 sha256 指纹，并兼容升级前遗留的旧格式生成文件），用户自己写或改过的 `SKILL.md` 一律保留。 ([#381](https://github.com/SuperQuail/NeoBot/pull/381) by @ABPolaris)
+- [`03420ab`](https://github.com/SuperQuail/NeoBot/commit/03420ab623ed45ed010ebf1091c68c35776a9c23): 修复成语接龙同群开局冲突，支持按房号加入群友局，精简每回合反馈并缩小卷轴图片素材。 ([#371](https://github.com/SuperQuail/NeoBot/pull/371) by @momomiso)
+- [`db1ad71`](https://github.com/SuperQuail/NeoBot/commit/db1ad710212df245db47e6009afa9d0f433a17fe): DeepSeek 推理强度按官方文档对齐：`reasoning_effort` 接受 `low` / `high` / `max`，`low` 不再被静默升级成 `high`；`minimal` / `none` 归并为 `low`、`medium` / `xhigh` 归并为 `high`。运行时映射表收敛到 `neobot_chat.reasoning` 一处，配置层与 provider 共用，避免两处各自维护再次漂移（历史配置迁移表仍是冻结的旧语义，不跟随）；面板「实际下发」文案与实际请求体一致。 ([#374](https://github.com/SuperQuail/NeoBot/pull/374) by @ABPolaris)
+- [`09d5f61`](https://github.com/SuperQuail/NeoBot/commit/09d5f61f71a3acc66851a1566a9ad15d6f0fa622): 提示词构建不再把 `per_round` 块（`skill_index` / `tool_packages` / `available_skills` / `tool_restriction` / `native_vision` / `official_platform_note` / `at_mention_priority`）误记为“跳过”：这些块由回复编排器按本轮 capabilities 追加，日志里不会再出现假的“缺少能力 agent_mode / 缺少运行时内容”。 ([#382](https://github.com/SuperQuail/NeoBot/pull/382) by @ABPolaris)
+- [`58a1907`](https://github.com/SuperQuail/NeoBot/commit/58a1907ae583a5c9b2618373e7516b409499ffb7): 命令回复现在会作为 Bot 自身发言写入模型上下文（`chat.sent_history`）：命令/插件已经发到群里的结果不再对主 Agent 隐形，模型不会为了接话把同一批数据重新查一遍。新增 `neobot_contracts.ports.history` 的 `SentHistoryPort` / `SentRecord`，由 `SentHistoryRecorder` 负责入队、脱敏、截断与异步落盘；写入失败不影响发送路径。插件 `ctx.send` 直发链路仍保持原行为，接入放到后续改动。 ([#377](https://github.com/SuperQuail/NeoBot/pull/377) by @ABPolaris)
+
+**Full Changelog**: https://github.com/SuperQuail/NeoBot/compare/v2.2.0...v2.3.0
+<!-- qegg:release:end -->
+
 <!-- qegg:release 2.2.0 -->
 ## v2.2.0 - 2026-12-03
 
