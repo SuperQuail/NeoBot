@@ -141,17 +141,29 @@ def _build_storage(
     from neobot_app.database.identity_repair import auto_rebuild_if_a10_migration
 
     auto_rebuild_if_a10_migration(DATA_DIR, migration_logger)
-    backup_logger = logger_factory.get_logger("app.db_backup")
-    backup_path = backup_sqlite_database(db_path, DATA_DIR / "db_backup", logger=backup_logger)
-    if backup_path is not None:
-        backup_logger.info("迁移前已备份数据库", path=str(backup_path))
+    from neobot_storage.engine import pending_schema_upgrade
+
+    target = pending_schema_upgrade(db_path)
+    marker = DATA_DIR / "db_backup" / f".{db_path.name}.pending"
+    if target:
+        backup_logger = logger_factory.get_logger("app.db_backup")
+        # 失败重启时沿用同一数据库、同一目标版本的原始快照。
+        identity = f"{db_path.stat().st_ino}:{target}:"
+        saved = marker.read_text(encoding="utf-8") if marker.is_file() else ""
+        previous = marker.parent / saved.removeprefix(identity)
+        if not (saved.startswith(identity) and previous.is_file() and previous.stat().st_size):
+            backup_path = backup_sqlite_database(db_path, marker.parent, logger=backup_logger)
+            if backup_path is not None:
+                marker.write_text(identity + backup_path.name, encoding="utf-8")
+                backup_logger.info("结构升级前已备份数据库", path=str(backup_path))
     run_migrations(db_url)
-    # schema 就绪后、任何服务读数据前，把旧合成号本地 ID 改成 openid；
-    # 上面的 db_backup 快照就是这次数据迁移的回滚点。
+    if marker.is_file():
+        marker.unlink(missing_ok=True)
+    # schema 就绪后、任何服务读数据前，把旧合成号本地 ID 改成 openid。
     migrate_legacy_identity_ids(db_path, DATA_DIR, logger=migration_logger)
     # 回滚后 aliases 已清空，本次启动立即用 identities.json 完成重建，不要等下次重启。
     migrate_identity_data(
-        db_path, DATA_DIR, official_only=official_only, logger=migration_logger
+        db_path, DATA_DIR, official_only=official_only, backup_aux=False, logger=migration_logger
     )
     return build_storage(db_url)
 

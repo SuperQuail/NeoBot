@@ -387,7 +387,10 @@ def test_empty_sqlite_database_publishes_nonempty_snapshots_and_is_pruned(tmp_pa
     for _ in range(4):
         target = backup_sqlite_database(db, backup_dir, max_backups=2)
         assert target is not None and target.stat().st_size > 0
-        with sqlite3.connect(target) as connection:
+        # SQLite 的事务上下文不会关闭连接；Windows 轮转前必须释放文件句柄。
+        from contextlib import closing
+
+        with closing(sqlite3.connect(target)) as connection:
             assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert connection.execute("SELECT count(*) FROM sqlite_master").fetchone() == (0,)
         targets.append(target)
