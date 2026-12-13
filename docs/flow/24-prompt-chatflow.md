@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/reply/flow_registry.py
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
-verified_against: b0c12261
-verified_hash: 938508edeb37
+verified_against: 6bf41fa6
+verified_hash: 58eab6a76591
 ---
 
 # 24 提示词系统与聊天流快照
@@ -160,8 +160,8 @@ flowchart TD
 `Stage` 共 12 个值：`SYSTEM_PREFIX` / `SYSTEM_MAIN` / `SYSTEM_APPEND` / `FRAGMENT` / `CATALOG` /
 `CONTEXT` / `RUNTIME_DATA` / `REMINDER` / `TIME` / `TOOL_RESULT` / `STATUS` / `SUBAGENT`。
 `SYSTEM_PREFIX` 是全局 cot 板块：总开关 `prompt_optimizations.cot_enabled` 管整段，子块各有开关
-（`at_mention_reply` / `gentle_language` / `avoid_bot_chat` / `no_bluffing` / `no_game_topics` /
-`no_echo_images`），默认全开；关掉子块只跳过该块，`cot_intro` 与 `cot_outro` 仍在（整段仍是 `<cot>…</cot>`）。
+（`at_mention_reply` / `gentle_language` / `avoid_bot_chat` / `complex_reply` / `no_bluffing` /
+`no_game_topics` / `no_echo_images` / `cross_chat` / `valuable_reply`），默认全开；关掉子块只跳过该块，`cot_intro` 与 `cot_outro` 仍在（整段仍是 `<cot>…</cot>`）。
 主模板里的旧 `<cot>` 已改名 `<思维模式要求>`，避免与真正的 cot 前缀重名。
 `blocks.validate_blocks()` 做注册表自检：id 唯一、非主模板必须有 TOML 分区或 `text`、
 `per_round` 块的 order 必须大于所有稳定追加块、同阶段同作用域 order 不能冲突。
@@ -300,7 +300,7 @@ flowchart TD
 |---|---|---|---|
 | PromptStore 缓存签名 | `_file_signature`（mtime/size） | 下次重载覆盖 | 同秒内二次写入可能不触发重载 |
 | 分区开关 `enabled` | 提示词文件 | 文件改回 true | `block_skip_reason` 先查分区；主模板（SYSTEM_MAIN）不受影响 |
-| cot 前缀与子块开关 | `[prompt_optimizations]` 的 `cot_enabled` 与 8 个子块（含 `cross_chat`、`valuable_reply`） | 配置改回 true | 关闭的块进 `skipped`，整段前缀随之消失或缩短 |
+| cot 前缀与子块开关 | `[prompt_optimizations]` 的 `cot_enabled` 与 9 个子块（含 `complex_reply`、`cross_chat`、`valuable_reply`） | 配置改回 true | 关闭的块进 `skipped`，整段前缀随之消失或缩短 |
 | 块跳过原因 | `PromptComposer.block_skip_reason` | 每次构建重算 | 同时进 `SystemPrompt.skipped` 与 debug「提示词块已跳过」 |
 | FRAGMENT 占位符取值 | `_with_fragments` | 每次 `build_system` 重算 | 片段关闭/为空时显式给空值，避免 `{qq_chat}` 以字面量泄漏 |
 | `ChatFlowState.active` | `set_active(True)` | `set_active(False)` 或淘汰 | 只影响面板展示，不影响回复 |
