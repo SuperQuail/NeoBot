@@ -281,10 +281,21 @@ BLOCKS: tuple[Block, ...] = (
         note="cot 子块：没有真人参与时避免与 Bot 闲聊（省部署者资金）",
     ),
     Block(
-        "cot_no_bluffing",
+        "cot_complex_reply",
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=50,
+        requires=(
+            config_flag("prompt_optimizations.cot_enabled"),
+            config_flag("prompt_optimizations.complex_reply"),
+        ),
+        note="cot 子块：Bot回复前先判断回复是否复杂。",
+    ),
+    Block(
+        "cot_no_bluffing",
+        Stage.SYSTEM_PREFIX,
+        CHAT_SCOPES,
+        order=55,
         requires=(
             config_flag("prompt_optimizations.cot_enabled"),
             config_flag("prompt_optimizations.no_bluffing"),
