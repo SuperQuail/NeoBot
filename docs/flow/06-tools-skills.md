@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: 8d6c467a
-verified_hash: 82b55654be25
+verified_against: 4670ab7c
+verified_hash: 869fc7b2ea9e
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -365,7 +365,7 @@ Windows 侧 `_WindowsTree` 用 Job Object 的 kill-on-close 兜住「父进程�
 
 ```mermaid
 flowchart TD
-    A["build_all_skills｜skills/__init__.py:62"] --> B["按注入依赖决定注册集合，disabled_skills 是黑名单"]
+    A["build_all_skills｜skills/__init__.py:62"] --> B["按注入依赖决定注册集合；disabled_skills 是黑名单；balance_query 还要求至少一个模型配置了含 URL 的 balance_query_hint"]
     B --> C["SkillManager.register｜base.py:169"]
     C --> D{"名称合法：字母数字下划线短横线、长度不超过 64<br/>不含双下划线、不以单下划线结尾?"}
     D -- 否 --> D1["ValueError：名称无效"]
@@ -383,6 +383,11 @@ flowchart TD
     L --> M["execute 按最终名精确路由，令牌不匹配回「工具不可用或已更新」"]
     M --> N["技能抛异常：先脱敏再作为文本返回，不向模型抛栈"]
 ```
+
+配置重载时 `_reload_side_effects` 会重新同步 Markdown 文档、清理 `discover()` 的裸名旧条目，
+并刷新 `SkillManager` 中 `balance_query` 的主机白名单；工具注册不是启动后的静态快照。
+未启用时的删除有边界：只有正文 sha256 与 frontmatter 指纹对得上的文件（以及升级前遗留的
+旧格式生成文件）才会被删，用户自己写或改过的 `SKILL.md` 一律保留，只记一条 info。
 
 前缀**可以被多个技能共享**（`tool_prefix` 属性，`base.py:83`），因此路由必须按最终名精确匹配
 （`_final_owners`），不能按技能名反查 —— 这正是 `agent_tools` 五个包能共用前缀的前提。

@@ -37,6 +37,7 @@ from neobot_app.skills.browser_skill import BrowserSkill
 from neobot_app.skills.browser_network_skill import BrowserNetworkSkill
 from neobot_app.skills.browser_video_skill import BrowserVideoSkill
 from neobot_app.skills.balance_skill import BalanceSkill
+from neobot_app.skills.balance_guide import balance_query_allowed_hosts
 from neobot_app.skills.balance_query_skill import BalanceQuerySkill
 from neobot_app.skills.agent_delegation import AgentDelegationSkill
 from neobot_app.skills.credential_skill import CredentialSkill
@@ -59,6 +60,34 @@ DEFAULT_EAGER_TOOL_SKILLS = frozenset(
         "image_send",
     }
 )
+
+
+def refresh_balance_query_skill(
+    *,
+    manager: Any,
+    config: Any,
+    disabled_skills: list[str] | None = None,
+    logger: Any = None,
+) -> None:
+    """配置重载时刷新 balance_query 的注册状态与主机白名单。
+
+    SkillManager 只在启动时构建；重载后如果只刷新 Markdown 文档，工具仍是
+    启动快照（新增/修改/删除 hint 都不生效）。这里注销旧的 Python 技能并按
+    当前配置重新注册。
+    """
+    if manager is None:
+        return
+    try:
+        if manager.get("balance_query") is not None:
+            manager.unregister("balance_query")
+        hosts = balance_query_allowed_hosts(config)
+        disabled = {str(item) for item in (disabled_skills or [])}
+        if "balance_query" in disabled or not hosts:
+            return
+        manager.register(BalanceQuerySkill(allowed_hosts=hosts))
+    except Exception as exc:  # pragma: no cover - 重载失败只记日志
+        if logger is not None:
+            logger.warning(f"刷新余额查询技能失败: {exc}")
 
 
 def build_all_skills(
@@ -434,8 +463,11 @@ def build_all_skills(
         )
 
     # ── 余额查询辅助（按 config 中每个模型的 balance_query_hint 发请求） ──
-    if "balance_query" not in disabled:
-        skills_to_register.append(BalanceQuerySkill())
+    # 只有用户配置了含可解析 URL 的 hint 才注册：没有 hint 时技能不该出现在
+    # 提示词索引/工具包里，也不该生成 balance-query 文档（issue #379）。
+    balance_query_hosts = balance_query_allowed_hosts(config)
+    if "balance_query" not in disabled and balance_query_hosts:
+        skills_to_register.append(BalanceQuerySkill(allowed_hosts=balance_query_hosts))
 
     # ── DeepSeek 余额查询（仅当 BalanceChecker 已启用时注册） ──
     if "deepseek_balance" not in disabled and balance_checker is not None:
