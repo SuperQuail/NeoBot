@@ -202,6 +202,12 @@ class CommandService:
         token = _PENDING_SENT_RECORDS.set(pending)
         try:
             result = await self._handle_message(message, kind=kind, queue_key=queue_key)
+        except BaseException:
+            # 异常路径没有入口管线帮忙 flush：已成功发出的回复不能丢，
+            # 立即写入（此时用户消息未必入队，但「记下来」优先于「顺序」）。
+            pending.open = False
+            self.flush_sent_records(pending.records)
+            raise
         finally:
             _PENDING_SENT_RECORDS.reset(token)
             pending.open = False

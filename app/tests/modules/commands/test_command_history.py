@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from neobot_contracts.models import ConversationRef
+from neobot_contracts.ports.history import SentRecord
 
 from neobot_app.commands.model import Command
 from neobot_app.commands.registry import CommandRegistry
-from neobot_app.commands.service import CommandService
+from neobot_app.commands.service import CommandService, _PENDING_SENT_RECORDS
 
 BOT = 88888
 
@@ -158,6 +161,38 @@ async def test_records_wait_for_pipeline_flush() -> None:
     # 再 flush 一次是幂等的：入口管线与兜底 tick 都可能调用。
     service.flush_sent_records(result.sent_records)
     assert len(history.records) == 1
+
+
+async def test_pending_records_are_flushed_when_handler_raises() -> None:
+    history = SpyHistory()
+
+    async def handler(_ctx):
+        return "结果"
+
+    service = _service(handler, history=history)
+
+    async def boom(message, *, kind, queue_key):
+        pending = _PENDING_SENT_RECORDS.get()
+        assert pending is not None
+        pending.records.append(
+            SentRecord(
+                conversation=ConversationRef(kind=kind, id=queue_key),
+                text="已发出的回复",
+                origin="command:行情",
+            )
+        )
+        raise RuntimeError("命令处理异常")
+
+    service._handle_message = boom  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await service.handle_message(
+            _text_message("/行情", at_qqs=[BOT]),
+            kind="group",
+            queue_key="834993813",
+        )
+
+    assert [record.text for record in history.records] == ["已发出的回复"]
 
 
 async def test_history_can_be_replaced_after_rebuild() -> None:

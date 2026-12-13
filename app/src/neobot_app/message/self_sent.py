@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from typing import Any
 
@@ -36,6 +37,11 @@ def next_self_sent_message_id() -> int:
 def self_sent_event_id(message_id: int) -> str:
     """Bot 自身消息落库用的 event_id。"""
     return f"self:{message_id}"
+
+
+def text_sha256_16(text: str) -> str:
+    """原始文本的短哈希（用于重启恢复时与后端历史判重）。"""
+    return hashlib.sha256(str(text).strip().encode("utf-8")).hexdigest()[:16]
 
 
 def build_self_sent_message(
@@ -84,7 +90,7 @@ def tool_call_payload(tool_call: SelfSentToolCall | None) -> dict[str, Any] | No
     """工具元数据 → storage 契约里的不透明 dict（IncomingMessage.tool_call）。"""
     if tool_call is None:
         return None
-    return {
+    payload = {
         "name": tool_call.name,
         "arguments": dict(tool_call.arguments or {}),
         "result": dict(tool_call.result or {}),
@@ -92,11 +98,16 @@ def tool_call_payload(tool_call: SelfSentToolCall | None) -> dict[str, Any] | No
         "compact": bool(tool_call.compact),
         "call_id": str(tool_call.call_id or ""),
     }
+    # meta 只在有内容时落库：空 meta 不改变既有 tool_call 载荷的形态。
+    if tool_call.meta:
+        payload["meta"] = dict(tool_call.meta)
+    return payload
 
 
 __all__ = [
     "build_self_sent_message",
     "next_self_sent_message_id",
     "self_sent_event_id",
+    "text_sha256_16",
     "tool_call_payload",
 ]

@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 from typing import Any
 
 from neobot_contracts.models import ConversationRef, IncomingMessage
@@ -32,6 +31,7 @@ from neobot_app.message.self_sent import (
     build_self_sent_message,
     next_self_sent_message_id,
     self_sent_event_id,
+    text_sha256_16,
     tool_call_payload,
 )
 from neobot_app.observability.log_records import redact_sensitive
@@ -128,14 +128,11 @@ class SentHistoryRecorder:
                 # 有真实 message_id 才代表这条记录能与后端发送回执对上；
                 # 补记/拿不到回执时标 false，排障时不至于把伪造当成事实。
                 "verified": record.message_id is not None,
-                # 原始文本的短哈希：脱敏/截断后落库的文本与后端原文不再逐字相同，
-                # 重启恢复时用它做去重，避免同一句话被恢复成两条 assistant 历史。
-                # 用 strip 后的原文：chatstream 侧取后端文本也会 strip，两边口径一致。
-                "text_sha256": hashlib.sha256(
-                    original_text.strip().encode("utf-8")
-                ).hexdigest()[:16],
                 **({"message_id": str(record.message_id)} if record.message_id is not None else {}),
             },
+            # 原始文本短哈希只用于重启去重，放进 meta：tool 回执完整渲染 result，
+            # 但不会把这段技术字段带进模型上下文。
+            meta={"text_sha256": text_sha256_16(original_text)},
         )
         queue.push(
             str(record.conversation.id),

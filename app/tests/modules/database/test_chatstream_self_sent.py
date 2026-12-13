@@ -94,7 +94,7 @@ class ExplodingUowFactory:
 
 
 def _backend_message(
-    message_id, user_id, text, time_, *, group_id=GROUP_ID, self_id=None
+    message_id, user_id, text, time_, *, group_id=GROUP_ID, self_id=None, raw_message=None
 ):
     """构造一条后端历史消息（GetSignalMsgData，与真实适配器返回同型）。
 
@@ -104,7 +104,7 @@ def _backend_message(
         "message_id": message_id,
         "user_id": user_id,
         "time": time_,
-        "raw_message": text,
+        "raw_message": text if raw_message is None else raw_message,
         "message": [{"type": "text", "data": {"text": text}}],
         "sender": {"user_id": user_id, "nickname": f"U{user_id}"},
     }
@@ -267,7 +267,13 @@ async def test_group_history_dedups_processed_record_by_original_text_hash(uow_f
         group_history={
             str(GROUP_ID): [
                 _backend_message(1, USER_QQ, "/大盘", _epoch(0)),
-                _backend_message(2, BOT_QQ, full_text, _epoch(20)),
+                _backend_message(
+                    2,
+                    BOT_QQ,
+                    full_text,
+                    _epoch(20),
+                    raw_message=f"[CQ:at,qq={USER_QQ}] {full_text}",
+                ),
             ]
         }
     )
@@ -280,14 +286,19 @@ async def test_group_history_dedups_processed_record_by_original_text_hash(uow_f
         tool_call={
             "name": "send_reply",
             "arguments": {"text": truncated},
-            "result": {"ok": True, "text_sha256": digest},
+            "result": {"ok": True},
+            "meta": {"text_sha256": digest},
         },
     )
     manager, group_queue, _ = _make_manager(adapter, uow_factory)
 
     await manager._process_group_history(GroupData(group_id=GROUP_ID), max_observations=20)
 
-    assert _texts(group_queue, str(GROUP_ID)) == ["/大盘", full_text]
+    texts = _texts(group_queue, str(GROUP_ID))
+    # 只保留后端那一条（raw_message 含 CQ at），本地截断/脱敏版被哈希判重掉。
+    assert len(texts) == 2
+    assert texts[0] == "/大盘"
+    assert full_text in texts[1]
     assert _roles(group_queue, str(GROUP_ID)) == ["user", "assistant", "tool"]
 
 

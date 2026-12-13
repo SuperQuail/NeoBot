@@ -197,9 +197,11 @@ def test_receipt_carries_original_text_hash() -> None:
     recorder, queue = _recorder()
     recorder.record(_record("token=sk-abcdefgh12345678 查询完成"))
 
-    receipt = queue.last_tool_call.result
-    # 落库文本已脱敏，但回执里保留原始文本哈希，重启去重仍能对上。
-    assert len(receipt["text_sha256"]) == 16
+    meta = queue.last_tool_call.meta
+    # 落库文本已脱敏，但内部 meta 保留原始文本哈希，重启去重仍能对上；
+    # meta 不参与模型可见的 tool 回执。
+    assert len(meta["text_sha256"]) == 16
+    assert "text_sha256" not in queue.last_tool_call.result
     assert queue.last_tool_call.arguments["text"] != "token=sk-abcdefgh12345678 查询完成"
 
 

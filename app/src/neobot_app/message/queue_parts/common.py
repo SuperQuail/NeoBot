@@ -109,6 +109,8 @@ class SelfSentToolCall:
     compact: bool = False
     #: 模型给的 tool_call id（同一次调用可对齐 assistant.tool_calls 与 tool 回执）
     call_id: str = ""
+    #: 不进模型上下文的内部元数据（如重启去重用的原文哈希）。
+    meta: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

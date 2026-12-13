@@ -195,7 +195,8 @@ class MessageNumbering:
                 # Bot 自己的发言（含命令回复/发送记录）不能当作「期间收到的新消息」：
                 # 增量注入只应告诉模型别人说了什么，否则模型可能对着自己的输出自问自答。
                 if is_bot_message(
-                    entry.message, getattr(queue, "bot_accounts", ()) or ()
+                    entry.message,
+                    accounts=getattr(queue, "bot_accounts", ()) or (),
                 ):
                     continue
                 lines.extend(
