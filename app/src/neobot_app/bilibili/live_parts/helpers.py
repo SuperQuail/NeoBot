@@ -50,6 +50,12 @@ def _normalize_schedule(value: Any) -> dict[str, Any] | None:
         "prompt": prompt,
         "last_fired_date": str(value.get("last_fired_date") or ""),
     }
+    if recurrence == "once":
+        failures = _to_int(value.get("send_failures"))
+        if failures > 0:
+            record["send_failures"] = failures
+        if value.get("unreplyable") is True:
+            record["unreplyable"] = True
     weekday = value.get("weekday")
     if isinstance(weekday, int) and 0 <= weekday <= 6:
         record["weekday"] = weekday

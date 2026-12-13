@@ -140,7 +140,8 @@ class _ReplyMixin:
     async def _post_danmaku(
         self, client: Any, room_id: int, text: str, *,
         action: str, reply_mid: int = 0, reply_uname: str = "",
-    ) -> bool:
+    ) -> bool | None:
+        """返回发送结果，调用发送接口抛异常时返回 None。"""
         try:
             if reply_mid or reply_uname:
                 sent = await call_client(
@@ -155,7 +156,7 @@ class _ReplyMixin:
                 f"错误 {type(exc).__name__}: {exc}"
             )
             self._record_send_failure(room_id)
-            return False
+            return None
         if not sent:
             self._logger.warning(f"B站直播{action}发送失败：房间 {room_id}，接口返回失败")
             self._record_send_failure(room_id)

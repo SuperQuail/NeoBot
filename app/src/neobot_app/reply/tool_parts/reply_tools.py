@@ -104,6 +104,15 @@ class _ReplyToolsMixin:
                 missing = [n for n in images if self._emoji.get_entry(n) is None]
                 if missing:
                     return f"错误：表情包编号不存在：{missing}（用 list_emojis / search_custom_emoji 查看可用编号）"
+        if images and getattr(self._native_vision_provider, "native_vision", False) is True:
+            unreviewed = [number for number in images if number not in self._emoji_reviewed]
+            if unreviewed:
+                return (
+                    f"错误：表情包 {unreviewed} 尚未查看，未发送任何消息。"
+                    "请先调用 inspect_emoji（emoji_number=编号）加载选中图片；"
+                    "也可用 image_context__add_image（emoji_id=编号）。"
+                    "在下一轮看到图片并确认合适后，再调用 send_reply；不合适则不发。"
+                )
         reply_to = args.get("reply_to_number", args.get("reply_to"))
         if reply_to is not None:
             try:
@@ -467,7 +476,10 @@ class _ReplyToolsMixin:
                         "emoji_numbers": {
                             "type": "array",
                             "items": {"type": "integer"},
-                            "description": "可选，要发送的自定义表情包编号列表（统一入口，原 send_emoji 已并入）。编号来自 list_emojis 或 search_custom_emoji；每张图片单独作为一条消息发送，文字另外单独发送，不会合并到同一条消息；编号不存在会直接报错。",
+                            "description": "可选，要发送的自定义表情包编号列表（旧 images 参数仍兼容）。"
+                            "编号来自候选描述、list_emojis 或 search_custom_emoji。视觉模型必须先调用 inspect_emoji "
+                            "查看选中图片，在下一轮确认合适后才能发送；非视觉模型依据描述降级选择。"
+                            "每张图片单独作为一条消息发送，文字另外发送；编号不存在会直接报错。",
                         },
                         "channel": {
                             "type": "string",

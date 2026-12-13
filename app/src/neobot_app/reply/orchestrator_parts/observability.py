@@ -99,6 +99,7 @@ class ObservabilityMixin:
                     bot_account=bot_account or self._get_bot_account(),
                     include_boundary_markers=self._show_boundary_markers(),
                     prompt_store=getattr(self, "_prompt_store", None),
+                    include_image_markers=self._native_vision_active(),
                 )
                 restart_text = serialize_messages(
                     [{"role": "system", "content": system_prompt}] + fresh_roles

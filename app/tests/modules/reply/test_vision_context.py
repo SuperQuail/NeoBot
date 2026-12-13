@@ -70,8 +70,9 @@ def test_image_token_estimate_does_not_count_base64():
     assert small == large
 
 
-@pytest.mark.parametrize("count", [0, 2, 4, 7])
-async def test_automatic_count_and_end_appendix_never_limit_manual_images(count):
+@pytest.mark.parametrize("threshold,expected", [(0, 0), (3, 0), (6, 6), (9, 6)])
+async def test_threshold_loads_all_images_or_keeps_metadata_only(threshold, expected):
+    """阈值是总数闸门：不超阈值全加载，超了（或 0）一张都不加载，只给元数据。"""
     from neobot_app.reply.vision_context import ReplyVisionContext
     from neobot_app.skills.image_context_skill import ImageContextResult
 
@@ -87,10 +88,10 @@ async def test_automatic_count_and_end_appendix_never_limit_manual_images(count)
 
     loader = SimpleNamespace(execute=AsyncMock(side_effect=execute))
     context = ReplyVisionContext()
-    # Explicitly loading >16 images must never trigger count-based eviction.
+    # Explicitly loaded images must never be evicted by the automatic threshold.
     context.manual_parts = [{"type": "image_url", "image_url": {"url": f"manual-{i}"}} for i in range(20)]
     history = [{"role": "user", "content": "正文：[图片]"}, {"role": "tool", "tool_call_id": "1", "content": "工具正文"}]
-    kwargs = dict(queue=queue, queue_key="1", numbering=numbering, loader=loader, pipeline_key="private:1", max_images=count)
+    kwargs = dict(queue=queue, queue_key="1", numbering=numbering, loader=loader, pipeline_key="private:1", threshold=threshold)
     await context.refresh_defaults(**kwargs)
     request = context.request_messages(history)
     assert history == request[:-1]
@@ -98,16 +99,27 @@ async def test_automatic_count_and_end_appendix_never_limit_manual_images(count)
     appendix = request[-1]
     assert appendix["role"] == "user"
     parts = appendix["content"]
-    assert sum(part["type"] == "image_url" for part in parts) == min(count, 6) + 20
-    selected = list(range(1, 7))[-count:] if count else []
-    assert [call.args[1]["msg_number"] for call in loader.execute.call_args_list] == selected
-    for number in selected:
-        assert any(f"正文消息编号 {number}" in p.get("text", "") for p in parts)
+    assert sum(part["type"] == "image_url" for part in parts) == expected + 20
+    if expected:
+        assert [call.args[1]["msg_number"] for call in loader.execute.call_args_list] == [1, 2, 3, 4, 5, 6]
+        for number in range(1, 7):
+            assert any(f"正文消息编号 {number}" in p.get("text", "") for p in parts)
+    else:
+        loader.execute.assert_not_awaited()
+        texts = [p.get("text", "") for p in parts if p["type"] == "text"]
+        for number in range(1, 7):
+            assert any(
+                f"正文消息编号 {number}" in text and "image_context__add_image" in text
+                for text in texts
+            ), texts
+        # 阈值 0 与「超过阈值」措辞不同：一个说关闭，一个说超过阈值。
+        assert any("阈值 0" in text for text in texts) is (threshold == 0)
+        assert any("超过阈值" in text for text in texts) is (threshold > 0)
     await context.refresh_defaults(**kwargs)
-    assert loader.execute.await_count == min(count, 6), "unchanged automatic images should be cached"
+    assert loader.execute.await_count == expected, "unchanged automatic images should be cached"
     history.append({"role": "user", "content": "新正文"})
     assert context.request_messages(history)[-2]["content"] == "新正文"
-    await context.refresh_defaults(**{**kwargs, "max_images": 0})
+    await context.refresh_defaults(**{**kwargs, "threshold": 0})
     assert sum(p["type"] == "image_url" for p in context.request_messages(history)[-1]["content"]) == 20
 
 
@@ -131,7 +143,7 @@ async def test_default_loading_timeout_keeps_progress_not_stale_images():
 
     loader = SimpleNamespace(execute=execute)
     context = ReplyVisionContext()
-    kwargs = dict(queue=queue, queue_key="1", numbering=numbering, loader=loader, pipeline_key="private:1", max_images=2)
+    kwargs = dict(queue=queue, queue_key="1", numbering=numbering, loader=loader, pipeline_key="private:1", threshold=2)
     await context.refresh_defaults(**kwargs)
     entries[:] = [entry(2), entry(3)]
     with pytest.raises(TimeoutError):
@@ -144,12 +156,12 @@ async def test_default_loading_timeout_keeps_progress_not_stale_images():
     assert sum(p["type"] == "image_url" for p in context.request_messages([])[-1]["content"]) == 2
 
 
-def test_default_auto_image_count_is_four_and_zero_is_supported():
+def test_total_image_threshold_defaults_to_ten_and_zero_is_supported():
     orch = ReplyOrchestrator.__new__(ReplyOrchestrator)
     orch._config = None
-    assert orch._get_native_vision_default_image_count() == 4
-    orch._config = SimpleNamespace(chat=SimpleNamespace(native_vision_default_image_count=0))
-    assert orch._get_native_vision_default_image_count() == 0
+    assert orch._get_native_vision_total_image_threshold() == 10
+    orch._config = SimpleNamespace(chat=SimpleNamespace(native_vision_total_image_threshold=0))
+    assert orch._get_native_vision_total_image_threshold() == 0
 
 
 def test_image_body_uses_default_description_not_payload():
@@ -218,7 +230,7 @@ async def test_default_image_labels_carry_sender_with_duplicate_disambiguation()
     context = ReplyVisionContext()
     await context.refresh_defaults(
         queue=queue, queue_key="1", numbering=numbering,
-        loader=SimpleNamespace(execute=execute), pipeline_key="group:1", max_images=2,
+        loader=SimpleNamespace(execute=execute), pipeline_key="group:1", threshold=2,
     )
     parts = context.request_messages([])[-1]["content"]
     texts = [part["text"] for part in parts if part["type"] == "text"]
@@ -245,7 +257,7 @@ async def test_default_image_sender_is_escaped_for_multiline_nickname():
     context = ReplyVisionContext()
     await context.refresh_defaults(
         queue=queue, queue_key="1", numbering=numbering,
-        loader=SimpleNamespace(execute=execute), pipeline_key="group:1", max_images=1,
+        loader=SimpleNamespace(execute=execute), pipeline_key="group:1", threshold=1,
     )
     texts = [
         part["text"]
@@ -267,7 +279,7 @@ async def test_failed_default_image_placeholder_keeps_sender():
     await context.refresh_defaults(
         queue=queue, queue_key="1", numbering=SimpleNamespace(mapping={1: 101}),
         loader=SimpleNamespace(execute=AsyncMock(return_value=failure)),
-        pipeline_key="group:1", max_images=1,
+        pipeline_key="group:1", threshold=1,
     )
     texts = [
         part["text"]
@@ -316,3 +328,105 @@ def test_tool_images_without_coordinates_fall_back_to_ordinal():
     text = labelled_tool_images(result)[0]["text"]
 
     assert "第 1 张" in text
+
+
+# ── 就地图片标记：[image-context:消息ID:图片序号] ────────────────────
+
+
+def _marker_queue():
+    """一条消息里「文字 + 两张图 + 文字」，用真实 MessageQueue 渲染。"""
+    from neobot_adapter.model.basic import PostMessageMessagesender
+    from neobot_adapter.model.message import GroupMessage, MessageSegment
+    from neobot_app.message.queue import MessageQueue
+
+    queue = MessageQueue(timestamp_interval_seconds=10**9)
+    queue.push(
+        "1",
+        GroupMessage(
+            message_id=501,
+            user_id=10001,
+            group_id=1,
+            message=[
+                MessageSegment(type="text", data={"text": "看这张 "}),
+                MessageSegment(type="image", data={"file": "a.png"}),
+                MessageSegment(type="text", data={"text": " 还有 "}),
+                MessageSegment(type="image", data={"file": "b.png"}),
+            ],
+            sender=PostMessageMessagesender(user_id=10001, nickname="小明"),
+        ),
+        occurred_at=1_700_000_000,
+    )
+    return queue
+
+
+def _user_bodies(messages):
+    return [m["content"] for m in messages if m["role"] == "user"]
+
+
+def test_image_markers_are_inline_only_when_switched_on():
+    from neobot_app.prompt.role_messages import build_role_messages
+
+    queue = _marker_queue()
+    plain = _user_bodies(build_role_messages(queue, "1"))
+    assert plain and all("[image-context:" not in body for body in plain)
+
+    marked = _user_bodies(build_role_messages(queue, "1", include_image_markers=True))
+    body = next(body for body in marked if "[图片]" in body)
+    # 标记就地出现在图片位置（两张图各自编号），不是集中追加在末尾。
+    assert body.index("看这张") < body.index("[image-context:501:0]")
+    assert body.index("[image-context:501:0]") < body.index("还有") < body.index("[image-context:501:1]")
+    assert body.count("[image-context:501:") == 2
+    from neobot_app.reply.vision_context import ReplyVisionContext
+
+    context = ReplyVisionContext()
+    for i in range(2):
+        context._automatic[501, i] = [
+            {"type": "text", "text": f"meta-{i}"},
+            {"type": "image_url", "image_url": {"url": f"image-{i}"}},
+        ]
+    request = context.request_messages([{"role": "user", "content": body}])
+    assert len(request) == 1
+    parts = request[0]["content"]
+    assert "看这张" in parts[0]["text"] and parts[1]["image_url"]["url"] == "image-0"
+    assert "还有" in parts[2]["text"] and parts[3]["image_url"]["url"] == "image-1"
+    assert parts[-1]["text"].endswith("meta-0\nmeta-1")
+
+
+def test_incremental_role_messages_can_carry_image_markers():
+    from neobot_app.prompt.role_messages import build_role_messages_from_entries
+
+    queue = _marker_queue()
+    bodies = _user_bodies(
+        build_role_messages_from_entries(
+            queue.entries("1"), queue, "1", include_image_markers=True
+        )
+    )
+    body = next(body for body in bodies if "[图片]" in body)
+    assert "[image-context:501:0]" in body and "[image-context:501:1]" in body
+
+
+def test_role_messages_switch_image_markers_on_native_vision():
+    """接线核对：_build_role_messages 只在原生视觉下打开图片标记。"""
+    import asyncio
+
+    orch = ReplyOrchestrator.__new__(ReplyOrchestrator)
+    orch._config = None
+    captured = {}
+
+    class Builder:
+        async def build_friend_chat_messages(self, **kwargs):
+            captured.update(kwargs)
+            return []
+
+    orch._prompt_builder = Builder()
+    orch._event_bot_account = lambda event: 0
+    orch._provider = SimpleNamespace(native_vision=True)
+    event = SimpleNamespace(conversation_ref=None)
+
+    asyncio.run(orch._build_role_messages(event, object(), "1"))
+    assert captured["include_image_markers"] is True
+
+    captured.clear()
+    orch._provider.native_vision = False
+    asyncio.run(orch._build_role_messages(event, object(), "1"))
+    assert captured["include_image_markers"] is False

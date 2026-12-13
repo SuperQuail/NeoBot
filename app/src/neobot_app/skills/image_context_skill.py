@@ -34,7 +34,10 @@ MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
 # 重编码为 JPEG 时的起始质量，体积仍超标时按步长下调。
 _INLINE_JPEG_QUALITY = 85
 _INLINE_JPEG_MIN_QUALITY = 40
-DEFAULT_AUTO_MAX_IMAGES = 4
+#: 无工具（common）模式按同一阈值截断当前消息的图片：没有工具就没法按需补图，
+#: 因此这里保留「最多加载 N 张」的上限语义，与 chat.native_vision_total_image_threshold
+#: 的默认值（10）一致。
+DEFAULT_AUTO_MAX_IMAGES = 10
 _SOURCE_FIELDS = (
     "image_base64", "image_path", "image_url", "msg_number", "message_id",
     "chat_flow_id", "source", "image_id", "pool_key", "gallery_id", "emoji_id",
@@ -402,7 +405,9 @@ class ImageContextSkill(SkillModule):
         image. No-image messages succeed with an empty payload. The optional
         context arguments keep this API aligned with tool-based loading; reply
         IDs do not require a display-number mapping. max_images is an automatic
-        loading limit only (default 4); zero disables this eager loader.
+        loading limit only (default 10, the automatic-image threshold); zero disables
+        this eager loader. Only the tool-less common mode uses this cap: without tools
+        the model cannot load more images on demand.
         """
         try:
             max_images = _integer(max_images, "max_images")
@@ -540,6 +545,13 @@ class ImageContextSkill(SkillModule):
                             image_metadata["label"] = f"{sender_prefix}消息编号 {resolved['msg_number']} 第{image_index + 1}张图片"
                         elif "chat_flow_id" in resolved:
                             image_metadata["label"] = f"{sender_prefix}聊天流图片索引 {image_index}"
+                    if source_kind == "emoji":
+                        reference = request.get("source", request.get("image", request.get("image_id", "")))
+                        image_metadata["emoji_number"] = (
+                            int(request["emoji_id"]) if "emoji_id" in request
+                            else int(str(reference).partition(":")[2])
+                        )
+                        image_metadata["label"] = f"表情包编号 {image_metadata['emoji_number']}"
                     images.append(image_metadata)
             return _result({"ok": True, "count": len(parts), "images": images}, parts)
         except ValueError as exc:

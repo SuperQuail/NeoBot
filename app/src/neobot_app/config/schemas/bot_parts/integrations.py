@@ -106,6 +106,10 @@ class Bilibili:
         default=50,
         metadata={"description": "每轮最多回复多少条（积压会进入回复池，下一轮继续）"},
     )
+    max_send_failures: int = field(
+        default=3,
+        metadata={"description": "同一条B站评论/私信/一次性定时弹幕发送失败上限；达到后标记无法回复（默认 3）"},
+    )
     reply_cooldown_seconds: float = field(
         default=60.0,
         metadata={"description": "同一会话两次回复之间的最小间隔（秒）"},

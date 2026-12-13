@@ -2411,8 +2411,8 @@ async def test_vision_fallback_on_final_iteration_gets_one_recovery_turn(monkeyp
     await orch.shutdown()
 
 
-@pytest.mark.parametrize("default_count", [0, 1, 4])
-async def test_agent_default_images_are_labelled_only_at_prompt_end(monkeypatch, default_count):
+@pytest.mark.parametrize("threshold,expected", [(0, 0), (5, 0), (6, 6), (9, 6)])
+async def test_agent_default_images_are_labelled_only_at_prompt_end(monkeypatch, threshold, expected):
     import base64
     from io import BytesIO
     from PIL import Image
@@ -2436,7 +2436,7 @@ async def test_agent_default_images_are_labelled_only_at_prompt_end(monkeypatch,
     provider = _ScriptedProvider([_send_reply_response("绿色")])
     provider.native_vision = True
     orch = _make_orchestrator(provider=provider, prompt_builder=PromptBuilder())
-    monkeypatch.setattr(orch, "_get_native_vision_default_image_count", lambda: default_count)
+    monkeypatch.setattr(orch, "_get_native_vision_total_image_threshold", lambda: threshold)
     monkeypatch.setattr(orch, "_suspend_private_chat", AsyncMock(return_value=([], None)))
     event = orch.start_reply(message=message, queue=queue, queue_key="123456", decision=_make_decision())
     await _wait_until_idle(orch)
@@ -2445,13 +2445,17 @@ async def test_agent_default_images_are_labelled_only_at_prompt_end(monkeypatch,
     text_messages = [m["content"] for m in request if isinstance(m["content"], str)]
     assert sum("[图片]" in content for content in text_messages) == 6
     assert all(encoded not in content for content in text_messages)
-    if default_count:
-        assert all(isinstance(m["content"], str) for m in request[:-1])
-        parts = request[-1]["content"]
-        assert sum(p["type"] == "image_url" for p in parts) == default_count
+    # 图片本体只出现在末尾附录，正文永远是纯文本。
+    assert all(isinstance(m["content"], str) for m in request[:-1])
+    parts = request[-1]["content"]
+    assert sum(p["type"] == "image_url" for p in parts) == expected
+    if expected:
         assert any("消息ID 6" in p.get("text", "") for p in parts)
     else:
-        assert all(isinstance(m["content"], str) for m in request)
+        # 超过阈值（或阈值 0）：一张都不加载，附录只给可按需加载的坐标元数据。
+        labels = [p.get("text", "") for p in parts if p["type"] == "text"]
+        assert sum("image_context__add_image" in label for label in labels) == 6
+        assert any("消息ID 6" in label for label in labels)
     await orch.shutdown()
 
 

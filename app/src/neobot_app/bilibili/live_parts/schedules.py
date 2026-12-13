@@ -102,8 +102,10 @@ class _SchedulesMixin:
         clock = str(schedule.get("time") or "")
         if not clock or now.strftime("%H:%M") < clock:
             return False
-        last = str(schedule.get("last_fired_date") or "")
         recurrence = str(schedule.get("recurrence") or "")
+        if recurrence == "once" and bool(schedule.get("unreplyable", False)):
+            return False
+        last = str(schedule.get("last_fired_date") or "")
         if recurrence == "once":
             return not last
         if recurrence == "daily":
@@ -126,7 +128,7 @@ class _SchedulesMixin:
             return now.weekday()
 
     async def _scan_schedules(self, now: datetime | None = None) -> list[dict[str, Any]]:
-        """检查到点的定时弹幕：daily/weekly 到点即消耗本时段，once 发送成功后才落盘。"""
+        """检查到点的定时弹幕；once 发送成功或累计发送失败达到上限后停止重试。"""
         current = now or datetime.now().astimezone()
         fired: list[dict[str, Any]] = []
         for room_id, room in list(self._rooms.items()):
@@ -136,7 +138,7 @@ class _SchedulesMixin:
                 rid = _to_int(room_id)
                 recurrence = str(schedule.get("recurrence") or "")
                 # daily/weekly 到点即消耗本时段：下播/失败都不在同一时段重试；
-                # once 是唯一的一条，失败不落盘，等下一次检查再试。
+                # once 失败次数落盘，未达上限时等下一次检查再试。
                 if recurrence != "once":
                     schedule["last_fired_date"] = current.date().isoformat()
                     self._save()
@@ -155,16 +157,24 @@ class _SchedulesMixin:
                 client = self._get_client()
                 if client is None:
                     continue
-                sent = True
                 for text in texts:
-                    if not await self._post_danmaku(
-                        client, rid, text, action="定时弹幕"
-                    ):
-                        sent = False
+                    sent = await self._post_danmaku(client, rid, text, action="定时弹幕")
+                    if not sent:
                         break
                 if not sent:
+                    if recurrence == "once" and sent is False:
+                        failures = int(schedule.get("send_failures", 0) or 0) + 1
+                        schedule["send_failures"] = failures
+                        if failures >= self._max_send_failures:
+                            schedule["unreplyable"] = True
+                            self._logger.warning(
+                                f"B站直播一次性定时弹幕达到发送失败上限，已标记无法回复：房间 {rid}，"
+                                f"任务 {schedule.get('id')}"
+                            )
+                        self._save()
                     continue
                 if recurrence == "once":
+                    schedule.pop("send_failures", None)
                     schedule["last_fired_date"] = current.date().isoformat()
                     self._save()
                 fired.append(

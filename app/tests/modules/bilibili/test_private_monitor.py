@@ -180,6 +180,38 @@ async def test_send_failure_increases_backoff_and_retries_next_poll() -> None:
     assert monitor.status()["processed_messages"] == 1
 
 
+async def test_three_send_failures_mark_private_message_unreplyable_and_persist(tmp_path) -> None:
+    client = FakeClient(
+        [session()], {55: [message(55, "在吗", timestamp=100)]}, fail_send=True
+    )
+    monitor = _monitor(client, data_dir=tmp_path)
+    for _ in range(3):
+        assert await monitor.poll_once() == 0
+    state = json.loads(
+        (tmp_path / "bilibili" / "private_replies.json").read_text(encoding="utf-8")
+    )
+    assert state["unreplyable"] == ["55_100_在吗"]
+    assert monitor.status()["pending_sessions"] == 0
+    restarted = _monitor(client, data_dir=tmp_path)
+    client.fail_send = False
+    assert await restarted.poll_once() == 0
+    assert client.sent == []
+
+
+async def test_generation_errors_do_not_count_as_send_failures() -> None:
+    class FailingEngine(FakeEngine):
+        async def generate_private_reply(self, ctx):
+            raise RuntimeError("model down")
+
+    client = FakeClient([session()], {55: [message(55, "在吗", timestamp=100)]})
+    monitor = _monitor(client, FailingEngine())
+    for _ in range(4):
+        assert await monitor.poll_once() == 0
+    assert monitor._send_retries.unreplyable.keys() == []
+    assert monitor.status()["pending_sessions"] == 1
+    assert client.sent == []
+
+
 async def test_max_replies_per_poll_continues_next_poll() -> None:
     client = FakeClient(
         [session(55), session(66), session(77)],
@@ -206,6 +238,7 @@ def test_default_poll_interval_is_1800() -> None:
 def test_default_limits_are_50() -> None:
     cfg = SimpleNamespace(bilibili=SimpleNamespace())
     monitor = BilibiliPrivateMonitor.from_config(None, None, cfg)
+    assert monitor._send_retries.limit == 3
     assert monitor._max_per_poll == 50
     assert monitor._session_check_count == 50
 

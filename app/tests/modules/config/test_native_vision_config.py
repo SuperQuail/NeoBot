@@ -67,7 +67,7 @@ def test_native_vision_defaults():
     assert config.models.assignments.primary_chat_model == PRIMARY_KEY
     # 出厂默认：视觉模型复用 deepseek-flash（high 推理），少申请一个平台 Key
     assert config.models.assignments.vision_model == "deepseek-flash-high"
-    assert config.chat.native_vision_default_image_count == 4
+    assert config.chat.native_vision_total_image_threshold == 10
     # 回退目标固定为视觉模型，不再需要用户手选回退模型编号
     assert "main_agent_vision_fallback" not in {
         f.name for f in dataclasses.fields(config.agent_model)
@@ -187,14 +187,44 @@ async def test_unavailable_nonvision_main_falls_back_to_vision_model(monkeypatch
     assert logger.warning.called
 
 
-@pytest.mark.parametrize("count", [0, 4, 9])
-def test_native_vision_image_count_toml_roundtrip(count):
-    data = tomlkit.parse(f'[chat]\nnative_vision_default_image_count = {count}\n').unwrap()
+@pytest.mark.parametrize("threshold", [0, 4, 10, 24])
+def test_native_vision_image_threshold_toml_roundtrip(threshold):
+    data = tomlkit.parse(f'[chat]\nnative_vision_total_image_threshold = {threshold}\n').unwrap()
     document, _, _ = dataclass_to_toml(BotConfig, existing_data=data)
     parsed = tomlkit.parse(tomlkit.dumps(document)).unwrap()
     config = dict_to_dataclass(parsed, BotConfig)
-    assert config.chat.native_vision_default_image_count == count
-    assert "手动加图工具不受此数量限制" in tomlkit.dumps(document)
+    assert config.chat.native_vision_total_image_threshold == threshold
+    assert "只提供元数据" in tomlkit.dumps(document)
+
+
+def test_old_image_count_key_still_loads_through_alias():
+    """旧配置的 native_vision_default_image_count 经 alias 读进新字段，不报未知键。"""
+    data = tomlkit.parse('[chat]\nnative_vision_default_image_count = 7\n').unwrap()
+    config = dict_to_dataclass(data, BotConfig)
+    assert config.chat.native_vision_total_image_threshold == 7
+
+
+def test_v113_to_v114_renames_image_count_and_keeps_value():
+    """迁移保留用户原来设的数量值，并补齐新阈值字段。"""
+    from neobot_app.config.migrations import migrate_v113_to_v114
+
+    new = migrate_v113_to_v114(
+        {"version": "0.11.3", "chat": {"native_vision_default_image_count": 7, "reply_mode": "agent"}}
+    )
+    assert new["version"] == "0.11.4"
+    assert new["chat"]["native_vision_total_image_threshold"] == 7
+    assert "native_vision_default_image_count" not in new["chat"]
+    assert new["chat"]["reply_mode"] == "agent", "迁移不能丢掉同分区的其他配置"
+
+
+def test_v113_to_v114_defaults_to_ten_without_old_value():
+    from neobot_app.config.migrations import migrate_v113_to_v114
+
+    new = migrate_v113_to_v114({"version": "0.11.3"})
+    assert new["chat"]["native_vision_total_image_threshold"] == 10
+    assert migrate_v113_to_v114({"version": "0.11.3", "chat": None})["chat"] == {
+        "native_vision_total_image_threshold": 10
+    }
 
 
 def test_native_vision_toml_conversion_roundtrip():

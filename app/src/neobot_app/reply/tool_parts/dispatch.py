@@ -116,7 +116,7 @@ class _DispatchMixin:
             ):
                 flow = f"{self._conv_kind}:{self._conv_id}"
                 context = ToolContext(owner=f"{flow}:main", chat_flow_id=flow)
-                safe = {"cancel", "send_reply", "split_reply", "wait", "send_long_reply",
+                safe = {"cancel", "send_reply", "split_reply", "inspect_emoji", "wait", "send_long_reply",
                         "send_official_markdown",
                         "credential__request", "credential__check", "skills__read_manifest",
                         "skills__read_resource", "skills__view_instructions", "check_background_tasks",
@@ -139,6 +139,8 @@ class _DispatchMixin:
             return self._execute_get_willingness_config()
         if name == "manage_willing_config":
             return await self._execute_manage_willing_config(args)
+        if name == "inspect_emoji":
+            return await self._execute_inspect_emoji(args)
         if name == "list_emojis":
             return self._execute_list_emojis(args)
         if name == "search_custom_emoji":

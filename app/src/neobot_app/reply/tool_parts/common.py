@@ -27,6 +27,7 @@ _SKILL_GUARD_BASE_TOOLS = frozenset(
         "cancel",
         "split_reply",
         "send_reply",
+        "inspect_emoji",
         "wait",
         "send_long_reply",
         "send_official_markdown",

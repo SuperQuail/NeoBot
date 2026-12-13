@@ -71,7 +71,7 @@ class AgentModelCallMixin:
                 vision_context.refresh_defaults(
                     queue=queue_copy, queue_key=queue_key, numbering=numbering,
                     loader=default_image_loader, pipeline_key=pipeline_key,
-                    max_images=self._get_native_vision_default_image_count(),
+                    threshold=self._get_native_vision_total_image_threshold(),
                 ),
                 timeout=max(0.1, silent_remaining() or self._get_dependency_timeout_seconds()),
             )
@@ -215,5 +215,7 @@ class AgentModelCallMixin:
                 "native_vision_fallback", event, queue_key=queue_key,
                 degradation=getattr(self._provider, "vision_degradation", None),
             )
+        if native_vision_active:
+            reply_toolset.executor.confirm_emoji_images_in_request(request_messages)
         tool_calls = response.get("tool_calls")
         return vision_just_disabled, tool_calls, tools, native_vision_active

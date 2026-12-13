@@ -147,10 +147,22 @@ class SettingsMixin:
             if isinstance(val, (int, float)) and val > 0:
                 return float(val)
         return float(_chat_default("private_chat_new_message_collect_seconds"))
-    def _get_native_vision_default_image_count(self) -> int:
-        default = _chat_default("native_vision_default_image_count")
-        value = getattr(getattr(self._config, "chat", None), "native_vision_default_image_count", None)
+    def _get_native_vision_total_image_threshold(self) -> int:
+        """原生视觉自动图片阈值（默认 10）。
+
+        当前上下文图片总数不超过阈值时全部自动加载；超过阈值（或阈值为 0）时
+        一张都不加载，只给坐标元数据，由 Agent 用 image_context__add_image 按需加载。
+        """
+        default = _chat_default("native_vision_total_image_threshold")
+        value = getattr(getattr(self._config, "chat", None), "native_vision_total_image_threshold", None)
         return value if type(value) is int and value >= 0 else default
+    def _native_vision_active(self) -> bool:
+        """当前主模型是否启用原生视觉（运行中回退后为 False）。
+
+        正文里的就地图片标记只在原生视觉下有意义：没有图片附录时，标记只会
+        留下一串指不到任何图片的坐标。
+        """
+        return getattr(getattr(self, "_provider", None), "native_vision", False) is True
     def _get_ai_reply_check(self) -> bool:
         default = bool(_chat_default("ai_reply_check"))
         if self._config is None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 from neobot_app.bilibili.comment_monitor import (
@@ -244,6 +245,37 @@ async def test_send_failure_increases_backoff_and_retries_next_poll() -> None:
     assert monitor.next_poll_interval == 1800
 
 
+async def test_three_send_failures_mark_comment_unreplyable_and_persist(tmp_path) -> None:
+    client = FakeClient([feed_item(notification_id=1)], fail_send=True)
+    monitor = _monitor(client, data_dir=tmp_path)
+
+    for _ in range(3):
+        assert await monitor.poll_once() == 0
+
+    assert len(monitor._send_retries.unreplyable.keys()) == 1
+    assert monitor.status()["pending"] == 0
+    assert json.loads(
+        (tmp_path / "bilibili" / "comment_replies.json").read_text(encoding="utf-8")
+    )["unreplyable"] == ["10:100"]
+    client.fail_send = False
+    assert await monitor.poll_once() == 0
+    assert client.sent == []
+
+
+async def test_generation_errors_do_not_count_as_send_failures() -> None:
+    class FailingEngine(FakeEngine):
+        async def generate_comment_reply(self, ctx):
+            raise RuntimeError("model down")
+
+    client = FakeClient([feed_item(notification_id=1)])
+    monitor = _monitor(client, FailingEngine())
+    for _ in range(4):
+        assert await monitor.poll_once() == 0
+    assert len(monitor._send_retries.unreplyable.keys()) == 0
+    assert monitor.status()["pending"] == 1
+    assert client.sent == []
+
+
 async def test_feed_failure_increases_backoff() -> None:
     client = FakeClient([], fail_feed=True)
     monitor = _monitor(client)
@@ -320,6 +352,7 @@ def test_default_poll_interval_is_1800() -> None:
     assert BilibiliCommentMonitor(poll_interval_seconds=0).next_poll_interval == 1800
     cfg = SimpleNamespace(bilibili=SimpleNamespace())
     assert BilibiliCommentMonitor.from_config(None, None, cfg).next_poll_interval == 1800
+    assert BilibiliCommentMonitor.from_config(None, None, cfg)._send_retries.limit == 3
 
 
 async def test_default_max_replies_per_poll_is_50() -> None:

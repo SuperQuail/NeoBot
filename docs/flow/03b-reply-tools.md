@@ -502,7 +502,7 @@ flowchart LR
 ```
 
 这些值全在代码里，`config.toml` 改不到；调参需要改代码。与配置项相连的只有：
-`chat.native_vision_default_image_count`（默认 4）、`chat.wait_cooldown_seconds`（默认 60）、
+`chat.native_vision_total_image_threshold`（默认 10）、`chat.wait_cooldown_seconds`（默认 60）、
 `chat.agent_wait_max_seconds`（默认 60）、`chat.agent_max_iterations`（默认 200）。
 </details>
 

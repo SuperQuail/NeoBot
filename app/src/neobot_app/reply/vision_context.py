@@ -3,6 +3,10 @@
 原生视觉的"怎么用"说明(位置约定、别改用外部解析模型、加载失败不许猜)属于稳定的
 system 提示词内容,见 prompts.toml 的 [native_vision] 分区;本模块只负责每次请求
 动态生成的图片附录。
+
+正文里的图片位置由 role_messages 就地写入 ``[image-context:消息ID:图片序号]``
+标记（与附录标注同一套坐标）；自动加载的闸门是「当前上下文图片总数」阈值，
+超过阈值时附录只给元数据，由 Agent 按需加载。
 """
 
 from __future__ import annotations
@@ -149,11 +153,16 @@ class ReplyVisionContext:
 
     async def refresh_defaults(
         self, *, queue: Any, queue_key: str, numbering: Any, loader: Any,
-        pipeline_key: str, max_images: int,
+        pipeline_key: str, threshold: int,
     ) -> None:
-        if max_images <= 0:
-            self._automatic.clear()
-            return
+        """按阈值刷新默认图片：总数不超过阈值才全部加载，超过则只给坐标元数据。
+
+        阈值是「当前上下文图片总数」的闸门，不是「挑最近 N 张」的预算：
+        总数一旦超过阈值，一张都不自动加载 —— 只留正文里的
+        ``[image-context:消息ID:图片序号]`` 标记与附录元数据，由 Agent 用
+        ``image_context__add_image``（message_id + image_index）按需加载。
+        阈值 0 等于关闭自动加载，走同一条仅元数据分支。
+        """
         from neobot_app.image.source import ImageSourceResolver
 
         candidates: dict[tuple[int, int], int] = {}
@@ -181,7 +190,6 @@ class ReplyVisionContext:
                     candidates.pop(key, None)
                     candidates[key] = displayed[message_id]
                     senders[key] = sender
-        selected = list(candidates.items())[-max_images:]
         store = self._prompt_store
         labels = {
             key: _vision_text(
@@ -195,8 +203,26 @@ class ReplyVisionContext:
                     prompt_store=store,
                 ),
             )
-            for key, number in selected
+            for key, number in candidates.items()
         }
+        if threshold <= 0 or len(candidates) > threshold:
+            # 仅元数据：一张都不加载，但每张图都留坐标，Agent 可按需加载。
+            metadata_key = "metadata_only" if threshold > 0 else "metadata_disabled"
+            self._automatic = {
+                key: _text_part(
+                    _vision_text(
+                        metadata_key,
+                        prompt_store=store,
+                        label=labels[key],
+                        threshold=threshold,
+                        message_id=key[0],
+                        raw_index=key[1],
+                    )
+                )
+                for key in candidates
+            }
+            return
+        selected = list(candidates.items())
         cached = self._automatic
         # Replace the selected set *before* awaiting. Cancellation must neither
         # resurrect stale images nor discard already loaded new images.
@@ -236,17 +262,47 @@ class ReplyVisionContext:
                     )
                 )
 
-        # 并发拉取：默认一次挑 4 张，串行会把每张的超时叠起来（4 × 15 秒 = 一轮 60 秒
-        # 纯等待，正好吃掉群聊静默预算）。并发后最坏只等一次超时；每张图各自写回自己的
-        # key，外层 wait_for 取消时已加载完的不会被丢掉。
+        # 并发拉取：阈值内可能是 10 张，串行会把每张的超时叠起来（10 × 15 秒远超
+        # 群聊静默预算）。并发后最坏只等一次超时；每张图各自写回自己的 key，
+        # 外层 wait_for 取消时已加载完的不会被丢掉。
         await asyncio.gather(
             *(load(key, number) for key, number in pending),
             return_exceptions=True,
         )
 
     def request_messages(self, messages: list[dict]) -> list[dict]:
+        from neobot_app.prompt.role_messages import _image_marker
+
         request = list(messages)
-        parts = [part for image in self._automatic.values() for part in image]
+        remaining = dict(self._automatic)
+        markers = {_image_marker(*key): key for key in remaining}
+        for index, message in enumerate(messages):
+            body = message.get("content")
+            if message.get("role") != "user" or not isinstance(body, str):
+                continue
+            positions = sorted(
+                (body.index(marker), marker, key)
+                for marker, key in markers.items()
+                if marker and key in remaining and marker in body
+            )
+            if not positions:
+                continue
+            content: list[dict] = []
+            metadata: list[str] = []
+            start = 0
+            for pos, marker, key in positions:
+                content.extend(_text_part(body[start:pos]))
+                for part in remaining.pop(key):
+                    if part["type"] == "text":
+                        metadata.append(part["text"])
+                    else:
+                        content.append(part)
+                start = pos + len(marker)
+            tail = body[start:] + "".join(f"\n{label}" for label in metadata)
+            content.extend(_text_part(tail))
+            request[index] = {**message, "content": content}
+        # Legacy histories without markers and tool-loaded images need a user appendix.
+        parts = [part for image in remaining.values() for part in image]
         append_image_context(
             request, [*parts, *self.manual_parts], prompt_store=self._prompt_store
         )

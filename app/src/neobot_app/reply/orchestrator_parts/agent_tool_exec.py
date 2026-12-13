@@ -195,6 +195,7 @@ class AgentToolExecMixin:
                                 prompt_store=getattr(self, "_prompt_store", None),
                             )
                         )
+                        reply_toolset.executor.note_emoji_images_added(result)
                 raw_result = result
                 safe_result = _redacted_tool_text(result, _MAX_TOOL_LOG_CHARS)
                 result = _bounded_tool_text(result)

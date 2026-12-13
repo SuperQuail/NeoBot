@@ -797,7 +797,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.CATALOG,
         ALL_SCOPES,
         key="line",
-        extra_keys=("age_just_now", "age_minutes", "age_hours", "age_days", "replied_prefix", "all_new", "new_content_open", "new_content_close", "previous_content"),
+        extra_keys=("image_marker", "age_just_now", "age_minutes", "age_hours", "age_days", "replied_prefix", "all_new", "new_content_open", "new_content_close", "previous_content"),
         note="内部提示词标签（统一注册）；数据在 prompts.toml",
     ),
     Block(
@@ -821,7 +821,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.CATALOG,
         ALL_SCOPES,
         key="intro",
-        extra_keys=("sender", "message_number", "message_id", "image_index", "fallback_index", "label_separator", "mode_default", "mode_active", "default_label", "tool_label", "tool_prefix", "not_loaded", "load_failed"),
+        extra_keys=("sender", "message_number", "message_id", "image_index", "fallback_index", "label_separator", "mode_default", "mode_active", "default_label", "tool_label", "tool_prefix", "not_loaded", "load_failed", "metadata_only", "metadata_disabled"),
         note="内部提示词标签（统一注册）；数据在 prompts.toml",
     ),
 )

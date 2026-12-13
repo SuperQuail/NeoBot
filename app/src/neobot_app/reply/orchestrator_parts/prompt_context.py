@@ -111,6 +111,7 @@ class PromptContextMixin:
             bot_account=primary_bot_account(self._config),
             include_boundary_markers=self._show_boundary_markers(),
             prompt_store=getattr(self, "_prompt_store", None),
+            include_image_markers=self._native_vision_active(),
         )
 
         # 新成员档案(user 块内容,不插入 system 提示词)；渲染成功才登记 uid。
