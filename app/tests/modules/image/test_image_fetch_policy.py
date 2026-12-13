@@ -87,7 +87,7 @@ async def test_refresh_defaults_loads_images_concurrently() -> None:
         numbering=numbering,
         loader=SimpleNamespace(execute=execute),
         pipeline_key="group:1",
-        max_images=4,
+        threshold=4,
     )
     elapsed = time.monotonic() - started
 

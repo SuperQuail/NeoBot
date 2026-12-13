@@ -482,9 +482,9 @@ async def test_eager_message_loading_current_and_reply_images(png):
 async def test_eager_message_loading_cardimage_and_max_images(png, max_images):
     segment = {"type": "cardimage", "data": {"file": "base64://" + base64.b64encode(png).decode()}}
     kwargs = {} if max_images is None else {"max_images": max_images}
-    result = await ImageContextSkill().load_message({"message_id": 99, "content": [segment] * 10}, **kwargs)
+    result = await ImageContextSkill().load_message({"message_id": 99, "content": [segment] * 11}, **kwargs)
     metadata = assert_image(result, png)
-    assert metadata["count"] == (max_images if max_images is not None else 4)
+    assert metadata["count"] == (max_images if max_images is not None else 10)
     assert metadata["images"][0]["message_id"] == 99
     assert metadata["images"][0]["image_index"] == 0
     assert metadata["images"][1]["image_index"] == 1
