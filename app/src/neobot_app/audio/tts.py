@@ -38,6 +38,11 @@ class TTSService:
     ) -> None:
         self._config = config
         self._model = get_registered_model(model_name)
+        from neobot_app.magpie.media import is_magpie_model
+
+        # 网关托管时音频接口是标准 /audio/speech；音色由上游模型决定，
+        # 不再走硅基流动特有的 /audio/voice 上传。
+        self._magpie = is_magpie_model(self._model)
         self._logger = logger or NullLogger()
         self._file_server = file_server
         self._enabled = bool(config.enabled)
@@ -91,6 +96,18 @@ class TTSService:
             )
 
         reference_voice = self._config.reference_voice
+        if self._magpie:
+            # 网关托管：音色由上游决定，不传 voice，让上游用默认音色。
+            self._active_voice = ""
+            self._active_voice_name = self._model.model_name
+            self._logger.info("TTS 由 Magpie 网关托管，跳过参考音色上传")
+            return VoiceRegistrationResult(
+                uploaded=False,
+                skipped=True,
+                voice_name=self._active_voice_name,
+                voice_uri=None,
+                reason="magpie gateway manages voices",
+            )
         if not reference_voice.enabled:
             self._active_voice = self._model.model_name
             self._active_voice_name = self._model.model_name
@@ -174,10 +191,12 @@ class TTSService:
         payload = {
             "model": self._model.model_name,
             "input": text,
-            "voice": voice or self._active_voice,
             "response_format": self._config.response_format,
             "stream": self._config.stream,
         }
+        chosen_voice = voice or self._active_voice
+        if chosen_voice:
+            payload["voice"] = chosen_voice
         response = await self._client.post("/audio/speech", json=payload)
         await self._raise_for_status_with_body(response, "生成语音失败")
 

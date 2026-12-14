@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import random
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -22,9 +21,6 @@ from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinitio
 class DeepSeekOfficalProvider(BaseHTTPProvider):
     """DeepSeek 官方 Chat Completions API"""
 
-    _THINKING_MODE_KEY = "__deepseek_thinking_mode__"
-    _REASONING_EFFORT_KEY = "__deepseek_reasoning_effort__"
-    _THINKING_PROBABILITY_KEY = "__deepseek_random_thinking_probability__"
 
     def __init__(
         self,
@@ -82,83 +78,6 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
         默认为 ``"openai"`` 格式，子类可重写以适配不同 API。
         """
         return "openai"
-
-    def _resolve_extra_body(self) -> tuple[dict[str, Any], str, str | None, float]:
-        extra_body = dict(self.extra_body)
-
-        thinking_mode = self._normalize_thinking_mode(
-            extra_body.pop(
-                self._THINKING_MODE_KEY,
-                extra_body.pop(
-                    "deepseek_thinking_mode",
-                    True if self._is_reasoner else False,
-                ),
-            )
-        )
-
-        reasoning_effort_raw = extra_body.pop(
-            self._REASONING_EFFORT_KEY,
-            extra_body.pop("deepseek_reasoning_effort", extra_body.pop("reasoning_effort", None)),
-        )
-        reasoning_effort = (
-            str(reasoning_effort_raw).strip().casefold()
-            if reasoning_effort_raw is not None
-            else None
-        )
-        reasoning_effort = self._normalize_reasoning_effort(reasoning_effort)
-
-        probability_raw = extra_body.pop(
-            self._THINKING_PROBABILITY_KEY,
-            extra_body.pop("deepseek_random_thinking_probability", 0.6),
-        )
-        try:
-            thinking_probability = float(probability_raw)
-        except (TypeError, ValueError):
-            thinking_probability = 0.6
-        thinking_probability = max(0.0, min(1.0, thinking_probability))
-
-        extra_body.pop("thinking", None)
-        return extra_body, thinking_mode, reasoning_effort, thinking_probability
-
-    def _build_thinking_payload(self) -> tuple[dict[str, str], str | None, dict[str, Any]]:
-        extra_body, thinking_mode, reasoning_effort, thinking_probability = (
-            self._resolve_extra_body()
-        )
-
-        # 顶层显式值优先于 settings 注入的私有键：推理强度是用户直接选的，不是兼容层默认值
-        if self.reasoning_effort:
-            reasoning_effort = self._normalize_reasoning_effort(self.reasoning_effort.strip().casefold())
-
-        enabled = thinking_mode == "true"
-        if thinking_mode == "random":
-            enabled = random.random() < thinking_probability
-
-        thinking_payload = {"type": "enabled" if enabled else "disabled"}
-        effective_reasoning_effort = reasoning_effort if enabled else None
-        return thinking_payload, effective_reasoning_effort, extra_body
-
-    @staticmethod
-    def _normalize_thinking_mode(value: Any) -> str:
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        normalized = str(value).strip().casefold()
-        if normalized in {"true", "1", "yes", "on", "enabled", "enable"}:
-            return "true"
-        if normalized == "random":
-            return "random"
-        return "false"
-
-    @staticmethod
-    def _normalize_reasoning_effort(value: str | None) -> str | None:
-        """标准化思考强度值：映射只在 neobot_chat.reasoning 维护一份。
-
-        DeepSeek 官方接受 low / high / max；minimal / medium / xhigh 由 NeoBot 在客户端
-        按官方表归并后下发（ultra 不在 NeoBot 的档位里）。这里直接复用同一张表，
-        避免与配置层各写一份再次漂移。
-        """
-        if value is None:
-            return None
-        return deepseek_effective_effort(value)
 
     @staticmethod
     def _build_tool_call(
@@ -268,8 +187,8 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
-        thinking_payload, reasoning_effort, extra_body = self._build_thinking_payload()
-        payload["thinking"] = thinking_payload
+        # 思考开关只跟模型本身走：reasoner 开，其余关；配置项已删除，无人能改它。
+        payload["thinking"] = {"type": "enabled" if self._is_reasoner else "disabled"}
 
         self._apply_payload_options(
             payload,
@@ -278,10 +197,10 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
             top_p=self.top_p,
             frequency_penalty=self.frequency_penalty,
             presence_penalty=self.presence_penalty,
-            extra_body=extra_body,
+            extra_body=dict(self.extra_body),
         )
-        if reasoning_effort is not None:
-            if self.reasoning_effort and str(self.reasoning_effort_format).strip().casefold() == "claude":
+        if self.reasoning_effort:
+            if str(self.reasoning_effort_format).strip().casefold() == "claude":
                 # DeepSeek /chat/completions 没有 output_config；配置层已拦截，这里兜底直接调用方。
                 if not self._claude_format_warned:
                     self._logger.warning(
@@ -289,13 +208,12 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
                     )
                     self._claude_format_warned = True
             else:
-                # 顶层显式值自带格式；未配置时沿用子类的自动检测（旧路径行为不变）。
-                output_format = (
-                    self.reasoning_effort_format
-                    if self.reasoning_effort
-                    else self._detect_thinking_format()
-                )
-                apply_reasoning_effort(payload, reasoning_effort, output_format=output_format)
+                # DeepSeek 只认 low/high/max：其余档位按官方映射归并（xhigh→max）。
+                effort = deepseek_effective_effort(self.reasoning_effort)
+                if effort:
+                    apply_reasoning_effort(
+                        payload, effort, output_format=self.reasoning_effort_format
+                    )
         return payload
 
     def _parse_message(self, raw_message: dict[str, Any]) -> Message:

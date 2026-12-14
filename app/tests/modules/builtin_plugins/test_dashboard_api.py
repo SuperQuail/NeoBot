@@ -972,9 +972,18 @@ async def test_models_view_exposes_options_and_proxy_flag(panel) -> None:
     assert fields["use_system_proxy"]["type"] == "bool"
     assert fields["provider"]["kind"] == "scalar"
     settings = {field["name"]: field for field in fields["settings"]["fields"]}
-    assert settings["deepseek_thinking_mode"]["options"] == ["enabled", "disabled", "random"]
-    assert settings["deepseek_thinking_mode"]["options_strict"] is True
-    assert settings["deepseek_reasoning_effort"]["options"] == ["low", "high", "max"]
+    assert settings["image_api"]["options"] == ["auto", "edits", "generations"]
+    assert settings["image_api"]["options_strict"] is True
+    assert "image_reference_param" in settings
+    # 已由 Magpie 托管淘汰的字段不再暴露（配置迁移会删除这些键）
+    for removed in (
+        "deepseek_thinking_mode",
+        "deepseek_reasoning_effort",
+        "deepseek_random_thinking_probability",
+        "enabled_params",
+        "extra_body",
+    ):
+        assert removed not in settings
 
 
 async def test_models_view_exposes_reasoning_effort(panel) -> None:

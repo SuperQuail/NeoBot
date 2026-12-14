@@ -100,7 +100,7 @@ class _ModelsMixin:
         elif upsert is not None:
             entry = {str(key): value for key, value in dict(upsert).items()}
             if isinstance(entry.get("settings"), dict):
-                # 面板伪字段（settings.params）折叠回 enabled_params / extra_body / 参数值
+                # 面板伪字段（settings.params）折叠回各可选参数值
                 entry["settings"] = fold_params_into_settings(entry["settings"])
             entry["model_ref"] = normalize_model_key(str(entry.get("model_ref") or ""))
             if not entry["model_ref"]:

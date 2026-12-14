@@ -51,7 +51,6 @@ class GenerationMixin:
             "prompt": prompt,
             "image_size": image_size or DEFAULT_IMAGE_SIZE,
         }
-        payload.update(registered_model.settings.extra_body or {})
         if negative_prompt:
             payload["negative_prompt"] = negative_prompt
         if seed is not None:
@@ -105,7 +104,11 @@ class GenerationMixin:
                     if len(resolved_data_urls) > 1 or reference_param.endswith("s")
                     else resolved_data_urls[0]
                 )
-            response = await client.post("/images/generations", json=payload)
+            # Magpie 托管的图片模型走网关的原生转发端点（各家图片 API 不统一）。
+            from neobot_app.magpie.media import native_path
+
+            endpoint = await native_path(client, registered_model, "images/generations")
+            response = await client.post(endpoint, json=payload)
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:

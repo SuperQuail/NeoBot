@@ -683,7 +683,8 @@ async def test_anthropic_provider_omits_empty_effort():
 
 
 @pytest.mark.asyncio
-async def test_deepseek_top_level_effort_overrides_legacy_private_key():
+async def test_deepseek_legacy_private_keys_are_ignored_and_top_level_wins():
+    """旧私有键已随 Magpie 托管删除：只有顶层推理强度会改变请求体。"""
     payload = await _captured_chat_payload(
         DeepSeekOfficalProvider(
             api_key="k",
@@ -696,12 +697,12 @@ async def test_deepseek_top_level_effort_overrides_legacy_private_key():
         ),
         _OK_CHAT_BODY,
     )
-    assert payload["thinking"] == {"type": "enabled"}
+    assert payload["thinking"] == {"type": "disabled"}
     assert payload["reasoning_effort"] == "max"
 
 
 @pytest.mark.asyncio
-async def test_deepseek_legacy_private_key_still_dispatches_without_top_level():
+async def test_deepseek_legacy_private_key_alone_sends_no_effort():
     payload = await _captured_chat_payload(
         DeepSeekOfficalProvider(
             api_key="k",
@@ -713,18 +714,13 @@ async def test_deepseek_legacy_private_key_still_dispatches_without_top_level():
         ),
         _OK_CHAT_BODY,
     )
-    assert payload["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in payload
 
 
 @pytest.mark.asyncio
-async def test_deepseek_thinking_disabled_never_sends_effort():
+async def test_deepseek_without_top_level_effort_sends_none():
     payload = await _captured_chat_payload(
-        DeepSeekOfficalProvider(
-            api_key="k",
-            model="deepseek-chat",
-            reasoning_effort="max",
-            extra_body={"__deepseek_thinking_mode__": "false"},
-        ),
+        DeepSeekOfficalProvider(api_key="k", model="deepseek-chat"),
         _OK_CHAT_BODY,
     )
     assert payload["thinking"] == {"type": "disabled"}

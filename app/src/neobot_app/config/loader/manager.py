@@ -40,103 +40,38 @@ def _atomic_write_text(path: Path, text: str) -> None:
     atomic_write_text(path, text)
 
 
-def _build_provider_extra_body(
-    provider_name: str,
-    settings_config: Any,
-    *,
-    model_type: str = "",
-) -> dict[str, Any]:
-    """合成 provider 私有键（DeepSeek 思考参数）。
-
-    生图模型一律不注入：这些私有键会在 drawing/service.py 的
-    payload.update(extra_body) 里被无过滤地塞进生图请求体（spec(4) 2.5 的既有缺陷）。
-    """
-    if settings_config is None:
-        return {}
-
-    from neobot_app.config.schemas.bot import normalize_model_type
-
-    if normalize_model_type(model_type) == "image":
-        return {}
-
-    provider_kind = provider_name.strip().casefold().replace("-", "_")
-    if provider_kind not in {"deepseek", "deepseek_offical", "deepseek_official"}:
-        return {}
-
-    thinking_mode = _normalize_deepseek_thinking_mode(getattr(settings_config, "deepseek_thinking_mode", True))
-
-    reasoning_effort = str(getattr(settings_config, "deepseek_reasoning_effort", "high")).strip().casefold()
-
-    probability = getattr(settings_config, "deepseek_random_thinking_probability", 0.6)
-    try:
-        random_probability = float(probability)
-    except (TypeError, ValueError):
-        random_probability = 0.6
-    random_probability = max(0.0, min(1.0, random_probability))
-
-    return {
-        "__deepseek_thinking_mode__": thinking_mode,
-        "__deepseek_reasoning_effort__": reasoning_effort,
-        "__deepseek_random_thinking_probability__": random_probability,
-    }
-
-
-def _normalize_deepseek_thinking_mode(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    normalized = str(value).strip().casefold()
-    if normalized in {"true", "1", "yes", "on", "enabled", "enable"}:
-        return "true"
-    if normalized in {"random"}:
-        return "random"
-    return "false"
-
-
-def _resolve_enabled_params(
+def _build_optional_param_values(
     settings_config: Any,
     *,
     key: str,
     provider_name: str,
     model_type: str,
-) -> set[str]:
-    """按 enabled_params + scope 求出真正生效的可选参数名（其余记 warning 后忽略）。
+) -> dict[str, Any]:
+    """挑出要下发的可选参数（非默认值即下发；scope 不匹配的记 warning 后忽略）。
 
-    未知名（不在目录里）与不适用名（scope 不匹配）都必须显式告警：
+    参数不再需要启用清单（enabled_params 已随 Magpie 托管删除）：值等于 schema 默认值
+    就不进请求体（沿用供应商默认），改过的值一律生效。scope 不匹配必须显式告警——
     “配了却不生效”是最难排查的黑洞（spec(4) 4.7）。
     """
-    from neobot_app.config.model_params import resolve_enabled_params
+    from neobot_app.config.model_params import (
+        catalog_entry,
+        catalog_names,
+        optional_settings_payload,
+        params_scope_applies,
+    )
 
-    enabled = list(getattr(settings_config, "enabled_params", None) or [])
-    applied, unknown, inapplicable = resolve_enabled_params(enabled, provider=provider_name, model_type=model_type)
-    for name in unknown:
-        logger.warning(f"模型 {key} 的可选参数 {name} 不在参数目录中，已忽略（未知参数请改用 extra_body 自定义参数）")
-    for name in inapplicable:
-        logger.warning(
-            f"模型 {key} 的可选参数 {name} 不适用于 "
-            f"provider={provider_name or '?'} / model_type={model_type or '?'}，已忽略"
-        )
-    return set(applied)
-
-
-def _build_runtime_extra_body(
-    settings_config: Any,
-    *,
-    key: str,
-    provider_name: str,
-    model_type: str,
-) -> dict[str, Any]:
-    """运行时 extra_body = 用户自定义参数 ∪ provider 内部键（内部键在后，不可覆盖）。"""
-    from neobot_app.config.model_params import extra_body_reserved_keys
-
-    user_extra_body = dict(getattr(settings_config, "extra_body", None) or {})
-    reserved = extra_body_reserved_keys(user_extra_body)
-    if reserved:
-        logger.warning(
-            f"模型 {key} 的自定义参数使用了保留键（__ 前缀，属内部命名空间），已忽略: " + "、".join(reserved)
-        )
-        user_extra_body = {name: value for name, value in user_extra_body.items() if name not in set(reserved)}
-    internal = _build_provider_extra_body(provider_name, settings_config, model_type=model_type)
-    return {**user_extra_body, **internal}
+    applied: dict[str, Any] = {}
+    for name, value in optional_settings_payload(settings_config, catalog_names()).items():
+        if not params_scope_applies(
+            catalog_entry(name) or {}, provider=provider_name, model_type=model_type
+        ):
+            logger.warning(
+                f"模型 {key} 的可选参数 {name} 不适用于 "
+                f"provider={provider_name or '?'} / model_type={model_type or '?'}，已忽略"
+            )
+            continue
+        applied[name] = value
+    return applied
 
 
 def _resolve_model_reasoning_effort(
@@ -175,59 +110,15 @@ def _resolve_model_reasoning_effort(
         return None, output_format
 
     if provider_kind == "deepseek" and effort:
-        # DeepSeek 只接受 low / high / max：归并过的档位、以及 thinking 关闭时的丢弃，都必须说出来，
-        # 否则「面板显示 low / max，实际下发 high / 根本不发」无从排查。
+        # DeepSeek 只接受 low / high / max：归并过的档位必须说出来，否则「面板显示 low / max，
+        # 实际下发 high」无从排查。思考开关由 Magpie 侧控制，不再由这里的配置决定。
         configured = str(raw).strip().casefold()
         effective = DEEPSEEK_EFFORT_MAP.get(configured)
         if effective is not None and effective != configured:
             logger.warning(
                 f"模型 {key} 的推理强度 {configured} 在 DeepSeek 官方只支持 low / high / max，已按 {effective} 处理"
             )
-        thinking_mode = _normalize_deepseek_thinking_mode(
-            getattr(getattr(model_config, "settings", None), "deepseek_thinking_mode", "enabled")
-        )
-        if thinking_mode == "false":
-            logger.warning(
-                f"模型 {key} 的思考模式已关闭（settings.deepseek_thinking_mode），推理强度 {effort} 不会下发"
-            )
     return effort, output_format
-
-
-def _infer_missing_model_params(existing_data: dict[Any, Any]) -> list[str]:
-    """R12：旧配置缺 enabled_params 时按“值 ≠ schema 默认值”推断一次并写回。
-
-    只在配置文件里**没有** enabled_params 的模型条目上执行；推断结果直接写进待落盘的
-    原始数据（随后由 dataclass_to_toml 补全并原子写回），并登记模型引用名供面板提示
-    「已按旧配置推断，请复核」。
-    """
-    from neobot_app.config.model_params import infer_enabled_params, mark_inferred
-
-    models_raw = existing_data.get("models")
-    if not isinstance(models_raw, dict):
-        return []
-    registry = models_raw.get("registry")
-    if not isinstance(registry, list):
-        return []
-    inferred_keys: list[str] = []
-    for entry in registry:
-        if not isinstance(entry, dict):
-            continue
-        settings_raw = entry.get("settings")
-        if not isinstance(settings_raw, dict) or "enabled_params" in settings_raw:
-            continue
-        inferred = infer_enabled_params(settings_raw)
-        settings_raw["enabled_params"] = inferred
-        # 兼容两种写法：迁移前叫 key，迁移后叫 model_ref（都是「本机引用名」）。
-        model_ref = str(entry.get("model_ref") or entry.get("key") or "").strip()
-        if model_ref:
-            inferred_keys.append(model_ref)
-        logger.info(
-            f"模型 {model_ref or '?'} 的配置缺少 enabled_params，已按旧配置推断: "
-            + (", ".join(inferred) if inferred else "（无可选参数需要启用）")
-        )
-    if inferred_keys:
-        mark_inferred(inferred_keys)
-    return inferred_keys
 
 
 def _check_placeholders(obj: Any, path: str = "") -> list[str]:
@@ -490,8 +381,8 @@ class Config:
             if reasoning_effort:
                 # 「配了却没生效」最难排查：生效值必须在启动日志里能直接看到
                 logger.debug(f"模型 {model_ref} 的推理强度: {reasoning_effort}（{reasoning_effort_format} 系）")
-            # 只下发 enabled_params 里、且 scope 匹配的可选参数；其余值原地保留在配置里
-            enabled_params = _resolve_enabled_params(
+            # 可选参数：非默认值即下发（不再有启用清单），scope 不匹配的值原地保留在配置里
+            optional_values = _build_optional_param_values(
                 settings_config,
                 key=model_ref,
                 provider_name=provider_name,
@@ -499,9 +390,7 @@ class Config:
             )
 
             def _optional(name: str, default: Any) -> Any:
-                if name not in enabled_params:
-                    return default
-                return getattr(settings_config, name, default)
+                return optional_values.get(name, default)
 
             settings = ModelSettings(
                 temperature=getattr(settings_config, "temperature", None),
@@ -510,12 +399,6 @@ class Config:
                 top_p=getattr(settings_config, "top_p", None),
                 frequency_penalty=_optional("frequency_penalty", None),
                 presence_penalty=_optional("presence_penalty", None),
-                extra_body=_build_runtime_extra_body(
-                    settings_config,
-                    key=model_ref,
-                    provider_name=provider_name,
-                    model_type=model_type_value,
-                ),
                 image_api=str(_optional("image_api", "auto") or "auto"),
                 image_reference_param=str(_optional("image_reference_param", "image") or "image"),
                 reasoning_effort=reasoning_effort,
@@ -666,10 +549,6 @@ class Config:
                 f"原因: {load_error}\n"
                 "请修复该文件（或先移走它重新生成）后重试。"
             )
-
-        if file_exists and existing_data:
-            # R12：旧 config.toml 缺 enabled_params 时推断一次并写回（不丢值、不改行为）
-            _infer_missing_model_params(existing_data)
 
         toml_doc, missing_required, missing_optional = dataclass_to_toml(
             schema, existing_data if file_exists else None, is_root=True

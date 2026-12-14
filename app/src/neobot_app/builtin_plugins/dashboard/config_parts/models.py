@@ -6,7 +6,7 @@ import re
 from dataclasses import fields
 from typing import Any
 
-from neobot_app.config.model_params import apply_model_param_catalog, is_inferred
+from neobot_app.config.model_params import apply_model_param_catalog
 from neobot_app.config.reasoning_effort import describe_reasoning_effort
 from neobot_app.config.schemas.bot import (
     MODEL_TYPE_LABELS,
@@ -115,10 +115,6 @@ def models_view(config: Any = None) -> dict[str, Any]:
             # label 带上「实际下发 / 不生效」原因，避免面板显示一个根本没发出去的值。
             reasoning_effort = str(getattr(definition, "reasoning_effort", "") or "")
             model_type_value = str(getattr(definition, "model_type", "chat") or "chat")
-            settings_obj = getattr(definition, "settings", None)
-            thinking_mode = str(
-                getattr(settings_obj, "deepseek_thinking_mode", "enabled") or ""
-            ).strip().casefold()
             library.append(
                 {
                     # model_ref = 本机引用名（不发供应商）；model_name 才是发出去的模型名。
@@ -133,8 +129,6 @@ def models_view(config: Any = None) -> dict[str, Any]:
                         reasoning_effort,
                         provider_kind=_normalize_provider_kind(provider_name),
                         model_type=model_type_value,
-                        thinking_enabled=thinking_mode
-                        not in {"disabled", "disable", "false", "off", "no", "0"},
                     ),
                     "model_type": model_type_value,
                     "type_label": str(
@@ -158,8 +152,6 @@ def models_view(config: Any = None) -> dict[str, Any]:
                     "api_key_configured": bool(platform.get("has_key")),
                     # 完整条目（供面板编辑；模型条目不含密钥）
                     "entry": _jsonable(definition),
-                    # spec(4) Part B R12：本次启动按旧配置推断过 enabled_params
-                    "params_inferred": is_inferred(model_ref),
                 }
             )
         assignments = {

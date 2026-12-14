@@ -75,7 +75,9 @@ class TTS:
     tts_provider: str = field(
         default="siliconflow",
         metadata={
-            "description": "TTS提供商：siliconflow（硅基流动，默认） / volcengine（火山引擎）"
+            "description": "TTS提供商：siliconflow（硅基流动，默认） / volcengine（火山引擎） / magpie（本地网关）",
+            "options": ["siliconflow", "volcengine", "magpie"],
+            "options_strict": False,
         },
     )
     response_format: str = field(

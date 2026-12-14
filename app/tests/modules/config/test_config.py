@@ -243,7 +243,7 @@ async def test_reload_success_reports_hot_and_restart_items(monkeypatch):
 
 
 def test_load_only_deepseek_key_registers_chat_models_with_details(monkeypatch, tmp_path):
-    """仅配置 DeepSeek 平台环境变量时，四个对话模型必须注册且 base_url/api_key/extra_body 完整正确。"""
+    """仅配置 DeepSeek 平台环境变量时，四个对话模型必须注册且 base_url/api_key 完整正确。"""
     # Arrange
     _clear_platform_env(monkeypatch)
     for key, value in _DEEPSEEK_KEYS.items():
@@ -260,17 +260,14 @@ def test_load_only_deepseek_key_registers_chat_models_with_details(monkeypatch, 
         'display_name = "主对话模型（Agent模型编号0）"\n'
         'provider = "DeepSeek"\n'
         'model_name = "deepseek-flash"\n'
-        "[models.registry.settings]\n"
-        "deepseek_random_thinking_probability = 2.5\n"
-        'deepseek_reasoning_effort = "high"\n'
+        'reasoning_effort = "high"\n'
         "\n"
         "[[models.registry]]\n"
         'model_ref = "deepseek-flash-max"\n'
         'display_name = "Agent模型编号1"\n'
         'provider = "DeepSeek"\n'
         'model_name = "deepseek-flash"\n'
-        "[models.registry.settings]\n"
-        'deepseek_reasoning_effort = "max"\n'
+        'reasoning_effort = "max"\n'
         "\n"
         "[[models.registry]]\n"
         'model_ref = "deepseek-flash-high"\n'
@@ -282,9 +279,7 @@ def test_load_only_deepseek_key_registers_chat_models_with_details(monkeypatch, 
         'model_ref = "deepseek-flash-off"\n'
         'display_name = "Agent模型编号3"\n'
         'provider = "DeepSeek"\n'
-        'model_name = "deepseek-flash"\n'
-        "[models.registry.settings]\n"
-        'deepseek_thinking_mode = "disabled"\n',
+        'model_name = "deepseek-flash"\n',
         encoding="utf-8",
     )
 
@@ -308,25 +303,15 @@ def test_load_only_deepseek_key_registers_chat_models_with_details(monkeypatch, 
         assert registered.base_url == _DEEPSEEK_KEYS["DeepSeek_URL"]
         assert registered.api_key == _DEEPSEEK_KEYS["DeepSeek_APIKey"]
     assert "Agent模型编号0" in registry.get("deepseek-flash").display_name
-    primary_extra = registry.get("deepseek-flash").settings.extra_body
-    assert primary_extra["__deepseek_reasoning_effort__"] == "high"
-    assert primary_extra["__deepseek_random_thinking_probability__"] == 1.0
-    assert primary_extra["__deepseek_thinking_mode__"] == "true"
-    assert (
-        registry.get("deepseek-flash-max").settings.extra_body[
-            "__deepseek_reasoning_effort__"
-        ]
-        == "max"
+    # 推理强度只有顶层一个入口（旧的 settings 私有键已随 Magpie 托管删除）
+    assert registry.get("deepseek-flash").settings.reasoning_effort == "high"
+    assert registry.get("deepseek-flash-max").settings.reasoning_effort == "max"
+    assert registry.get("deepseek-flash-high").settings.reasoning_effort is None
+    assert registry.get("deepseek-flash-off").settings.reasoning_effort is None
+    assert not any(
+        str(key).startswith("__deepseek")
+        for key in (registry.get("deepseek-flash").settings.extra_body or {})
     )
-    assert (
-        registry.get("deepseek-flash-off").settings.extra_body[
-            "__deepseek_thinking_mode__"
-        ]
-        == "false"
-    )
-    assert registry.get("deepseek-flash-high").settings.extra_body[
-        "__deepseek_random_thinking_probability__"
-    ] == 0.6
 
 
 def test_load_missing_items_reports_exact_full_list_with_multiple_reasons(
@@ -464,12 +449,12 @@ def test_migrations_registered_and_applied_on_load(monkeypatch, tmp_path):
     config_obj = Config.load(cfg_path, BotConfig)
 
     # Assert
-    assert config_obj.version == "0.11.4"
+    assert config_obj.version == "0.11.5"
     assert not hasattr(config_obj.chat, "group_prompt_template")
     assert config_obj.bot.bot_data, "bot_data 必须保留"
     raw = cfg_path.read_text(encoding="utf-8")
     assert "group_prompt_template" not in raw
-    assert 'version = "0.11.4"' in raw
+    assert 'version = "0.11.5"' in raw
 
 
 def test_migration_v6_to_v7_renames_legacy_default_model_keys(monkeypatch, tmp_path):
@@ -521,7 +506,7 @@ def test_migration_v6_to_v7_renames_legacy_default_model_keys(monkeypatch, tmp_p
     config_obj = Config.load(cfg_path, BotConfig)
 
     # Assert
-    assert config_obj.version == "0.11.4"
+    assert config_obj.version == "0.11.5"
     refs = [item.model_ref for item in config_obj.models.registry]
     # pro 与 flash-max 是同一模型（同 model_name + 同 max 推理），合并后不留重复条目
     assert refs == ["deepseek-flash-max", "deepseek-flash-high", "deepseek-flash-off"]
@@ -581,7 +566,7 @@ def test_migration_v4_to_v5_moves_console_and_image_models(monkeypatch, tmp_path
     config_obj = Config.load(cfg_path, BotConfig)
 
     # Assert
-    assert config_obj.version == "0.11.4"
+    assert config_obj.version == "0.11.5"
     # 面板配置已移出本体配置（见 plugin_config_migration），旧分区直接丢弃
     assert not hasattr(config_obj, "console")
     assert not hasattr(config_obj, "dashboard")

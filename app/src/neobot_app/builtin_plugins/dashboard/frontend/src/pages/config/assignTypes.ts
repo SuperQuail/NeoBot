@@ -1,10 +1,12 @@
 // pages/config/assignTypes.ts —— 分配页的草稿与选择类型（纯类型，避免循环依赖）
 
+/** 来源筛选：全部 / 原生模型库 / Magpie 网关（含路由组，不含原生 TTS、生图模型） */
 export type AssignSourceFilter = 'all' | 'native' | 'magpie';
 
 /** 一次选择的来源与目标：来源用于展示，目标用于落成模型库引用 */
 export interface Selection {
-  source: 'native' | 'magpie';
+  /** magpie-group 只出现在候选侧；保存时与 magpie 走同一条条目路径 */
+  source: 'native' | 'magpie' | 'magpie-group';
   target: AssignTarget;
 }
 

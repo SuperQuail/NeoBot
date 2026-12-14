@@ -2,8 +2,7 @@
 
 从真实 config.toml 注册生图模型（provider=DeepSeek），再抓取发往
 /images/generations 的请求体：
-- 自定义参数（extra_body）原样并入生图 payload；
-- 生图 payload 不含 __deepseek_*__ 内部键（修掉 spec 2.5 的既有缺陷）。
+- 生图 payload 只带生图自己的字段，不含已被删除的自定义参数 / __deepseek_*__ 内部键。
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ import pytest
 from PIL import Image
 
 from neobot_app.config.loader.manager import Config
-from neobot_app.config.model_params import clear_inferred
 from neobot_app.config.schemas.bot import BotConfig
 from neobot_app.drawing.config import DrawServiceConfig
 from neobot_app.drawing.service import CreatorImageService
@@ -42,7 +40,6 @@ _CONFIG = (
     'model_name = "stub-image-xl"\n'
     "[models.registry.settings]\n"
     "timeout_seconds = 30.0\n"
-    "extra_body = { top_k = 40 }\n"
     "\n[agent.creator]\nenabled = true\n"
     "\n[models.assignments]\n"
     'creator_image_models = ["img-a"]\n'
@@ -52,10 +49,8 @@ _CONFIG = (
 @pytest.fixture(autouse=True)
 def _clean_registry():
     get_model_registry().clear()
-    clear_inferred()
     yield
     get_model_registry().clear()
-    clear_inferred()
 
 
 def _png_bytes() -> bytes:
@@ -94,15 +89,13 @@ async def _make_service(tmp_path: Path, model: Any, handler) -> tuple[CreatorIma
     return service, engine
 
 
-async def test_custom_extra_body_reaches_image_payload_without_internal_keys(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """A20（生图）+ A25：自定义参数进 payload，内部键不进 payload。"""
+async def test_image_payload_has_no_retired_param_keys(tmp_path: Path, monkeypatch) -> None:
+    """A25：生图 payload 只带生图字段——旧的 extra_body / 内部键都不再出现。"""
     for key, value in _DEEPSEEK_ENV.items():
         monkeypatch.setenv(key, value)
     config_path = tmp_path / "bot.toml"
     config_path.write_text(_CONFIG, encoding="utf-8")
-    Config.load(config_path, BotConfig)
+    config_obj = Config.load(config_path, BotConfig)
 
     # 生图服务以注册表里的模型为准（真实运行路径）
     monkeypatch.setattr(
@@ -110,7 +103,9 @@ async def test_custom_extra_body_reaches_image_payload_without_internal_keys(
         lambda name: get_model_registry().get(name),
     )
     model = get_model_registry().get("img-a")
-    assert not any(str(key).startswith("__deepseek") for key in model.settings.extra_body)
+    # 配置 schema 已删除 extra_body；运行时 chat settings 的同名字段只服务 provider 内部。
+    assert not hasattr(config_obj.models.by_ref()["img-a"].settings, "extra_body")
+    assert not (model.settings.extra_body or {})
 
     payloads: list[dict[str, Any]] = []
     paths: list[str] = []
@@ -128,7 +123,6 @@ async def test_custom_extra_body_reaches_image_payload_without_internal_keys(
         await engine.dispose()
 
     assert paths == ["/images/generations"]
-    assert payloads[0]["top_k"] == 40
     assert payloads[0]["model"] == "stub-image-xl"
     assert "prompt" in payloads[0]
     assert not any(str(key).startswith("__deepseek") for key in payloads[0])

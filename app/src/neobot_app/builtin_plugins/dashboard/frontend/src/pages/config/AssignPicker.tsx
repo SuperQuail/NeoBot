@@ -1,10 +1,10 @@
-// pages/config/AssignPicker.tsx —— 单用途的模型选择：搜索、来源筛选与直接点选
+// pages/config/AssignPicker.tsx —— 右侧候选面板：搜索、来源过滤与点选即选中
 // 纯展示：候选、当前选择与可用状态都由父级给出，选择通过 onChange 回传。
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Check, Search } from 'lucide-react';
-import type { ModelItem } from '../../api/types';
 import SelectControl from '../../components/ui/SelectControl';
 import type { AssignSourceFilter, Selection } from './assignTypes';
+import type { Candidate } from './assignmentModel';
 import {
   candidateGroup,
   matchesQuery,
@@ -15,12 +15,12 @@ import {
   sourceLabel,
 } from './assignmentModel';
 
-export type Candidate = ModelItem & { source: 'native' | 'magpie' };
+export type { Candidate };
 
 const SOURCE_OPTIONS: ReadonlyArray<{ value: AssignSourceFilter; label: string }> = [
   { value: 'all', label: '全部来源' },
-  { value: 'native', label: '原生模型库' },
   { value: 'magpie', label: 'Magpie 网关' },
+  { value: 'native', label: '原生模型库' },
 ];
 
 const MAX_VISIBLE = 60;
@@ -31,7 +31,8 @@ export function keysOf(model: Candidate): string {
 
 export function selectionOf(model: Candidate): Selection {
   return {
-    source: model.source,
+    // 路由组与供应商模型都落成 Magpie 条目，两边共用保存路径。
+    source: model.source === 'native' ? 'native' : 'magpie',
     target: {
       ref: String(model.model_ref || ''),
       model_id: modelNameOf(model),
@@ -53,6 +54,7 @@ function CandidateButton({
   disabled: boolean;
   onSelect: (model: Candidate) => void;
 }) {
+  const provider = String(model.provider || '');
   return (
     <button
       type="button"
@@ -62,20 +64,21 @@ function CandidateButton({
       onClick={() => onSelect(model)}
     >
       <span className="assign-choice-glyph" aria-hidden="true">
-        {selected ? <Check size={14} /> : null}
+        {selected ? <Check size={13} /> : null}
       </span>
       <span className="assign-choice-body">
         <strong>{modelLabel(model)}</strong>
         <small>
           {sourceLabel(model)}
-          <span aria-hidden="true"> · </span>
-          {model.provider || '未指定供应商'}
+          {provider ? (
+            <>
+              <span aria-hidden="true"> · </span>
+              {provider}
+            </>
+          ) : null}
         </small>
         <span className="assign-choice-meta">
           <code>{modelNameOf(model) || model.model_ref || '—'}</code>
-          {model.model_ref && model.model_ref !== modelNameOf(model) && (
-            <span>引用名 {model.model_ref}</span>
-          )}
           {model.model_type && model.model_type !== expected && <span>{model.model_type}</span>}
         </span>
       </span>
@@ -84,19 +87,20 @@ function CandidateButton({
 }
 
 export default function AssignPicker({
+  owner,
   candidates,
   selections = [],
   expected,
-  expectedLabel,
   disabled,
   multi = false,
   onChange,
   emptyHint,
 }: {
+  /** 当前用途标题：用于搜索框与候选区的可达名称 */
+  owner: string;
   candidates: Candidate[];
   selections?: Selection[];
   expected: string;
-  expectedLabel: string;
   disabled: boolean;
   multi?: boolean;
   onChange: (next: Selection[]) => void;
@@ -109,26 +113,33 @@ export default function AssignPicker({
   const selectedKeys = new Set(
     selections.map((item) => `${item.source}:${item.target.ref}:${item.target.model_id}`),
   );
-  const isSelected = (model: Candidate) =>
-    selectedKeys.has(`${model.source}:${model.model_ref || ''}:${modelNameOf(model)}`);
+  const isSelected = (model: Candidate) => {
+    const key = keysOf(model);
+    const nativeKey = key.replace(/^[^:]+:/, 'native:');
+    return selectedKeys.has(key) || selectedKeys.has(nativeKey);
+  };
 
   const ordered = useMemo(() => sortCandidates(candidates, expected), [candidates, expected]);
-  const filtered = useMemo(
+  const visible = useMemo(
     () =>
-      ordered.filter((model) => matchesSource(model, source) && matchesQuery(model, deferredQuery)),
+      ordered
+        .filter((model) => matchesSource(model, source) && matchesQuery(model, deferredQuery))
+        .slice(0, MAX_VISIBLE),
     [ordered, source, deferredQuery],
   );
-  const visible = filtered.slice(0, MAX_VISIBLE);
-  const grouped = useMemo(() => {
-    const groups: Array<{ label: string; items: Candidate[] }> = [];
+  // 固定分组：Magpie 供应商 / Magpie 路由组 / 原生模型库 / 原生生图 / 原生语音。
+  // 不再按「候选多不多」切换两套分组，避免同一用途的组名忽左忽右。
+  const groups = useMemo(() => {
+    const result: Array<{ mode: 'source' | 'type'; label: string; items: Candidate[] }> = [];
     for (const model of visible) {
-      const label = candidateGroup(model, expectedLabel);
-      const last = groups.at(-1);
-      if (last && last.label === label) last.items.push(model);
-      else groups.push({ label, items: [model] });
+      const mode = 'type' as const;
+      const label = candidateGroup(model);
+      const last = result.at(-1);
+      if (last && last.mode === mode && last.label === label) last.items.push(model);
+      else result.push({ mode, label, items: [model] });
     }
-    return groups;
-  }, [visible, expectedLabel]);
+    return result;
+  }, [visible]);
 
   const toggle = (model: Candidate) => {
     if (disabled) return;
@@ -137,19 +148,22 @@ export default function AssignPicker({
       onChange(isSelected(model) ? [] : [selectionOf(model)]);
       return;
     }
+    const selection = selectionOf(model);
     onChange(
       isSelected(model)
-        ? selections.filter((item) => `${item.source}:${item.target.ref}:${item.target.model_id}` !== keysOf(model))
-        : [...selections, selectionOf(model)],
+        ? selections.filter((item) => item.target.ref !== selection.target.ref)
+        : [...selections, selection],
     );
   };
+
+  const searchLabel = `${owner}的候选模型`;
 
   return (
     <div className="assign-picker">
       <div className="assign-picker-toolbar">
         <label className="assign-search">
           <Search size={15} aria-hidden="true" />
-          <span className="sr-only">{multi ? '搜索可选模型' : '搜索可选模型'}</span>
+          <span className="sr-only">{searchLabel}</span>
           <input
             type="search"
             className="input"
@@ -161,7 +175,7 @@ export default function AssignPicker({
         </label>
         <div className="assign-source">
           <SelectControl
-            label="来源筛选"
+            label={`${owner}的来源筛选`}
             value={source}
             disabled={disabled}
             onValueChange={(value) => setSource(value as AssignSourceFilter)}
@@ -170,19 +184,17 @@ export default function AssignPicker({
         </div>
       </div>
 
-      {grouped.length === 0 ? (
-        <p className="assign-picker-empty">
-          {emptyHint || '没有匹配的模型，换个关键词或来源筛选试试。'}
-        </p>
+      {groups.length === 0 ? (
+        <p className="assign-picker-empty">{emptyHint || '没有匹配的模型，换个关键词或来源筛选试试。'}</p>
       ) : (
         <div className="assign-groups">
-          {grouped.map((group) => (
-            <section className="assign-group" key={group.label} aria-label={group.label}>
+          {groups.map((group) => (
+            <section className="assign-group" key={`${group.mode}-${group.label}`} aria-label={group.label}>
               <h5 className="assign-group-title">{group.label}</h5>
               <div className="assign-group-items">
                 {group.items.map((model) => (
                   <CandidateButton
-                    key={keysOf(model) + model.model_ref}
+                    key={`${keysOf(model)}:${String(model.model_ref ?? '')}`}
                     model={model}
                     selected={isSelected(model)}
                     expected={expected}
@@ -195,11 +207,15 @@ export default function AssignPicker({
           ))}
         </div>
       )}
-      {filtered.length > visible.length && (
-        <p className="assign-picker-more">
-          还有 {filtered.length - visible.length} 个结果；继续输入关键词可缩小范围。
-        </p>
+      {visible.length >= MAX_VISIBLE && (
+        <p className="assign-picker-more">只显示前 {MAX_VISIBLE} 个结果；继续输入关键词可缩小范围。</p>
       )}
     </div>
   );
+}
+
+/** 候选面板的默认摘要文案（候选为空时使用） */
+export function emptyCandidateHint(hasLibrary: boolean, hasGateway: boolean): string {
+  if (!hasLibrary && !hasGateway) return '模型库为空。先在「模型库」添加模型，或在 Magpie 网关启动后使用本地模型。';
+  return '没有可用的模型，换个用途或调整来源筛选试试。';
 }

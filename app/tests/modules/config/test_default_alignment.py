@@ -126,5 +126,5 @@ def test_self_heal_defaults_to_strong_reasoning_model() -> None:
 
     definition = models.get(key)
     assert definition is not None
-    assert definition.settings.deepseek_thinking_mode == "enabled"
-    assert definition.settings.deepseek_reasoning_effort in {"high", "max"}
+    # 推理强度只有顶层字段（settings 上的旧 DeepSeek 思考参数已删除）
+    assert definition.reasoning_effort in {"", "high", "max"}

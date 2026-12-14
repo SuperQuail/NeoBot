@@ -4,13 +4,7 @@
 //   1. 分配候选：原生模型库 + Magpie 网关（本地 /v1 目录）统一成「来源 + 分组」；
 //   2. 网关挂钩：把某个用途的选择落成模型库条目（openai_compatible + @magpie）；
 //   3. 引用名：只含字母、数字、下划线、点和短横线，保存时据此识别可自动生成。
-import type {
-  AssignDraft,
-  AssignSourceFilter,
-  AssignTarget,
-  GatewayCandidate,
-  Selection,
-} from './assignTypes';
+import type { AssignDraft, AssignSourceFilter, AssignTarget, Selection } from './assignTypes';
 import type { MagpieCatalog, ModelItem, ModelsPayload } from '../../api/types';
 
 /** Magpie 本地网关的契约（后端按来源识别，不读真实密钥） */
@@ -20,13 +14,36 @@ export const MAGPIE_PROVIDER = 'magpie';
 
 type RoleMeta = NonNullable<ModelsPayload['roles_meta']>[number];
 
+/** 候选来源：Magpie 供应商 / Magpie 路由组 / 原生模型库 */
+export type CandidateSource = 'native' | 'magpie' | 'magpie-group';
+
+/** 网关目录里以 `group/`、`auto/` 开头的是路由组，其余按供应商归类 */
+const GROUP_ROUTE = /^(group|auto)\//;
+
 /** 模型类型 → 分组（候选项按此排序，分组名与用途一致） */
+const TYPE_ORDER = ['chat', 'reasoning', 'vision', 'image', 'tts', 'other'];
+
 const GROUP_BY_TYPE: Record<string, string> = {
   chat: '对话',
   vision: '视觉',
   image: '生图',
   tts: '语音',
 };
+
+/** Magpie 展示名：`供应商 · 模型名`；路由组只显示组名（组名里已带 `group/` 标记） */
+function magpieLabel(model: { name?: string; provider?: string }, id: string): string {
+  if (GROUP_ROUTE.test(id)) return id;
+  const provider = String(model.provider || '').trim();
+  const name = String(model.name || '').trim() || id;
+  if (!provider) return name;
+  if (name.toLowerCase().startsWith(`${provider.toLowerCase()} ·`)) return name;
+  return `${provider} · ${name}`;
+}
+
+/** 候选的来源判定：显式的 magpie-group 优先，其余按是否 Magpie 条目区分 */
+export function isMagpieSource(source?: string): boolean {
+  return source === 'magpie' || source === 'magpie-group';
+}
 
 export function modelLabel(model: ModelItem): string {
   return model.display_name || model.model_name || model.model_ref || '未命名模型';
@@ -91,15 +108,17 @@ function autoRefFor(modelName: string, taken: Set<string>): string {
   return candidate;
 }
 
-/** 供展示的候选：原生模型库条目 + 一个网关条目（保存时展开为原生模型库条目） */
+export type Candidate = ModelItem & { source: CandidateSource };
+
+/** 供展示的候选：原生模型库条目 + 网关目录条目（保存时展开为原生模型库条目） */
 export function buildCandidates(
   library: ModelItem[],
   catalog: MagpieCatalog | null,
   meta: RoleMeta,
   data: ModelsPayload | null,
-): Array<ModelItem & { source: 'native' | 'magpie' }> {
+): Candidate[] {
   const expected = roleType(meta, data);
-  const candidates: Array<ModelItem & { source: 'native' | 'magpie' }> = library.map((model) => ({
+  const candidates: Candidate[] = library.map((model) => ({
     ...model,
     source: isMagpieModel(model) ? 'magpie' : 'native',
   }));
@@ -111,21 +130,21 @@ export function buildCandidates(
   for (const model of catalog.models) {
     if (!model?.id || covered.has(model.id)) continue;
     const id = model.id;
-    const name = model.name || id;
+    const label = magpieLabel(model, id);
     const ref = autoRefFor(id, taken);
+    const group = GROUP_ROUTE.test(id);
     taken.add(ref);
     candidates.push({
       model_ref: ref,
       model_name: id,
-      display_name: name,
-      provider: MAGPIE_PROVIDER,
+      display_name: label,
+      provider: group ? MAGPIE_PROVIDER : model.provider || id.split('/')[0] || MAGPIE_PROVIDER,
       model_type: expected || 'chat',
-      source: 'magpie',
-      group: /^(group|auto)\//.test(id) ? 'Magpie · 路由组' : `Magpie · ${model.provider || id.split('/')[0] || '其他'}`,
+      source: group ? 'magpie-group' : 'magpie',
       entry: {
         model_ref: ref,
         model_type: expected || 'chat',
-        display_name: name,
+        display_name: label,
         provider: MAGPIE_PROVIDER,
         model_name: id,
       },
@@ -134,49 +153,54 @@ export function buildCandidates(
   return candidates;
 }
 
-/** 关键词匹配（名称 / 供应商模型名 / 引用名 / 群组 / 供应商） */
+/** 关键词匹配（名称 / 供应商模型名 / 引用名 / 类型 / 供应商） */
 export function matchesQuery(model: ModelItem, query: string): boolean {
   const keyword = query.trim().toLowerCase();
   if (!keyword) return true;
-  return [modelLabel(model), modelNameOf(model), model.model_ref, model.group, model.provider]
+  return [modelLabel(model), modelNameOf(model), model.model_ref, model.provider, model.model_type]
     .filter(Boolean)
     .some((value) => String(value).toLowerCase().includes(keyword));
 }
 
 export function matchesSource(model: { source?: string }, filter: AssignSourceFilter): boolean {
   if (filter === 'all') return true;
+  if (filter === 'magpie') return isMagpieSource(model.source);
   return (model.source || 'native') === filter;
 }
 
 /** 候选排序：推荐类型优先，其次按分组与名称；同一顺序在筛选前后保持一致 */
-export function sortCandidates<T extends ModelItem & { source: 'native' | 'magpie' }>(
+export function sortCandidates<T extends ModelItem & { source: CandidateSource }>(
   candidates: T[],
   expected: string,
 ): T[] {
+  // 确定性排序：推荐类型在前，其余按类型固定顺序，再按显示名。
+  // 不用 localeCompare 分类型：中文排序在不同 ICU 版本下不稳定，候选顺序会漂。
+  const rank = (type: string) => {
+    const index = TYPE_ORDER.indexOf(type || '');
+    return index === -1 ? TYPE_ORDER.length : index;
+  };
   return [...candidates].sort((left, right) => {
     const recommend = Number(right.model_type === expected) - Number(left.model_type === expected);
     if (recommend) return recommend;
-    const group = String(left.group || GROUP_BY_TYPE[left.model_type || ''] || '其他').localeCompare(
-      String(right.group || GROUP_BY_TYPE[right.model_type || ''] || '其他'),
-      'zh-Hans-CN',
-    );
-    if (group) return group;
+    const type = rank(String(left.model_type || '')) - rank(String(right.model_type || ''));
+    if (type) return type;
     return modelLabel(left).localeCompare(modelLabel(right), 'zh-Hans-CN');
   });
 }
 
-/** 候选项的分组名：原生模型按类型，网关模型统一为一个分组 */
-export function candidateGroup(
-  model: { source?: string; group?: string; model_type?: string },
-  typeLabelText: string,
-): string {
-  if ((model.source || 'native') === 'magpie') return model.group || 'Magpie 网关（本地）';
-  if (model.group) return String(model.group);
-  const label = GROUP_BY_TYPE[model.model_type || ''];
-  if (label && typeLabelText && model.model_type && model.model_type === 'chat')
-    return `推荐类型 · ${typeLabelText}`;
-  if (label) return label;
-  return '其他类型（仍可选择）';
+/**
+ * 候选的分组名（与筛选顺序无关，只取决于候选本身）：
+ * - Magpie 路由组 → 组名；
+ * - Magpie 供应商 → 供应商名（例如 `magpie`、`openai`）；
+ * - 原生 → 模型类型；TTS / 生图单独成组，其余归「其他原生模型」。
+ */
+export function candidateGroup(model: { source?: string; provider?: string; model_type?: string }): string {
+  const source = model.source || 'native';
+  if (source === 'magpie-group') return 'Magpie 路由组';
+  if (source === 'magpie') return model.provider ? String(model.provider) : MAGPIE_PROVIDER;
+  if (model.model_type === 'tts') return '原生语音（TTS）';
+  if (model.model_type === 'image') return '原生生图';
+  return '原生模型库';
 }
 
 export interface GatewayMatch {
@@ -190,11 +214,7 @@ export interface GatewayMatch {
  * - 原生条目：直接用它自己的 model_ref；
  * - 网关目录项：优先复用已有同 model_name 的网关条目，否则用候选预生成的引用名新建。
  */
-export function resolveRef(
-  selection: Selection,
-  library: ModelItem[],
-  _candidates: Array<ModelItem & { source: 'native' | 'magpie' }>,
-): GatewayMatch {
+export function resolveRef(selection: Selection, library: ModelItem[]): GatewayMatch {
   const target = selection.target;
   if (!target.ref && target.model_id) {
     const reused = library.find(
@@ -209,37 +229,30 @@ export function resolveRef(
 }
 
 /** 单选用途当前的引用（空串表示未指定） */
-export function singleRef(
-  draft: AssignDraft,
-  meta: RoleMeta,
-  library: ModelItem[],
-  candidates: Array<ModelItem & { source: 'native' | 'magpie' }>,
-): string {
+export function singleRef(draft: AssignDraft, meta: RoleMeta, library: ModelItem[]): string {
   const selection = draft.selections?.[meta.role];
   if (!selection) return '';
   const first = Array.isArray(selection) ? selection[0] : selection;
   if (!first) return '';
-  return resolveRef(first, library, candidates).ref;
+  return resolveRef(first, library).ref;
 }
 
 /** 多选用途当前的引用列表 */
-export function multiRefs(
-  draft: AssignDraft,
-  meta: RoleMeta,
-  library: ModelItem[],
-  candidates: Array<ModelItem & { source: 'native' | 'magpie' }>,
-): string[] {
+export function multiRefs(draft: AssignDraft, meta: RoleMeta, library: ModelItem[]): string[] {
   const value = draft.selections?.[meta.role];
   const selections = Array.isArray(value) ? value : value ? [value] : [];
-  return selections.map((selection) => resolveRef(selection, library, candidates).ref);
+  return selections.map((selection) => resolveRef(selection, library).ref);
 }
 
 /** 草稿是否与已保存的选择一致 */
 export function selectionsEqual(left: Selection[] = [], right: Selection[] = []): boolean {
-  return left.length === right.length && left.every((item, index) => {
-    const other = right[index];
-    return item.source === other.source && item.target.ref === other.target.ref;
-  });
+  return (
+    left.length === right.length &&
+    left.every((item, index) => {
+      const other = right[index];
+      return item.source === other.source && item.target.ref === other.target.ref;
+    })
+  );
 }
 
 export interface GatewayEntry {
@@ -255,7 +268,7 @@ export interface GatewayEntry {
 export function gatewayEntries(
   draft: AssignDraft,
   library: ModelItem[],
-  candidates: Array<ModelItem & { source: 'native' | 'magpie' }>,
+  candidates: Candidate[],
   roleTypes: Record<string, string>,
 ): GatewayEntry[] {
   const existingRefs = new Set(library.map((model) => String(model.model_ref ?? '')));
@@ -266,7 +279,7 @@ export function gatewayEntries(
     for (const selection of selections) {
       const target: AssignTarget | undefined = selection?.target;
       if (!target?.model_id) continue;
-      if (selection.source !== 'magpie') continue;
+      if (!isMagpieSource(selection.source)) continue;
       const candidate = candidates.find(
         (model) =>
           String(model.model_ref ?? '') === target.ref ||
@@ -295,5 +308,28 @@ export function gatewayEntries(
 
 /** 选择项展示来源：Magpie 网关 / 原生模型库 */
 export function sourceLabel(model: { source?: string }): string {
-  return (model.source || 'native') === 'magpie' ? 'Magpie 网关' : '原生模型库';
+  if (model.source === 'magpie-group') return 'Magpie 路由组';
+  return model.source === 'magpie' ? 'Magpie 网关' : '原生模型库';
+}
+
+/** 当前选择落在候选列表里的哪一项（引用名优先，其次网关模型名） */
+export function findCandidate(candidates: Candidate[], selection: Selection): Candidate | undefined {
+  return candidates.find(
+    (model) =>
+      String(model.model_ref ?? '') === selection.target.ref ||
+      (!!selection.target.model_id &&
+        isMagpieModel(model) &&
+        modelNameOf(model) === selection.target.model_id),
+  );
+}
+
+/** 已保存的用途分配在缺少候选时的占位条目（保留缺失引用提示，不伪造模型） */
+export function missingCandidate(ref: string, selection?: Selection): Candidate {
+  return {
+    model_ref: ref,
+    provider: '',
+    model_type: '',
+    source: selection?.source || 'native',
+    display_name: ref,
+  };
 }

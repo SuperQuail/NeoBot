@@ -97,7 +97,7 @@ class _ConfigIOMixin:
             except Exception as exc:
                 return [{"path": "config.toml", "message": f"TOML 解析失败: {exc}"}]
         else:
-            # 面板伪字段（settings.params）先折叠回 enabled_params / extra_body / 参数值
+            # 面板伪字段（settings.params）先折叠回各可选参数值
             parsed = fold_model_params_in_config(config)
             # 校验按钮必须与保存做同一份类型转换，否则「校验通过、保存 400」
             parsed = _coerce_payload(BotConfig, parsed)

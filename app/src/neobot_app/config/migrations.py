@@ -607,6 +607,90 @@ def migrate_v113_to_v114(old: dict) -> dict:
     return new
 
 
+#: 已被 Magpie 托管淘汰、需要从模型条目 settings 里删除的旧键（spec(4) Part B 的其余部分）。
+#: 顺序即报错时的展示顺序，仅用于文档化；迁移一律无条件删除。
+_LEGACY_MODEL_SETTING_KEYS: tuple[str, ...] = (
+    "deepseek_thinking_mode",
+    "deepseek_reasoning_effort",
+    "deepseek_random_thinking_probability",
+    "enabled_params",
+    "extra_body",
+)
+
+
+@Config.migration(from_version="0.11.4", to_version="0.11.5")
+def migrate_v114_to_v115(old: dict) -> dict:
+    """迁移 0.11.4 -> 0.11.5：删除已被 Magpie 托管淘汰的模型思考 / 参数门禁配置。
+
+    两件事：
+
+    1. 旧 ``settings.deepseek_reasoning_effort`` 上次迁移（0.8->0.9）只是"搬到顶层、
+       旧键保留"，这次彻底删掉旧键 —— 所以删之前必须再搬一次，否则只升到 0.9/0.10
+       就再没升级的部署会丢掉推理强度。判据与 0.8->0.9 完全一致（复用
+       ``_LEGACY_EFFORT_TO_TOP_LEVEL`` / ``_thinking_is_disabled`` / provider 与
+       模型类型判断），只有**顶层留空**、DeepSeek 系、非生图 / TTS、且思考未关闭的
+       条目才补写顶层值；
+    2. 无条件删除 ``deepseek_thinking_mode`` / ``deepseek_reasoning_effort`` /
+       ``deepseek_random_thinking_probability`` / ``enabled_params`` / ``extra_body``
+       五个 settings 键：运行期配置 schema 已没有这些字段，留在文件里就是"配了却不
+       生效"，还会让面板整份保存时被当作未知配置项拦下。
+
+    其它字段（含 refresh 后 Magpie 侧写入的条目）一律原样保留。
+    """
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.5"
+
+    models = old.get("models")
+    if models is None:
+        return new
+    if not isinstance(models, dict):
+        # 形态不可识别：原样保留，迁移只负责能看懂的部分
+        new["models"] = models
+        return new
+
+    registry = models.get("registry")
+    if not isinstance(registry, list):
+        new["models"] = models
+        return new
+
+    migrated: list[Any] = []
+    for entry in registry:
+        if not isinstance(entry, dict):
+            migrated.append(entry)
+            continue
+        item = dict(entry)
+        settings = item.get("settings")
+        if not isinstance(settings, dict):
+            migrated.append(item)
+            continue
+
+        # (a) 先搬：上一步迁移保留的旧键是这次删除前唯一的推理强度来源
+        if (
+            not str(item.get("reasoning_effort") or "").strip()
+            and _is_deepseek_provider(item)
+            and not _is_image_or_tts(item)
+            and not _thinking_is_disabled(settings)
+        ):
+            legacy = str(settings.get("deepseek_reasoning_effort") or "").strip().casefold()
+            effort = _LEGACY_EFFORT_TO_TOP_LEVEL.get(legacy)
+            if effort is not None:
+                item["reasoning_effort"] = effort
+
+        # (b) 再删：这些键已无运行期读者
+        item["settings"] = {
+            name: value
+            for name, value in settings.items()
+            if name not in _LEGACY_MODEL_SETTING_KEYS
+        }
+        migrated.append(item)
+
+    # registry 之外的 models 字段（assignments / 其它自定义段）一律原样保留
+    new_models = {name: value for name, value in models.items() if name != "registry"}
+    new_models["registry"] = migrated
+    new["models"] = new_models
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

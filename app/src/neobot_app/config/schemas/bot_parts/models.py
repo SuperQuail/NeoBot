@@ -1,7 +1,7 @@
-"""模型定义段：计费、运行参数、DeepSeek 思考参数与模型条目。"""
+"""模型定义段：计费、运行参数与模型条目。"""
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from neobot_app.config.reasoning_effort import EFFORT_OPTIONS, OPTION_GROUPS, OPTION_LABELS
 
@@ -50,8 +50,7 @@ class ModelSettings:
         default=1.0,
         metadata={"description": "Top P 采样参数"},
     )
-    # ── 可选参数（spec(4) Part B）：只有列入 enabled_params 才会下发到请求体 ──
-    # 值一律原地保留：未列入 enabled_params 只是不下发，重新加入即恢复。
+    # ── 可选参数（spec(4) Part B）：值为默认值时不下发，改过的值一律下发 ──
     # hidden=True：不出现在通用表单里，改由模型参数区（kind=model_params）按需增删。
     frequency_penalty: float = field(
         default=0.0,
@@ -80,58 +79,16 @@ class ModelSettings:
             "hidden": True,
         },
     )
-    enabled_params: List[str] = field(
-        default_factory=list,
-        metadata={
-            "description": "本模型启用的可选参数名清单（spec(4) Part B）：只有列在这里的可选参数才会"
-            "进入请求体；未列入的参数值原样保留在配置里，重新加入即恢复。可用名字见参数目录"
-            "（频率惩罚 / 存在惩罚 / 生图接口形态 / 参考图字段名 / DeepSeek 思考参数）",
-            "hidden": True,
-        },
-    )
-    extra_body: Dict[str, Any] = field(
-        default_factory=dict,
-        metadata={
-            "description": "自定义请求体参数（key = 参数名，value 原样并入请求体）：聊天模型并入聊天"
-            "请求体，生图模型并入生图 payload。键名不得以双下划线（__）开头（内部命名空间）",
-            "hidden": True,
-        },
-    )
 
 
 @dataclass
 class DeepSeekModelSettings(ModelSettings):
-    """DeepSeek 模型运行设置（包含思考模式相关配置）。
-    注意：思考模式配置统一采用 OpenAI 样式作为参考填写，程序会自动根据实际 API 提供方进行样式转换。
-    """
+    """DeepSeek 模型的运行设置。
 
-    deepseek_thinking_mode: str = field(
-        default="enabled",
-        metadata={
-            "description": "思考模式开关（OpenAI 样式）：enabled 开启（默认），disabled 关闭，random 按概率随机开启",
-            "options": ["enabled", "disabled", "random"],
-            "options_strict": True,
-            "hidden": True,
-        },
-    )
-    deepseek_reasoning_effort: str = field(
-        default="high",
-        metadata={
-            "description": "思考强度控制（旧版入口，OpenAI 样式）：仅当模型条目的顶层 reasoning_effort "
-            "留空时生效；minimal/none 映射为 low，medium/xhigh 映射为 high，可选 low / high / max。"
-            "新配置请用模型条目的顶层 reasoning_effort 字段",
-            "options": ["low", "high", "max"],
-            "options_strict": True,
-            "hidden": True,
-        },
-    )
-    deepseek_random_thinking_probability: float = field(
-        default=0.6,
-        metadata={
-            "description": "随机思考开启概率，范围 0.0 到 1.0，仅在思考模式为 random 时生效",
-            "hidden": True,
-        },
-    )
+    DeepSeek 的思考开关 / 思考强度 / 随机思考概率 / 可选参数启用清单 / 自定义请求体曾是
+    本 schema 的字段，现均由 Magpie 托管：推理强度统一走模型条目的顶层 ``reasoning_effort``。
+    子类保留是为了不打断历史配置与外部脚本的 import（字段已删除，旧键由配置迁移清理）。
+    """
 
 
 #: 模型类型：决定面板中的用途分组与默认描述（不限制调用方引用）

@@ -219,8 +219,8 @@ def test_magpie_takes_over_every_chat_like_type(model_type) -> None:
 
 
 @pytest.mark.parametrize("model_type", ["image", "tts"])
-def test_magpie_leaves_image_and_tts_to_native_providers(model_type) -> None:
-    """生图/TTS 仍走原生供应商：推理强度对它们无意义。"""
+def test_magpie_image_and_tts_still_ignore_reasoning_effort(model_type) -> None:
+    """生图/TTS 由网关托管后仍无推理强度概念。"""
     from types import SimpleNamespace
 
     from neobot_app.config.loader.manager import _resolve_model_reasoning_effort

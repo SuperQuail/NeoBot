@@ -53,7 +53,7 @@ const ok = (data: unknown): Result<never> => ({ ok: true, status: 200, error: nu
 
 async function openGateway() {
   render(<AssignPanel />);
-  const toggle = await screen.findByRole('button', { name: /Magpie 网关/ });
+  const toggle = await screen.findByRole('button', { name: /^Magpie/ });
   await userEvent.setup().click(toggle);
   return screen.findByRole('region', { name: 'Magpie 本地网关' });
 }
