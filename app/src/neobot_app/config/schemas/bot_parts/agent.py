@@ -302,6 +302,15 @@ class AgentToolsConfig:
         default=30.0,
         metadata={"description": "敏感工具自动审查单次模型调用超时（秒）"},
     )
+    reviewer_model: str = field(
+        default="",
+        metadata={
+            "description": (
+                "自动审查使用的模型库引用名；留空=沿用主模型/助手模型。"
+                "onebot 与非 onebot 的自动审查共用这一项"
+            )
+        },
+    )
 
 
 @dataclass

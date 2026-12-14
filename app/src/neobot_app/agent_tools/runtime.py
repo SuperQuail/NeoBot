@@ -14,7 +14,11 @@ from jsonschema import Draft202012Validator
 from neobot_app.agent_tools.contracts import AgentToolError, ToolContext, tool_definition
 from neobot_app.agent_tools.permissions import ToolPermissions
 from neobot_app.agent_tools.modes import NATIVE_TOOLS, resolve_mode
+from neobot_app.agent_tools.review import resolve_reviewer_provider
 from neobot_app.config.schemas.bot import AgentToolsConfig
+from neobot_app.utils.logger import get_module_logger
+
+logger = get_module_logger("app.agent_tools.runtime")
 
 Dispatch = Callable[[str, dict], Awaitable[Any]]
 _PROGRAM_DISPATCH = object()
@@ -73,7 +77,8 @@ class AgentToolRuntime:
         self.hub = notification_hub
         self.permissions = ToolPermissions(
             credential_manager,
-            reviewer=provider,
+            # 审查模型默认沿用助手模型；agent.tools.reviewer_model 配了就用那个。
+            reviewer=resolve_reviewer_provider(self.config, provider, logger=logger),
             auto_review=bool(getattr(self.config, "auto_review", True)),
             review_timeout_seconds=float(
                 getattr(self.config, "review_timeout_seconds", 30.0) or 30.0

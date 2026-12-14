@@ -184,3 +184,4 @@ tmp/
 .alma-snapshots
 .dsh-ops/
 .local/
+.reference/

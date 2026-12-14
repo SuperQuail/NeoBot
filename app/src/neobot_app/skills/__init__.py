@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from neobot_app.agent_tools.review import resolve_reviewer_provider
 from neobot_app.skills.base import SkillManager
 from neobot_app.skills.archive_crud import ArchiveCRUDSkill
 from neobot_app.skills.user_profile import UserProfileSkill
@@ -43,6 +44,9 @@ from neobot_app.skills.agent_delegation import AgentDelegationSkill
 from neobot_app.skills.credential_skill import CredentialSkill
 from neobot_app.skills.vision_detect_skill import VisionDetectSkill
 from neobot_app.skills.sleep_skill import SleepSkill
+from neobot_app.utils.logger import get_module_logger
+
+logger = get_module_logger("app.skills")
 
 
 # 常驻工具定义的技能：主回复管线几乎每轮都可能直接用到这些能力。
@@ -134,6 +138,17 @@ def build_all_skills(
                         空列表或 None 表示全部注册。
         其他参数: 各 skill 所需的依赖注入。
     """
+    reviewer_provider: Any = None
+    reviewer_resolved = False
+
+    def _reviewer() -> Any:
+        """自动审查 provider：按 agent.tools.reviewer_model 解析一次，未配置时用 agent_provider。"""
+        nonlocal reviewer_provider, reviewer_resolved
+        if not reviewer_resolved:
+            reviewer_provider = resolve_reviewer_provider(config, agent_provider, logger=logger)
+            reviewer_resolved = True
+        return reviewer_provider
+
     mgr = SkillManager(
         eager_tool_skills=(
             DEFAULT_EAGER_TOOL_SKILLS
@@ -231,7 +246,7 @@ def build_all_skills(
             GroupManagementSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
-                reviewer=agent_provider,
+                reviewer=_reviewer(),
                 auto_review=bool(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
                 ),
@@ -248,7 +263,7 @@ def build_all_skills(
             OneBotSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
-                reviewer=agent_provider,
+                reviewer=_reviewer(),
                 auto_review=bool(getattr(onebot_cfg, "auto_review", True)),
                 review_timeout_seconds=float(
                     getattr(onebot_cfg, "review_timeout_seconds", 30.0) or 30.0
@@ -414,6 +429,7 @@ def build_all_skills(
                 sandbox_service=sandbox_service,
                 credential_manager=credential_manager,
                 reviewer=agent_provider,
+                config=config,
                 auto_review=bool(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
                 ),
