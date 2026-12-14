@@ -3,6 +3,7 @@ from __future__ import annotations
 import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -35,9 +36,11 @@ class TTSService:
         model_name: str = "tts_model",  # TTS 模型 key（bootstrap 传 [models.assignments].tts_model）
         logger: Logger | None = None,
         file_server=None,
+        model: Any | None = None,
     ) -> None:
         self._config = config
-        self._model = get_registered_model(model_name)
+        # 显式注入优先（测试/自建调用）；正常运行按引用名取注册模型。
+        self._model = model if model is not None else get_registered_model(model_name)
         from neobot_app.magpie.media import is_magpie_model
 
         # 网关托管时音频接口是标准 /audio/speech；音色由上游模型决定，

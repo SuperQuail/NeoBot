@@ -78,7 +78,6 @@ async def test_magpie_image_path_rejects_unknown_model() -> None:
 @pytest.mark.asyncio
 async def test_tts_magpie_skips_voice_upload(tmp_path, monkeypatch) -> None:
     """网关托管 TTS：音色由上游决定，不再走 /audio/voice 上传。"""
-    import neobot_app.audio.tts as tts_module
     from neobot_app.audio.tts import TTSService
     from neobot_app.config.schemas.bot_parts.tts import TTS, TTSReferenceVoice
 
@@ -90,14 +89,13 @@ async def test_tts_magpie_skips_voice_upload(tmp_path, monkeypatch) -> None:
         use_system_proxy=False,
         settings=SimpleNamespace(timeout_seconds=5.0),
     )
-    monkeypatch.setattr(tts_module, "get_registered_model", lambda name: model)
 
     config = TTS(
         enabled=True,
         output_dir=str(tmp_path),
         reference_voice=TTSReferenceVoice(enabled=True),
     )
-    service = TTSService(config, model_name="tts_model")
+    service = TTSService(config, model_name="tts_model", model=model)
     try:
         result = await service.initialize()
         assert result.skipped is True
