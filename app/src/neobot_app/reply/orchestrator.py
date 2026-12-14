@@ -36,6 +36,7 @@ from neobot_app.reply.orchestrator_parts.agent_toolset import AgentToolsetMixin
 from neobot_app.reply.orchestrator_parts.agent_handlers import AgentHandlersMixin
 from neobot_app.reply.orchestrator_parts.agent_model_call import AgentModelCallMixin
 from neobot_app.reply.orchestrator_parts.agent_tool_exec import AgentToolExecMixin
+from neobot_app.reply.orchestrator_parts.agent_agno_turn import AgentAgnoTurnMixin
 from neobot_app.reply.orchestrator_parts.agent_pipeline import AgentPipelineMixin
 from neobot_app.reply.orchestrator_parts.settings import SettingsMixin
 from neobot_app.reply.orchestrator_parts.observability import ObservabilityMixin
@@ -89,7 +90,7 @@ from neobot_app.reply.orchestrator_parts.tool_text import (
 )
 
 
-class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutdownMixin, ModesMixin, AgentLoopMixin, AgentPromptMixin, AgentToolsetMixin, AgentHandlersMixin, AgentModelCallMixin, AgentToolExecMixin, AgentPipelineMixin, SettingsMixin, ObservabilityMixin, PromptBlocksMixin, PromptBuildMixin, PromptContextMixin, ToolResultsMixin, EmptyTurnMixin, SendingMixin, QueueEntriesMixin, GenerateMixin, SuspendPrivateMixin, SuspendGroupMixin):
+class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutdownMixin, ModesMixin, AgentLoopMixin, AgentPromptMixin, AgentToolsetMixin, AgentHandlersMixin, AgentModelCallMixin, AgentToolExecMixin, AgentAgnoTurnMixin, AgentPipelineMixin, SettingsMixin, ObservabilityMixin, PromptBlocksMixin, PromptBuildMixin, PromptContextMixin, ToolResultsMixin, EmptyTurnMixin, SendingMixin, QueueEntriesMixin, GenerateMixin, SuspendPrivateMixin, SuspendGroupMixin):
     def __init__(
         self,
         *,

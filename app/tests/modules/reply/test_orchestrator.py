@@ -1312,7 +1312,11 @@ async def test_disallowed_tool_is_rejected_before_consuming_before_hook(monkeypa
 
     monkeypatch.setattr(orch, "_suspend_private_chat", _no_suspend)
     event = await _run_agent_turn(orch, queue, "123456")
-    tool_messages = [m for m in provider.calls[1][0] if m.get("role") == "tool"]
+    # Agno 只认工具表内的函数：越权调用不在表内时它会先回一条占位，再发起一次
+    # 模型调用；真正的权限拒绝由 NeoBot 执行器补在它之后，所以这里跨请求查找回执。
+    tool_messages = [
+        message for call in provider.calls for message in call[0] if message.get("role") == "tool"
+    ]
 
     assert events.before_tool_calls == 0
     assert any("不在当前技能允许的工具列表内" in m["content"] for m in tool_messages)

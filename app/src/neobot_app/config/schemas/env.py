@@ -138,14 +138,44 @@ class EnvConfig:
 
     @classmethod
     def get_api_platform_config(cls, platform_name: str) -> ApiPlatformConfig:
-        """根据平台名读取 `<平台名>_URL` 与 `<平台名>_APIKey`。"""
+        """根据平台名读取 `<平台名>_URL` 与 `<平台名>_APIKey`。
+
+        ``provider=magpie`` 是本地网关的特殊供应商：凭据不来自环境变量，而由
+        :mod:`neobot_app.magpie.credentials` 在**校验回环地址**后从网关管理器取。
+        校验不通过时 URL 与 Key 都留空（视作未配置），网关 Key 绝不会发给别的地址。
+        """
         normalized_name = cls._normalize_platform_name(platform_name)
+
+        if normalized_name.casefold() == "magpie":
+            return cls._magpie_platform_config(normalized_name)
 
         return ApiPlatformConfig(
             name=normalized_name,
             url=cls._get_env_value(f"{normalized_name}_URL"),
             api_key=cls._get_env_value(f"{normalized_name}_APIKey"),
         )
+
+    @staticmethod
+    def _magpie_platform_config(name: str) -> ApiPlatformConfig:
+        """``@magpie`` 标记 -> (网关地址, 网关 Key)；不可信时返回空凭据。"""
+        from neobot_app.magpie.catalog import resolve_gateway
+        from neobot_app.magpie.credentials import (
+            MAGPIE_API_KEY_MARK,
+            MagpieCredentialError,
+            resolve_gateway_credentials,
+        )
+
+        gateway_url, gateway_key = resolve_gateway()
+        try:
+            base_url, api_key = resolve_gateway_credentials(
+                api_key=MAGPIE_API_KEY_MARK,
+                base_url=gateway_url,
+                gateway_url=gateway_url,
+                gateway_key=gateway_key or "",
+            )
+        except MagpieCredentialError:
+            return ApiPlatformConfig(name=name)
+        return ApiPlatformConfig(name=name, url=base_url, api_key=api_key)
 
     @classmethod
     def get_api_platform_url(cls, platform_name: str) -> Optional[str]:

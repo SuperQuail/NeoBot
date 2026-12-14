@@ -335,9 +335,263 @@
 .assignment-panel .assignment-footer > .btn {
   flex: 0 0 auto;
 }
+/* 直接点选：当前选择条 + 搜索/来源筛选 + 分组的候选按钮 */
+.assign-current {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-field);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.assign-current:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--border));
+}
+.assign-current-body {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.assign-current-body strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.assign-current-body small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.assign-current-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  color: var(--brand);
+  font-size: 11px;
+}
+.assign-chevron {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+.assign-chevron[data-open='true'] {
+  transform: rotate(180deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .assign-chevron {
+    transition: none;
+  }
+}
+.assign-gateway-on {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--ok);
+  background: var(--success-soft);
+}
+.assign-picker {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.assign-picker-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.assign-search {
+  display: flex;
+  align-items: center;
+  flex: 1 1 200px;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--surface-field);
+  color: var(--muted);
+}
+.assign-search .input {
+  height: 36px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.assign-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.assign-source .select-control {
+  height: 38px;
+  min-width: 130px;
+}
+.assign-groups {
+  display: grid;
+  gap: 10px;
+  /* 长候选不把卡片撑高：只在候选区内滚动 */
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+.assign-group {
+  display: grid;
+  gap: 6px;
+}
+.assign-group-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.assign-group-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.assign-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+  text-align: left;
+  cursor: pointer;
+}
+.assign-choice:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--brand) 35%, var(--border));
+}
+.assign-choice.is-selected {
+  border-color: color-mix(in srgb, var(--brand) 55%, var(--border));
+  background: var(--brand-soft);
+}
+.assign-choice:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.assign-choice-glyph {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  color: var(--brand);
+  background: var(--panel-2);
+}
+.assign-choice.is-selected .assign-choice-glyph {
+  border-color: var(--brand);
+}
+.assign-choice-body {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+.assign-choice-body strong {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.assign-choice-body small,
+.assign-choice-body code {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.assign-choice-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.assign-picker-empty,
+.assign-picker-more,
+.assign-footnote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+.assign-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 22px;
+}
+.assign-footnote svg {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.assign-facts {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.assign-fact-list {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.assign-fact-list > div {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 6px;
+}
+.assign-fact-list dt {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.assign-fact-list dd {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.assign-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.assign-capabilities > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+  background: var(--panel-2);
+}
+.assign-capabilities .assign-warning {
+  color: var(--warn);
+}
+
 @container assignment (max-width: 680px) {
   .assignment-cards,
-  .assignment-choices {
+  .assignment-choices,
+  .assign-group-items {
     grid-template-columns: minmax(0, 1fr);
   }
 }

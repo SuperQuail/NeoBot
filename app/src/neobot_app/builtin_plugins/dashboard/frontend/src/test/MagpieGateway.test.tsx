@@ -1,0 +1,173 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { AssignPanel } from '../pages/config/AssignPanel';
+import { api } from '../api/endpoints';
+import { useAuthGate } from '../auth/AuthContext';
+import { clearQueries } from '../data/queryCore';
+import type { MagpieStatus, ModelsPayload, Result } from '../api/types';
+
+vi.mock('../auth/AuthContext', () => ({ useAuthGate: vi.fn() }));
+vi.mock('../components/ui/ConfirmDialog', () => ({ confirmAction: vi.fn() }));
+vi.mock('../api/endpoints', () => ({
+  api: {
+    configModels: vi.fn(),
+    modelsAssignmentsSave: vi.fn(),
+    modelsLibrarySave: vi.fn(),
+    magpieStatus: vi.fn(),
+    magpieCatalog: vi.fn(),
+    magpieInstall: vi.fn(),
+    magpieStart: vi.fn(),
+    magpieStop: vi.fn(),
+    magpieOpen: vi.fn(),
+  },
+}));
+
+const STATUS: MagpieStatus = {
+  installed: false,
+  running: false,
+  version: '',
+  web_port: 9982,
+  busy: false,
+  error: '',
+  mirrors: [
+    { id: 'github', label: 'GitHub 直连' },
+    { id: 'mirror-cn', label: '国内镜像' },
+  ],
+};
+
+const PAYLOAD: ModelsPayload = {
+  revision: 'rev-1',
+  can_manage: true,
+  assignments: { roles: { primary_chat_model: 'main', vision_model: '' }, creator_image_models: [] },
+  roles_meta: [
+    { role: 'primary_chat_model', label: '主对话', required: true, model_type: 'chat', model_type_label: '对话' },
+  ],
+  role_model_types: { primary_chat_model: 'chat' },
+  library: [
+    { model_ref: 'main', display_name: '日常对话', provider: 'Demo', model_name: 'chat-basic', model_type: 'chat' },
+  ],
+};
+
+const ok = (data: unknown): Result<never> => ({ ok: true, status: 200, error: null, data }) as never;
+
+async function openGateway() {
+  render(<AssignPanel />);
+  const toggle = await screen.findByRole('button', { name: /Magpie 网关/ });
+  await userEvent.setup().click(toggle);
+  return screen.findByRole('region', { name: 'Magpie 本地网关' });
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  clearQueries();
+  vi.mocked(useAuthGate).mockReturnValue({ canManage: true, setupRequired: false, refresh: async () => {} });
+  vi.mocked(api.configModels).mockResolvedValue(ok(structuredClone(PAYLOAD)));
+  vi.mocked(api.magpieStatus).mockResolvedValue(ok({ ...STATUS }));
+  vi.mocked(api.magpieCatalog).mockResolvedValue(ok({ models: [], error: '' }));
+});
+
+describe('Magpie 网关面板', () => {
+  it('未安装时展示自动/指定镜像，下载后轮询到 busy=false 才报告完成', async () => {
+    const user = userEvent.setup();
+    let resolveStatus!: (value: Result<MagpieStatus>) => void;
+    vi.mocked(api.magpieStatus)
+      .mockResolvedValueOnce(ok({ ...STATUS }))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStatus = resolve;
+          }),
+      );
+    vi.mocked(api.magpieInstall).mockResolvedValue(ok({ ...STATUS, busy: true }));
+
+    const panel = await openGateway();
+    expect(panel).toBeInTheDocument();
+    expect(await screen.findByText('自动选择可用镜像')).toBeInTheDocument();
+    expect(screen.getByText('9982')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '下载并安装' }));
+    await waitFor(() => expect(api.magpieInstall).toHaveBeenCalledWith('auto'));
+    expect(await screen.findByText(/正在后台下载并校验/)).toBeInTheDocument();
+    await waitFor(() => expect(api.magpieStatus).toHaveBeenCalledTimes(2));
+    resolveStatus(ok({ ...STATUS, installed: true, version: '0.9.1', mirrors: STATUS.mirrors }));
+    expect(await screen.findByText('0.9.1')).toBeInTheDocument();
+    // 安装完成 → 可启动；下载完成后按钮文案恢复为「启动」
+    await waitFor(() => expect(screen.getByRole('button', { name: '启动' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: '下载并安装' })).not.toBeInTheDocument();
+  });
+
+  it('下载失败时原位展示后端返回的错误', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.magpieInstall).mockResolvedValue(ok({ ...STATUS, error: '下载或校验失败，请更换镜像后重试' }));
+    await openGateway();
+    await user.click(await screen.findByRole('button', { name: '下载并安装' }));
+    expect(await screen.findByText('下载或校验失败，请更换镜像后重试')).toBeInTheDocument();
+  });
+
+  it('启动后在独立窗口打开，登录错误原位展示且不写入地址', async () => {
+    const user = userEvent.setup();
+    const popup = { opener: window, document, close: vi.fn(), location: { replace: vi.fn() } };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({ ...STATUS, installed: true, running: true, version: '0.9.1' }),
+    );
+    vi.mocked(api.magpieOpen).mockResolvedValue({ ok: false, status: 403, data: null, error: '远程管理请先通过本机隧道访问面板和 Magpie 端口' } as never);
+
+    await openGateway();
+    await user.click(await screen.findByRole('button', { name: /打开独立页面（9982）/ }));
+    expect(await screen.findByText(/远程管理请先通过本机隧道/)).toBeInTheDocument();
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(popup.opener).toBeNull();
+    expect(popup.close).toHaveBeenCalledOnce();
+    expect(popup.location.replace).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
+  it('在预开的窗口中进入本机 9982 管理页', async () => {
+    const user = userEvent.setup();
+    const popup = {
+      opener: window,
+      document: document.implementation.createHTMLDocument(''),
+      close: vi.fn(),
+      location: { replace: vi.fn() },
+    };
+    const open = vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({ ...STATUS, installed: true, running: true, version: '0.9.1' }),
+    );
+    vi.mocked(api.magpieOpen).mockResolvedValue(ok({ url: 'http://127.0.0.1:9982/' }));
+    try {
+      await openGateway();
+      await user.click(await screen.findByRole('button', { name: /打开独立页面（9982）/ }));
+      await waitFor(() => expect(popup.location.replace).toHaveBeenCalledWith('http://127.0.0.1:9982/'));
+      expect(popup.opener).toBeNull();
+      expect(popup.close).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('只读会话禁用下载与启停入口', async () => {
+    vi.mocked(useAuthGate).mockReturnValue({ canManage: false, setupRequired: false, refresh: async () => {} });
+    await openGateway();
+    expect((await screen.findAllByText('当前会话只读')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(screen.getByRole('button', { name: '下载并安装' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: '启动' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /打开独立页面/ })).toBeDisabled();
+  });
+
+  it('状态读取失败时保留重试入口', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.magpieStatus).mockResolvedValue({
+      ok: false,
+      status: 502,
+      data: null,
+      error: 'Magpie 操作失败，请检查进程状态与端口占用',
+    } as never);
+    await openGateway();
+    expect(await screen.findByText('读取 Magpie 状态失败')).toBeInTheDocument();
+    vi.mocked(api.magpieStatus).mockResolvedValue(ok({ ...STATUS }));
+    await user.click(screen.getByRole('button', { name: '重试读取' }));
+    await waitFor(() => expect(screen.queryByText('读取 Magpie 状态失败')).not.toBeInTheDocument());
+  });
+});

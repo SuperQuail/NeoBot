@@ -229,6 +229,53 @@ async def _login(base: str, password: str = PASSWORD) -> tuple[str, str]:
     return payload["token"], payload["csrf_token"]
 
 
+async def test_magpie_management_guard_and_download(panel, monkeypatch) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    server, _, base, _ = panel
+    token, csrf = await _login(base)
+    prefix = base + "/api/magpie/"
+    control = server.magpie
+    state = {
+        "running": False, "installed": False, "version": "", "busy": False,
+        "error": "", "mirrors": [{"id": "official", "label": "官方"}],
+        "private": "internal-only",
+    }
+    finish = asyncio.Event()
+
+    async def download(mirror):
+        await finish.wait()
+        raise RuntimeError("internal-only")
+
+    manager = AsyncMock()
+    manager.status.return_value = state
+    manager.install.side_effect = download
+    monkeypatch.setattr(control, "manager", manager)
+    async with httpx.AsyncClient() as client:
+        assert (await client.get(prefix + "status")).status_code == 401
+        client.headers["X-Token"] = token
+        assert (await client.post(prefix + "install", json={})).status_code == 403
+        client.headers["X-CSRF-Token"] = csrf
+        with monkeypatch.context() as patch:
+            patch.setattr(server, "_manage_plugins", False)
+            assert (await client.post(prefix + "start", json={})).status_code == 403
+            assert (await client.get(prefix + "catalog")).status_code == 403
+        status = await client.get(prefix + "status")
+        assert status.json()["web_port"] == 9982 and "internal-only" not in status.text
+        assert (await client.post(prefix + "install", json={"mirror": "bad"})).status_code == 400
+        manager.install.assert_not_called()
+        response = await client.post(prefix + "install", json={})
+        assert response.json()["busy"] is True
+        assert (await client.post(prefix + "install", json={})).status_code == 409
+        finish.set()
+        await asyncio.wait_for(control._download, timeout=2)
+        manager.install.assert_awaited_once_with("auto")
+        failed = await client.get(prefix + "status")
+        assert failed.json()["error"] and "internal-only" not in failed.text
+        assert not failed.json()["busy"]
+
+
 def _password_change_body(**overrides) -> dict:
     return {
         "current_password": PASSWORD,

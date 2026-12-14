@@ -1,0 +1,170 @@
+/* Magpie 网关：安装、镜像、启停与打开独立页面的状态区。
+   颜色只用令牌；手机端触控目标至少 44px，动作可换行。 */
+.magpie-panel {
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--panel);
+}
+.magpie-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding: 16px 24px;
+}
+.magpie-heading h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.magpie-heading p {
+  margin: 4px 0 0;
+  max-width: 62ch;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.magpie-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+.magpie-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.magpie-status.is-running {
+  color: var(--ok);
+  background: var(--success-soft);
+}
+.magpie-status.is-busy {
+  color: var(--info);
+  background: var(--info-soft);
+}
+.magpie-status.is-idle {
+  color: var(--warn);
+  background: var(--warning-soft);
+}
+.magpie-status.is-empty,
+.magpie-status.is-unknown {
+  color: var(--muted);
+}
+.magpie-panel .magpie-scroll {
+  display: grid;
+  gap: 14px;
+  padding: 0 24px 20px;
+}
+.magpie-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 28px;
+  margin: 0;
+  font-size: 12px;
+}
+.magpie-facts > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.magpie-facts dt {
+  color: var(--muted);
+}
+.magpie-facts dd {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.magpie-facts code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.magpie-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--info);
+  background: var(--info-soft);
+}
+.magpie-spinner {
+  animation: magpie-spin 1s linear infinite;
+}
+@keyframes magpie-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .magpie-spinner {
+    animation: none;
+  }
+}
+.magpie-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+}
+.magpie-install,
+.magpie-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.magpie-mirror {
+  min-width: min(280px, 100%);
+}
+.magpie-mirror .select-control {
+  min-width: 220px;
+  height: 38px;
+}
+.magpie-panel .btn {
+  min-height: 38px;
+}
+.magpie-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.magpie-hint svg {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+@media (max-width: 760px) {
+  .magpie-heading {
+    padding: 14px 16px;
+  }
+  .magpie-panel .magpie-scroll {
+    padding: 0 16px 18px;
+  }
+  .magpie-mirror,
+  .magpie-mirror .select-control {
+    width: 100%;
+    min-width: 0;
+  }
+  .magpie-install,
+  .magpie-run {
+    width: 100%;
+  }
+  .magpie-panel .btn {
+    min-height: 44px;
+  }
+}

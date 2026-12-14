@@ -531,7 +531,8 @@ class Config:
                     pricing,
                     settings,
                     bool(getattr(model_config, "native_vision", False)),
-                    bool(getattr(model_config, "use_system_proxy", False)),
+                    provider_name.casefold() != "magpie"
+                    and bool(getattr(model_config, "use_system_proxy", False)),
                     model_type_value,
                     str(getattr(model_config, "billing_script", "") or "").strip(),
                     dict(getattr(model_config, "billing_config", None) or {}),

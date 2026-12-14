@@ -29,6 +29,9 @@ import type {
   OfficialDeploy,
   ExtensionEntry,
   LogPayload,
+  MagpieCatalog,
+  MagpieOpenResult,
+  MagpieStatus,
   ModelsPayload,
   Overview,
   PluginConflictSide,
@@ -369,6 +372,15 @@ export const api = {
   env: () => getResult<EnvPayload>('/api/config/env'),
   envSave: (body: unknown) => postJSON<EnvPayload>('/api/config/env', body),
   envAddPlatform: (body: unknown) => postJSON<EnvPayload>('/api/config/env/platform', body),
+
+  // Magpie 本地网关：安装/启停/模型目录，打开独立页面
+  magpieStatus: () => getResult<MagpieStatus>('/api/magpie/status'),
+  /** 安装为后台下载：返回 busy=true，需轮询状态直到 busy=false */
+  magpieInstall: (mirror: string) => postJSON<MagpieStatus>('/api/magpie/install', { mirror }),
+  magpieStart: () => postJSON<MagpieStatus>('/api/magpie/start', {}),
+  magpieStop: () => postJSON<MagpieStatus>('/api/magpie/stop', {}),
+  magpieCatalog: () => getResult<MagpieCatalog>('/api/magpie/catalog'),
+  magpieOpen: () => postJSON<MagpieOpenResult>('/api/magpie/open', {}),
 
   // 运行状态（待机 / 软重启运行）
   powerStatus: () => getJSON<PowerState>('/api/admin/power'),

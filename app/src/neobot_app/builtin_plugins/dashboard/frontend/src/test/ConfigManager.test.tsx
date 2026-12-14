@@ -360,20 +360,17 @@ describe('ConfigManager 页面', () => {
     renderConfig();
     await readyHostField();
     await selectReadyTab('模型分配');
-    const assignment = await screen.findByRole('combobox');
+    const assignment = await screen.findByRole('button', { name: '主对话使用的模型' });
     await waitFor(() => expect(assignment).toBeEnabled());
-    await act(async () => {
-      fireEvent.keyDown(assignment, { key: 'ArrowDown' });
-    });
-    const option = screen.getByRole('option', { name: 'second · second' });
-    await act(async () => {
-      option.focus();
-      fireEvent.keyDown(option, { key: 'Enter' });
-    });
+    if (assignment.getAttribute('aria-expanded') !== 'true') {
+      await act(async () => fireEvent.click(assignment));
+    }
+    const option = screen.getByRole('button', { name: /^second / });
+    await act(async () => fireEvent.click(option));
     await selectReadyTab('环境变量');
     await answerConfirmation('切换配置面板？');
     expect(screen.getByRole('tab', { name: '模型分配' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('combobox')).toHaveTextContent('second · second');
+    expect(screen.getByRole('button', { name: '主对话使用的模型' })).toHaveTextContent('second');
   });
 
   it('模型草稿关闭需确认，保存中锁定编辑与导航', async () => {

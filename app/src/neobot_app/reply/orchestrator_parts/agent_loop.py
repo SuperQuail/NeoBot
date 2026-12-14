@@ -93,7 +93,6 @@ class AgentLoopMixin:
             round_index += 1
             state.reply_sent = False
             state.cancelled = False
-            no_tool_reminders = 0
             # 时间块分级不随挂起恢复重置：整条长期会话首次完整、之后始终短块。
             # 本次激活的注入状态（防重复块只发一次、terminal 块顺序由组合器保证）
             injection_state = RuntimeState()
@@ -105,6 +104,7 @@ class AgentLoopMixin:
                 nudge_seconds,
                 _nudge_max,
             ) = self._get_silent_nudge_settings()
+            agno_reminded = False
             nudge_rounds = 0
             nudge_emitted = 0
             nudge_next_at = nudge_first_rounds
@@ -207,6 +207,7 @@ class AgentLoopMixin:
                 request_messages = (
                     vision_context.request_messages(messages) if native_vision_active else list(messages)
                 )
+
                 self._record_flow_request(
                     event, queue_key, request_messages, iteration=iteration + 1
                 )
@@ -214,132 +215,85 @@ class AgentLoopMixin:
                 if remaining is not None and remaining <= 0:
                     cancel_for_silence("before_model")
                     return
-                model_result = await self._agent_call_model(
-                    event=event,
-                    queue_key=queue_key,
-                    iteration=iteration,
-                    remaining=remaining,
-                    request_messages=request_messages,
-                    tools=tools,
-                    reset_silent_deadline=reset_silent_deadline,
-                    cancel_for_silence=cancel_for_silence,
-                )
-                if model_result is None:
-                    return
-                response, request_messages, tools = model_result
+                # Agno 接管「模型调用 → 工具执行 → 回填 → 再调用」的循环；
+                # 这里只负责把编排器准备好的入参交出去，并把结果写回编排器状态。
                 (
-                    vision_just_disabled,
-                    tool_calls,
-                    tools,
+                    agno_outcome,
                     native_vision_active,
-                ) = await self._agent_after_model_response(
-                    event=event,
-                    queue_key=queue_key,
-                    iteration=iteration,
-                    request_messages=request_messages,
-                    response=response,
-                    messages=messages,
-                    tools=tools,
-                    native_vision_active=native_vision_active,
-                    reply_toolset=reply_toolset,
-                )
-                if not tool_calls and vision_just_disabled:
-                    vision_fallback_bonus = True
-                    # Retry once with the restored parser tools rather than sending
-                    # an answer produced without either images or a parser.
-                    self._append_block(
-                        messages,
-                        "vision_fallback_notice",
-                        dynamic={"vision_fallback": True},
-                    )
-                    continue
-                if not tool_calls:
-                    content = response.get("content", "")
-                    text = (
-                        content.strip()
-                        if isinstance(content, str)
-                        else str(content)
-                    )
-                    if not state.reply_sent:
-                        if no_tool_reminders < 1:
-                            appended = self._append_block(
-                                messages,
-                                "no_tool_call_reminder",
-                                dynamic={"no_tool_call_reminder": True},
-                            )
-                            if appended:
-                                no_tool_reminders += 1
-                                self._record_debug(
-                                    "no_tool_call_reminder",
-                                    event,
-                                    queue_key=queue_key,
-                                    iteration=iteration + 1,
-                                    draft_preview=text[:200],
-                                )
-                                self._logger.info(
-                                    "模型未调用工具，已追加 send_reply/cancel 确认提示",
-                                    event_id=event.event_id,
-                                    queue_key=queue_key,
-                                    iteration=iteration + 1,
-                                    draft_preview=text[:200],
-                                )
-                                continue
-                            self._logger.warning(
-                                "no_tool_call_reminder 分区被关闭或渲染为空，跳过提醒",
-                                event_id=event.event_id,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                            )
-                        review_pending = bool(
-                            getattr(reply_toolset.executor, "ai_check_pending", False)
-                        )
-                        if text or review_pending:
-                            # agent 模式的对外发言只能经 send_reply/cancel。没有工具
-                            # 调用的正文是模型写给自己看的判断/草稿，直接发送就是
-                            # 把内部判断泄漏给用户；这里不重试、不追问，只留审计。
-                            self._handle_unsent_prose(
-                                event,
-                                text,
-                                response,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                                review_pending=review_pending,
-                            )
-                        else:
-                            # 空轮次：正文为空且没有工具调用。旧实现在这里直接
-                            # break，事件以 COMPLETED/err=None 收尾，回复丢失且
-                            # 完全不可观测；现在必须显式记录并置为 FAILED。
-                            self._handle_empty_turn(
-                                event,
-                                response,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                            )
-                    else:
-                        self._record_debug(
-                            "unsent_prose_after_reply",
-                            event,
-                            queue_key=queue_key,
-                            iteration=iteration + 1,
-                            draft_preview=text[:200],
-                        )
-                    break
-                # 只有本轮确实产生了 tool_calls 才计入"埋头干"轮数
-                nudge_rounds += 1
-                image_parts = await self._agent_execute_tool_calls(
+                    agno_tool_names,
+                    agno_response,
+                ) = await self._run_agno_agent_turn(
                     event=event,
                     queue=queue,
                     queue_copy=queue_copy,
                     queue_key=queue_key,
                     iteration=iteration,
-                    tool_calls=tool_calls,
                     messages=messages,
+                    request_messages=request_messages,
                     reply_toolset=reply_toolset,
+                    vision_context=vision_context,
+                    native_vision_active=native_vision_active,
+                    state=state,
                     tool_name_by_call_id=tool_name_by_call_id,
                     tool_failure_streak=tool_failure_streak,
+                    max_iterations=max_iterations,
+                    remaining=remaining,
                     silent_remaining=silent_remaining,
                     reset_silent_deadline=reset_silent_deadline,
+                    cancel_for_silence=cancel_for_silence,
                 )
+                if agno_outcome == "silenced":
+                    return
+                review_pending = bool(getattr(reply_toolset.executor, "ai_check_pending", False))
+                if agno_outcome == "cancelled":
+                    break
+                if agno_outcome == "vision_lost" and not agno_tool_names:
+                    vision_fallback_bonus = True
+                    tools = reply_toolset.executor.definitions()
+                    continue
+                agno_last_text = str(agno_response.get("content") or "").strip()
+                if not agno_tool_names:
+                    if state.reply_sent:
+                        self._record_debug("unsent_prose_after_reply", event, queue_key=queue_key,
+                                           iteration=iteration + 1, draft_preview=agno_last_text[:200])
+                        break
+                    # 本轮模型没有调用任何工具：正文是写给自己的判断/草稿，不能外发。
+                    # 与旧循环一致 —— 先给一次「请用 send_reply / cancel」提醒，
+                    # 提醒过之后只留审计并结束本轮，交回外层收尾（空轮次 / 取消）。
+                    if not state.reply_sent and not agno_reminded:
+                        if self._append_block(
+                            messages,
+                            "no_tool_call_reminder",
+                            dynamic={"no_tool_call_reminder": True},
+                        ):
+                            agno_reminded = True
+                            self._record_debug(
+                                "no_tool_call_reminder",
+                                event,
+                                queue_key=queue_key,
+                                iteration=iteration + 1,
+                                draft_preview=agno_last_text[:200],
+                            )
+                            continue
+                    if agno_last_text or review_pending:
+                        # 没有工具调用的正文是内部草稿，不能外发；留审计后结束。
+                        self._handle_unsent_prose(
+                            event,
+                            agno_last_text,
+                            agno_response,
+                            queue_key=queue_key,
+                            iteration=iteration + 1,
+                            review_pending=review_pending,
+                        )
+                    else:
+                        self._handle_empty_turn(
+                            event,
+                            agno_response,
+                            queue_key=queue_key,
+                            iteration=iteration + 1,
+                        )
+                    break
+                nudge_rounds += 1
                 (
                     tools,
                     nudge_rounds,
@@ -351,8 +305,8 @@ class AgentLoopMixin:
                     tools=tools,
                     reply_toolset=reply_toolset,
                     vision_context=vision_context,
-                    image_parts=image_parts,
-                    vision_just_disabled=vision_just_disabled,
+                    image_parts=[],
+                    vision_just_disabled=False,
                     state=state,
                     nudge_rounds=nudge_rounds,
                     nudge_deadline=nudge_deadline,

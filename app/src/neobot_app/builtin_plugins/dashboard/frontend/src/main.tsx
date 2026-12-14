@@ -38,6 +38,7 @@ import './styles/prompts.css';
 import './styles/scheduled.css';
 import './styles/monitor.css';
 import './styles/model-assignment.css';
+import './styles/magpie-gateway.css';
 import './styles/deploy.css';
 import './styles/system.css';
 import './styles/analytics.css';

@@ -23,6 +23,7 @@ from neobot_app.panel_auth import get_panel_password_store
 
 from . import system as system_module
 from .api import DashboardApi, _json_error
+from .api_parts.magpie import MagpieControl
 from .bilibili_login import BilibiliQrLoginFlow
 from .qqbot_panel import QQBotPageExtension
 from .config import DashboardConfig
@@ -168,6 +169,7 @@ class DashboardServer:
         )
         self.config_manager = BotConfigManager(config_path=config_path, backup_dir=backup_dir, logger=logger)
         self.env_manager = EnvFileManager(env_path=env_path, backup_dir=backup_dir, logger=logger)
+        self.magpie = MagpieControl(self.data_dir, config.magpie_web_port)
         self.api = DashboardApi(console=self)
         self.bilibili_login = BilibiliQrLoginFlow(lambda: self.api._service("bilibili_service"))
 
@@ -341,6 +343,13 @@ class DashboardServer:
                 "HTTP 明文下登录凭据可能被同网段嗅探。仅本机使用请把 dashboard.host 改为 127.0.0.1；"
                 "跨机/公网访问请经 HTTPS 反向代理，并在确认 HTTPS 生效后把 dashboard.secure_cookies 设为 true"
             )
+        if hasattr(self, "magpie"):
+            from neobot_app.magpie.catalog import register_manager
+
+            register_manager(self.magpie.manager)
+            await self.magpie.manager.restore()
+            if self.magpie.manager.running:
+                await self.api._reload_config(extra_changed_paths=("env",))
         return self.public_url
 
     async def stop(self) -> None:
@@ -357,6 +366,11 @@ class DashboardServer:
         self._site = None
         self.public_url = None
         self.bound_port = None
+        if hasattr(self, "magpie"):
+            from neobot_app.magpie.catalog import register_manager
+
+            register_manager(None)
+            await self.magpie.close()
         self.metrics.flush()
 
     # ------------------------------------------------------------------
@@ -424,6 +438,9 @@ class DashboardServer:
         self._route(app, "POST", "/api/config", self.api.config_save)
         self._route(app, "POST", "/api/config/validate", self.api.config_validate)
         self._route(app, "POST", "/api/config/reload", self.api.config_reload)
+        for action in ("status", "catalog", "open", "install", "start", "stop"):
+            method = "GET" if action in ("status", "catalog") else "POST"
+            self._route(app, method, f"/api/magpie/{action}", self.api.magpie_action)
         self._route(app, "GET", "/api/config/models", self.api.config_models)
         self._route(app, "POST", "/api/config/models/library", self.api.models_library_save)
         self._route(app, "POST", "/api/config/models/assignments", self.api.models_assignments_save)
