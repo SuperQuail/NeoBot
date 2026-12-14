@@ -63,8 +63,9 @@ class AgentLoopMixin:
             max_iterations,
             is_private,
             is_group,
-            group_lifespan,
-            cost_pipeline_extension_budget,
+            # 兼容另一个代理正在改 `_agent_prepare_loop_state`：管线寿命与成本续用
+            # 预算已废弃，这里用星号吃掉它们（字段增删都不影响解包）。
+            *_retired_lifespan,
             rendered_user_ids,
             compressed_tool_call_ids,
             tool_name_by_call_id,
@@ -72,12 +73,10 @@ class AgentLoopMixin:
         ) = loop_context
         state.is_group = is_group
         state.rendered_user_ids = rendered_user_ids
-        # 回复前追加的 <当前时间> user 块:每次调用模型前追加一条最新时间,
-        # 已追加的时间块保留在对话历史里(不清理),让模型能看到时间推进。
-        # 分级注入:整条长期会话只在第一次模型调用用完整 [current_time],
-        # 之后（含挂起恢复）统一用 [current_time_short](短时间戳)。
-        state.time_block_full_sent = False
         state.previous_entries = queue_copy.entries(queue_key)
+        # 时间上下文的「上一条模型可见消息」基线：管线重建时取队列里最新一条的时间
+        # （取不到就留 None，首次注入的经过时长会写成 unavailable）。
+        state.note_model_visible_entries(state.previous_entries)
         round_index = 0
         while True:
             # 需要重新构建/续用提示词的新一轮:把较早的工具返回压缩,
@@ -91,9 +90,12 @@ class AgentLoopMixin:
                     queue_key=queue_key,
                 )
             round_index += 1
+            # 时间上下文：回合（turn）每进入一轮外层循环 +1，同回合内的经过时长
+            # 基线随之清空（下一步若能注入会退回「上一条模型可见消息」）。
+            state.time_context_turn += 1
+            state.time_context_turn_injected_at = None
             state.reply_sent = False
             state.cancelled = False
-            # 时间块分级不随挂起恢复重置：整条长期会话首次完整、之后始终短块。
             # 本次激活的注入状态（防重复块只发一次、terminal 块顺序由组合器保证）
             injection_state = RuntimeState()
             # 沉默提醒记录器:轮次归零、阶梯阈值取首次值、时间基准从本轮开始
@@ -131,6 +133,7 @@ class AgentLoopMixin:
                 )
                 if notification_text:
                     messages.append({"role": "user", "content": notification_text})
+                    state.note_model_visible_message()
                     self._logger.info(
                         "orchestrator 注入通知到消息列表",
                         event_id=event.event_id,
@@ -173,16 +176,18 @@ class AgentLoopMixin:
                     )
                 # 回复前注入：RUNTIME_DATA → REMINDER（防重复 / 沉默提醒）→ TIME。
                 # TIME 是 terminal 块，组合器保证它位于消息列表最后一条。
+                #
+                # 时间上下文（DSH time-context 语义）：首次模型调用必注入，之后按
+                # time_context_refresh_seconds（默认 600 秒）节流；注入的是带绝对
+                # 时刻 + 时区说明 + 经过时长的一条 durable user 消息，保留在历史里。
+                time_dynamic = self._time_context_dynamic(state, step=iteration + 1)
                 rendered = self._inject_runtime_blocks(
                     messages,
-                    dynamic={
-                        "silent_nudge": bool(nudge_reason),
-                        "time_variant": self._time_variant(state.time_block_full_sent),
-                    },
+                    dynamic={"silent_nudge": bool(nudge_reason), **time_dynamic},
                     state=injection_state,
                 )
                 if "current_time" in rendered:
-                    state.time_block_full_sent = True
+                    self._mark_time_context_injected(state)
                 if "silent_nudge" in rendered:
                     nudge_rounds = 0
                     nudge_deadline = monotonic_seconds() + nudge_seconds
@@ -327,23 +332,22 @@ class AgentLoopMixin:
                     messages=messages,
                     is_group=is_group,
                     rendered_user_ids=rendered_user_ids,
+                    state=state,
                 )
             # 保存编号映射（每轮更新）
             event.message_number_map = numbering.mapping
 
-            # CANCELLED 是终态；不得通过群聊寿命循环把它直接改回 GENERATING。
+            # CANCELLED 是终态；不得通过挂起恢复把它直接改回 GENERATING。
             if state.cancelled or event.state == ReplyState.CANCELLED:
                 break
 
             # 未回复且非取消 → 异常，结束
             if not state.reply_sent and not state.cancelled:
                 break
+            # 管线寿命：不再按回复次数销毁。每次回复后都挂起等待新消息/通知，
+            # 只有挂起静默超时（默认 4 小时）或显式取消/致命错误才结束管线。
             if is_group:
-                (
-                    group_lifespan,
-                    cost_pipeline_extension_budget,
-                    resume_pipeline,
-                ) = await self._agent_group_pipeline_tail(
+                if await self._agent_group_pipeline_tail(
                     event=event,
                     queue=queue,
                     queue_copy=queue_copy,
@@ -353,14 +357,8 @@ class AgentLoopMixin:
                     rendered_user_ids=rendered_user_ids,
                     state=state,
                     is_group=is_group,
-                    group_lifespan=group_lifespan,
-                    cost_pipeline_extension_budget=cost_pipeline_extension_budget,
-                    prompt=prompt,
-                    vision_context=vision_context,
-                    native_vision_active=native_vision_active,
                     reset_silent_deadline=reset_silent_deadline,
-                )
-                if resume_pipeline:
+                ):
                     continue
                 break
             # 非私聊 → 结束（兜底）
@@ -373,6 +371,7 @@ class AgentLoopMixin:
                 queue_copy=queue_copy,
                 numbering=numbering,
                 messages=messages,
+                state=state,
                 native_vision_active=native_vision_active,
                 vision_context=vision_context,
             ):

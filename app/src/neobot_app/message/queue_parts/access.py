@@ -65,6 +65,8 @@ class _QueueAccessMixin:
             self._weighted_counts.clear()
             self._last_message_times.clear()
             self._command_consumed.clear()
+            self._evicted_entries.clear()
+            self._pushed_message_counts.clear()
             return
 
         self._queues.pop(key, None)
@@ -73,6 +75,8 @@ class _QueueAccessMixin:
         self._weighted_counts.pop(key, None)
         self._last_message_times.pop(key, None)
         self._command_consumed.pop(key, None)
+        self._evicted_entries.pop(key, None)
+        self._pushed_message_counts.pop(key, None)
 
     def iterate_from_oldest(self, key: str) -> Iterator[QueueMessage]:
         if key not in self._queues:

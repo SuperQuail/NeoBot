@@ -13,6 +13,7 @@ from neobot_app.message.numbering import MessageNumbering
 from neobot_app.reply.event import ReplyEvent, ReplyState
 from neobot_app.reply.orchestrator import ReplyOrchestrator
 from neobot_app.reply.orchestrator_parts.agent_prompt import AgentPromptMixin
+from neobot_app.reply.orchestrator_parts.agent_state import AgentLoopState
 from neobot_contracts.ports.logging import NullLogger
 
 ONEBOT_ACCOUNT = 11111
@@ -177,6 +178,7 @@ async def test_agent_inject_new_entries_uses_event_bot_account(monkeypatch):
         messages=[],
         is_group=False,
         rendered_user_ids=set(),
+        state=AgentLoopState(),
     )
 
     assert captured["bot_account"] == OFFICIAL_ACCOUNT
@@ -206,6 +208,7 @@ async def test_private_pipeline_tail_uses_event_bot_account(monkeypatch):
         queue_copy=SimpleNamespace(),
         numbering=MessageNumbering(),
         messages=[],
+        state=AgentLoopState(),
         native_vision_active=False,
         vision_context=SimpleNamespace(request_messages=lambda messages: messages),
     )

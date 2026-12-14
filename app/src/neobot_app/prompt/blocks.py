@@ -16,7 +16,8 @@
 ``TAIL_DATA``       每轮/每次激活变化的动态块（@ 提示 / 技能索引 / 允许工具），同样追加在聊天记录之后
 ``RUNTIME_DATA``    会话中途的动态内容（通知 / 新消息 / 新档案 / 图片说明）
 ``REMINDER``        提醒类 user 块（防重复 / 沉默提醒 / 无工具提醒）
-``TIME``            每次调用前的时间块（terminal，必须是消息列表最后一条）
+``TIME``            时间上下文（terminal，必须是消息列表最后一条）：绝对时刻 + 时区 + 经过时长，
+                    由编排器按 ``time_context_refresh_seconds`` 节流（未到刷新时间不追加）
 ``TOOL_RESULT``     工具结果压缩文案（由压缩逻辑按键读取，不进消息管道）
 ``STATUS``          命令 / 状态文案（sleep、wake、超长兜底等）
 ``SUBAGENT``        子 Agent 的 system 提示词
@@ -128,12 +129,22 @@ def dynamic_present(name: str) -> Requirement:
     return check
 
 
-def dynamic_is(name: str, expected: Any) -> Requirement:
-    """运行时内容等于指定值（时间块的完整/短两种变体用）。"""
+def time_block_selected(block_id: str) -> Requirement:
+    """时间块（完整 / 短）本轮是否命中。
+
+    编排器每轮显式置 ``time_context``（到刷新时间）或 ``time_context_short``（刷新
+    间隔内），二者互斥；``prompt/builder.py`` 的兼容 API 仍用旧键
+    ``time_variant="full"/"short"`` 选块，这里一并识别。
+    """
+    key = "time_context" if block_id == "current_time" else "time_context_short"
+    legacy_variant = "full" if block_id == "current_time" else "short"
 
     def check(ctx: PromptContext) -> str | None:
-        value = ctx.dynamic_value(name)
-        return None if value == expected else f"运行时内容 {name} 不匹配"
+        if key in ctx.dynamic:
+            return None if ctx.dynamic.get(key) else f"运行时内容 {key} 未命中"
+        if ctx.dynamic.get("time_variant") == legacy_variant:
+            return None
+        return f"缺少运行时内容 {key}"
 
     return check
 
@@ -573,24 +584,26 @@ BLOCKS: tuple[Block, ...] = (
         requires=(dynamic_present("no_tool_call_reminder"),),
         note="模型没调用任何工具时的确认提醒",
     ),
-    # ── 时间块（terminal） ──
+    # ── 时间上下文（terminal） ──
+    # 两个块互斥：到刷新时间由编排器置 ``time_context``，否则只置 ``time_context_short``。
     Block(
         "current_time",
         Stage.TIME,
         CHAT_SCOPES,
         order=10,
-        requires=(section_enabled("current_time"), dynamic_is("time_variant", "full")),
+        requires=(section_enabled("current_time"), time_block_selected("current_time")),
         terminal=True,
-        note="回复前的完整 <当前时间> user 块（长期会话首次）",
+        note="模型可见的时间上下文（ISO 时刻 + 时区说明 + 经过时长）；"
+        "由编排器按 time_context_refresh_seconds 节流，未到刷新时间改为短时间戳块",
     ),
     Block(
         "current_time_short",
         Stage.TIME,
         CHAT_SCOPES,
         order=20,
-        requires=(section_enabled("current_time_short"), dynamic_is("time_variant", "short")),
+        requires=(section_enabled("current_time_short"), time_block_selected("current_time_short")),
         terminal=True,
-        note="同一激活内后续调用的短时间戳 user 块",
+        note="短时间戳 user 块：刷新间隔内每次模型调用的紧凑时间戳（不重复注入完整时间上下文）",
     ),
     # ── 工具结果压缩文案 ──
     Block(

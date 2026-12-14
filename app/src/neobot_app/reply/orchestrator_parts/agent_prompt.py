@@ -20,6 +20,9 @@ class AgentPromptMixin:
 
     #: 编号寄存器挂在这个属性上（按会话键持久，见 prompt/session_numbering.py）
     _SESSION_NUMBERING_ATTR = "_session_numbering_registry"
+    #: 历史总结存储挂在这个属性上（测试可注入 tmp_path 隔离；名字与
+    #: ``_history_summary_store()`` 方法区分开，避免实例属性把方法遮住）
+    _HISTORY_SUMMARY_STORE_ATTR = "_history_summary_store_instance"
 
     def _session_numbering(self):
         """惰性取得会话编号寄存器（跨事件复用，编号只增不改）。"""
@@ -30,6 +33,366 @@ class AgentPromptMixin:
             registry = SessionNumberingRegistry()
             setattr(self, self._SESSION_NUMBERING_ATTR, registry)
         return registry
+
+    # ── 历史总结（history compaction）───────────────────────────────
+
+    def _history_summary_store(self):
+        """惰性取得历史总结的落盘存储（``<DATA_DIR>/chat_history/``）。
+
+        纯代码写在 agent_prompt 里：agent 模式与 common 模式共用同一份实现，
+        两边都是「管线重建点」。
+        """
+        from neobot_app.runtime.history_summary import HistorySummaryStore
+
+        store = getattr(self, self._HISTORY_SUMMARY_STORE_ATTR, None)
+        if store is None:
+            store = HistorySummaryStore()
+            setattr(self, self._HISTORY_SUMMARY_STORE_ATTR, store)
+        return store
+
+    def _history_compaction_settings(self) -> tuple[bool, int, float, int]:
+        """读取历史压缩配置：返回 (开关, 阈值条数, 压缩比例, 目标字符数)。
+
+        缺省值统一来自 schema（``_chat_default``），不在这里写第二份默认值；
+        畸形值（0/负数/越界比例/非数值）一律回落默认。
+        """
+        from neobot_app.runtime.history_summary import (
+            normalize_ratio,
+            normalize_target_chars,
+            normalize_threshold,
+        )
+        from .settings import _chat_default
+
+        chat = getattr(getattr(self, "_config", None), "chat", None)
+        enabled = getattr(chat, "history_compaction_enabled", None)
+        if not isinstance(enabled, bool):
+            enabled = bool(_chat_default("history_compaction_enabled"))
+        return (
+            enabled,
+            normalize_threshold(
+                getattr(chat, "history_compaction_threshold_messages", None)
+            ),
+            normalize_ratio(getattr(chat, "history_compaction_ratio", None)),
+            normalize_target_chars(
+                getattr(chat, "history_compaction_target_chars", None)
+            ),
+        )
+
+    def _history_log(self, level: str, message: str, **fields: Any) -> None:
+        """历史压缩的日志出口：测试替身可能没有 logger，缺失时静默跳过。"""
+        logger = getattr(self, "_logger", None)
+        if logger is None:
+            return
+        getattr(logger, level, logger.info)(message, **fields)
+
+    async def _history_compaction_view(
+        self, event: ReplyEvent, queue: MessageQueue, queue_key: str
+    ) -> tuple[Any, str | None]:
+        """管线重建点上的历史总结：返回 (渲染用队列视图, 要注入的历史总结文本)。
+
+        - ``(None, None)``：本轮不做任何改动（配置关闭 / 队列替身 / 既无总结也无淘汰），
+          调用方沿用原来的全量窗口渲染；
+        - ``(view, summary)``：用 ``view`` 渲染聊天记录 —— 已被总结覆盖的条目摘掉、
+          已淘汰但还没被覆盖的条目补回来；``summary`` 非空时作为
+          ``<compacted-summary>`` 注入在 system 之后、聊天记录之前。
+
+        触发条件、60%/40% 切分与总结长度上限见 ``runtime/history_summary.py``。
+        任何异常（provider 抛错 / 落盘失败 / 内容畸形）都只记 warning：旧总结保留、
+        消息照常渲染，绝不因压缩失败丢数据或卡住回复。
+        """
+        enabled, threshold, ratio, target_chars = self._history_compaction_settings()
+        if not enabled or not str(queue_key or ""):
+            return None, None
+        if not callable(getattr(queue, "pending_evicted_entries", None)):
+            # 队列替身（测试桩）：既没有淘汰缓冲也不做总结
+            return None, None
+        try:
+            return await self._run_history_compaction(
+                event,
+                queue,
+                queue_key,
+                threshold=threshold,
+                ratio=ratio,
+                target_chars=target_chars,
+            )
+        except Exception as exc:  # 兜底：历史压缩绝不阻塞回复
+            self._history_log(
+                "warning",
+                "历史总结处理异常，本轮跳过（消息照常渲染）",
+                event="reply.history_compaction_error",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return self._history_compaction_fallback(queue, queue_key)
+
+    def _history_compaction_fallback(self, queue: Any, queue_key: str) -> tuple[Any, str | None]:
+        """异常兜底：本轮不压缩，但旧总结与已淘汰的条目照常带进渲染（消息不丢）。"""
+        try:
+            record = self._history_summary_store().load(queue_key)
+            summary_text = record.summary if record is not None else None
+            covered = set(record.covered_keys) if record is not None else set()
+            pending = list(queue.pending_evicted_entries(queue_key))
+            if not summary_text and not pending:
+                return None, None
+            ordered = self._history_ordered_entries(
+                queue, pending, queue.entries(queue_key)
+            )
+            entries = [
+                entry
+                for identity, entry in ordered
+                if identity not in covered or self._is_timestamp_entry(entry)
+            ]
+            return queue.view_with_entries(queue_key, entries), summary_text
+        except Exception:
+            return None, None
+
+    async def _run_history_compaction(
+        self,
+        event: ReplyEvent,
+        queue: MessageQueue,
+        queue_key: str,
+        *,
+        threshold: int,
+        ratio: float,
+        target_chars: int,
+    ) -> tuple[Any, str | None]:
+        """历史压缩主流程：读旧总结 → 定候选 → 触发就压缩 → 返回渲染视图。"""
+        from neobot_app.runtime.history_summary import (
+            merge_covered_keys,
+            plan_history_compaction,
+        )
+
+        record = self._load_history_summary(event, queue_key)
+        summary_text: str | None = record.summary if record is not None else None
+        covered: set[str] = set(record.covered_keys) if record is not None else set()
+
+        pending = list(queue.pending_evicted_entries(queue_key))
+        # 早就被旧总结覆盖的淘汰条目没有压缩资格（也不该再渲染）：直接清出缓冲，
+        # 否则它们会永久残留并把「有淘汰 → 触发压缩」一直顶成真。
+        if pending and covered:
+            queue.drop_evicted_entries(queue_key, covered)
+            pending = list(queue.pending_evicted_entries(queue_key))
+
+        ordered = self._history_ordered_entries(queue, pending, queue.entries(queue_key))
+        backlog = [
+            (identity, entry)
+            for identity, entry in ordered
+            if identity not in covered and not self._is_timestamp_entry(entry)
+        ]
+        eviction_pending = any(
+            queue.entry_identity(entry) not in covered for entry in pending
+        )
+        plan = plan_history_compaction(
+            total=len(backlog),
+            ratio=ratio,
+            threshold=threshold,
+            eviction_pending=eviction_pending,
+        )
+
+        compacted_keys: list[str] = []
+        dropped: set[str] = set(covered)
+        if plan.triggered and plan.compress_count > 0:
+            to_compact = backlog[: plan.compress_count]
+            compacted_entries = [entry for _, entry in to_compact]
+            new_summary = await self._summarize_history_entries(
+                event,
+                queue,
+                queue_key,
+                compacted_entries,
+                previous=summary_text or "",
+                target_chars=target_chars,
+            )
+            if new_summary:
+                new_keys = [identity for identity, _ in to_compact]
+                stored = self._store_history_summary(
+                    event,
+                    queue_key,
+                    summary=new_summary,
+                    covered_keys=merge_covered_keys(
+                        record.covered_keys if record is not None else (), new_keys
+                    ),
+                    compacted=compacted_entries,
+                    previous=record,
+                )
+                if stored is not None:
+                    # 落盘成功才让「覆盖」生效：否则下次重建会重复压缩同一批消息
+                    summary_text = new_summary
+                    compacted_keys = new_keys
+                    dropped |= set(new_keys)
+                    queue.drop_evicted_entries(queue_key, new_keys)
+            # 压缩失败：旧总结保留、dropped 不变 → 消息一条不少地照常渲染
+
+        rendered_entries = [
+            entry
+            for identity, entry in ordered
+            if identity not in dropped or self._is_timestamp_entry(entry)
+        ]
+
+        # 只有「有总结要注入 / 有被淘汰条目要补渲染」才需要换渲染视图，
+        # 否则沿用调用方原来的全量窗口渲染（默认路径逐字节不变）。
+        if not summary_text and not pending:
+            return None, None
+        view = queue.view_with_entries(queue_key, rendered_entries)
+        if compacted_keys or summary_text:
+            self._record_debug(
+                "history_compaction_applied",
+                event,
+                queue_key=queue_key,
+                injected_summary=bool(summary_text),
+                summary_chars=len(summary_text or ""),
+                compacted_messages=len(compacted_keys),
+                rendered_messages=len(rendered_entries),
+                pending_evicted=len(pending),
+                lifetime_messages=queue.pushed_message_count(queue_key),
+                target_chars=target_chars,
+            )
+        return view, summary_text
+
+    @staticmethod
+    def _is_timestamp_entry(entry: Any) -> bool:
+        from neobot_app.message.queue import QueueEntryType
+
+        return getattr(entry, "kind", None) == QueueEntryType.TIMESTAMP
+
+    @staticmethod
+    def _history_ordered_entries(
+        queue: Any,
+        pending: list,
+        window: list,
+    ) -> list[tuple[str, Any]]:
+        """全量条目序列：淘汰缓冲（更旧）+ 队列窗口（更新），最旧在前。
+
+        按身份去重（同一 message_id 被重新入队时取较新的版本）；dict 的插入顺序
+        保证首次出现的位置不变 —— 队列窗口空出来的位置由淘汰缓冲补在最前面。
+        """
+        ordered: dict[str, Any] = {}
+        for entry in [*pending, *window]:
+            identity = queue.entry_identity(entry)
+            if identity:
+                ordered[identity] = entry
+        return list(ordered.items())
+
+    def _load_history_summary(self, event: ReplyEvent, queue_key: str):
+        """读取该会话持久化的历史总结；读盘失败当作没有（不影响回复）。"""
+        try:
+            return self._history_summary_store().load(queue_key)
+        except Exception as exc:
+            self._history_log(
+                "warning",
+                "读取历史总结失败，按无总结处理",
+                event="reply.history_compaction_error",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return None
+
+    async def _summarize_history_entries(
+        self,
+        event: ReplyEvent,
+        queue: Any,
+        queue_key: str,
+        entries: list,
+        *,
+        previous: str,
+        target_chars: int,
+    ) -> str | None:
+        """把待压缩条目渲染成 transcript 交给主 provider 压成总结；失败返回 None。"""
+        from neobot_app.runtime.history_summary import summarize_history
+
+        try:
+            transcript = queue._entries_to_text(list(entries))
+        except Exception as exc:
+            self._history_log(
+                "warning",
+                "历史待压缩内容渲染失败，跳过压缩",
+                event="reply.history_compaction_failed",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return None
+        if not str(transcript or "").strip():
+            return None
+        try:
+            budget = float(self._get_model_response_timeout_seconds(event))
+        except Exception:
+            budget = 90.0
+        summary = await summarize_history(
+            getattr(self, "_provider", None),
+            transcript=transcript,
+            previous_summary=previous,
+            target_chars=target_chars,
+            timeout=max(15.0, min(90.0, budget)),
+        )
+        if not summary:
+            self._history_log(
+                "warning",
+                "历史总结压缩失败，保留旧总结与全部消息",
+                event="reply.history_compaction_failed",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                compacted_messages=len(entries),
+                target_chars=target_chars,
+            )
+        return summary
+
+    def _store_history_summary(
+        self,
+        event: ReplyEvent,
+        queue_key: str,
+        *,
+        summary: str,
+        covered_keys: Any,
+        compacted: list,
+        previous: Any,
+    ):
+        """把新总结落盘（替换旧总结）；返回记录，落盘失败返回 None。"""
+        from neobot_app.runtime.history_summary import build_record, max_message_id
+
+        previous_max = getattr(previous, "max_covered_message_id", None)
+        new_max = max_message_id(compacted)
+        if previous_max is not None and new_max is not None:
+            watermark = max(previous_max, new_max)
+        else:
+            watermark = previous_max if new_max is None else new_max
+        record = build_record(
+            queue_key=queue_key,
+            summary=summary,
+            covered_keys=covered_keys,
+            max_covered_message_id=watermark,
+            covered_count=len(covered_keys),
+        )
+        try:
+            saved = self._history_summary_store().save(record)
+        except Exception as exc:
+            saved = False
+            error = f"{type(exc).__name__}: {exc}"
+        else:
+            error = ""
+        if not saved:
+            self._history_log(
+                "warning",
+                "历史总结落盘失败，本轮不生效（消息照常渲染）",
+                event="reply.history_compaction_failed",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                error=error or "save returned False",
+            )
+            return None
+        self._history_log(
+            "info",
+            "历史总结已更新",
+            event="reply.history_compacted",
+            event_id=getattr(event, "event_id", None),
+            queue_key=queue_key,
+            compacted_messages=len(compacted),
+            covered_messages=len(covered_keys),
+            summary_chars=len(summary),
+            max_covered_message_id=watermark,
+        )
+        return record
 
     async def _prepare_agent_messages(
         self, event: ReplyEvent, queue: MessageQueue, queue_key: str
@@ -63,6 +426,14 @@ class AgentPromptMixin:
             queue_key, window_message_ids(queue_copy, queue_key)
         )
 
+        # 1.5 历史总结（history compaction）：消息量超过阈值、或队列已经开始淘汰旧消息时，
+        #     把最早的 60% 消息连同上一份总结压成新总结落盘；被覆盖的消息不再渲染，
+        #     未覆盖的 40% 照常渲染。**只在管线重建点算一次**，同一管线内不重复注入。
+        history_view, history_summary = await self._history_compaction_view(
+            event, queue, queue_key
+        )
+        render_queue = history_view if history_view is not None else queue_copy
+
         # 2. 构建角色消息(聊天记录拆分为真实 user/assistant 消息,先于 system
         #    构建以填充消息编号映射)与 system 提示词(不含聊天记录)。
         #    每轮会变的上下文(群档案/群友信息/印象)由 builder 渲染成 user 块,
@@ -70,7 +441,7 @@ class AgentPromptMixin:
         last_reply_message_id, all_new = self._resolve_last_reply(queue, queue_key)
         role_messages = await self._build_role_messages(
             event,
-            queue_copy,
+            render_queue,
             queue_key,
             numbering=numbering,
             last_reply_message_id=last_reply_message_id,
@@ -182,6 +553,7 @@ class AgentPromptMixin:
             system=prompt,
             history=role_messages,
             tail_context=tail_context,
+            history_summary=history_summary,
         )
         if self._take_unsent_marker(event):
             appended = self._append_block(

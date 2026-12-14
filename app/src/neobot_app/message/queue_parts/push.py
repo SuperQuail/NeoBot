@@ -78,6 +78,7 @@ class _QueuePushMixin:
             self._message_counts[key] = 0
             self._weighted_counts[key] = 0.0
             self._last_message_times[key] = None
+            self._pushed_message_counts[key] = 0
         return self._queues[key]
 
     def _get_or_create_stats(self, key: str) -> QueueStats:
@@ -173,6 +174,9 @@ class _QueuePushMixin:
 
         返回 True 表示新条目可以插入；当新条目权重本身超过 max_size（即使空队列
         也放不下）时返回 False，此时调用方应放弃插入并将该条目视为被丢弃。
+
+        被挤掉的条目不再直接丢弃：除时间戳外一律进该会话的待压缩缓冲
+        （``_capture_evicted_entry``），等下次重建聊天管线时压进历史总结。
         """
         queue = self._get_or_create_queue(key)
         stats = self._get_or_create_stats(key)
@@ -186,6 +190,7 @@ class _QueuePushMixin:
             weighted_count -= dropped_entry.weight
             self._message_counts[key] -= 1
             stats.dropped_messages += 1
+            self._capture_evicted_entry(key, dropped_entry)
 
         self._weighted_counts[key] = weighted_count
         self._refresh_oldest_message_id(key)
@@ -261,7 +266,18 @@ class _QueuePushMixin:
             return
 
         entry_weight = self._compute_message_weight(converted_message)
+        entry = QueueEntry(
+            kind=QueueEntryType.MESSAGE,
+            occurred_at=resolved_time,
+            message=converted_message,
+            replied_messages=converted_replies,
+            tool_call=tool_call,
+            weight=entry_weight,
+        )
         if not self._ensure_capacity_for_non_timestamp_entry(key, entry_weight=entry_weight):
+            # 单条权重就超过 max_size（连空队列都放不下）：仍然收进待压缩缓冲，
+            # 让它在下次重建管线时进历史总结，而不是当场消失。
+            self._capture_evicted_entry(key, entry)
             return
 
         self._append_timestamp_if_needed(
@@ -270,17 +286,9 @@ class _QueuePushMixin:
             include_on_empty=include_initial_timestamp,
         )
 
-        self._queues[key].append(
-            QueueEntry(
-                kind=QueueEntryType.MESSAGE,
-                occurred_at=resolved_time,
-                message=converted_message,
-                replied_messages=converted_replies,
-                tool_call=tool_call,
-                weight=entry_weight,
-            )
-        )
+        self._queues[key].append(entry)
         self._message_counts[key] += 1
+        self._pushed_message_counts[key] = self._pushed_message_counts.get(key, 0) + 1
         self._weighted_counts[key] += entry_weight
         self._last_message_times[key] = resolved_time
 

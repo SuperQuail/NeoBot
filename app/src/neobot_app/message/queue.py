@@ -30,6 +30,7 @@ from .queue_parts.access import _QueueAccessMixin
 from .queue_parts.diff import _QueueDiffMixin
 from .queue_parts.text import _QueueTextMixin
 from .queue_parts.segments import _QueueSegmentMixin
+from .queue_parts.history import _QueueHistoryMixin
 
 __all__ = [
     "MessageQueue",
@@ -71,6 +72,7 @@ class MessageQueue(
     _QueueDiffMixin,
     _QueueTextMixin,
     _QueueSegmentMixin,
+    _QueueHistoryMixin,
 ):
     """带时间戳、撤回事件及文本/差异渲染的消息队列。"""
 
@@ -126,10 +128,21 @@ class MessageQueue(
         # 挂起回复管线收集新消息时必须跳过这些条目，避免 /help 等命令
         # 在命令系统回复后被已运行的 Agent 管线再次拾取并触发回复。
         self._command_consumed: Dict[str, Deque[int]] = {}
+        # 被容量淘汰的条目（按 queue_key 分桶，最旧在前）：不再直接丢弃，
+        # 而是留在待压缩缓冲里，等下一次重建聊天管线时与窗口一起参与历史总结。
+        # 重建管线时由回复编排器消费（见 runtime/history_summary.py）。
+        self._evicted_entries: Dict[str, Deque[QueueEntry]] = {}
+        # 该会话累计入队的消息条数（含已被淘汰的部分）：历史总结的触发依据之一。
+        # 队列窗口（默认 200）通常远小于触发阈值（默认 500），单看窗口永远到不了。
+        self._pushed_message_counts: Dict[str, int] = {}
 
     def clone(self, key: Optional[str] = None) -> "MessageQueue":
-        cloned = MessageQueue(
-            max_size=self.max_size,
+        """克隆队列快照（供渲染/比对使用）。
+
+        被淘汰条目的待压缩缓冲**不**跟着克隆：它属于长期存活的源队列，
+        由回复编排器在管线重建点直接消费（见 ``pending_evicted_entries``）。
+        """
+        cloned = MessageQueue(            max_size=self.max_size,
             timestamp_interval_seconds=self.timestamp_interval_seconds,
             cq_fallback_max_length=self.cq_fallback_max_length,
             poke_weight=self.poke_weight,

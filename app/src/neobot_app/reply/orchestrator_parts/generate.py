@@ -110,6 +110,18 @@ class GenerateMixin:
         # 中文为主：1 字符 ≈ 1.3-1.5 token；用 /0.75 做偏保守估计
         return int(total_chars / 0.75)
 
+    def _history_queue_for_event(self, event: ReplyEvent) -> tuple[Any, str]:
+        """common 模式的 (队列, 队列键)：agent 模式由调用方直接传，这里从事件反查。"""
+        ref = event.conversation_ref
+        if ref is None:
+            return None, ""
+        queue_key = str(getattr(ref, "id", "") or "")
+        if not queue_key:
+            return None, ""
+        if str(getattr(ref, "kind", "") or "") == "group":
+            return getattr(self, "_group_queue", None), queue_key
+        return getattr(self, "_friend_queue", None), queue_key
+
     async def _generate_reply(
         self,
         event: ReplyEvent,
@@ -120,6 +132,28 @@ class GenerateMixin:
         event.transition(ReplyState.GENERATING)
         if self._provider is None:
             raise RuntimeError("未配置 chat provider，无法生成回复")
+
+        # 历史总结（history compaction）：**普通模式的管线重建点**。
+        # 每次 common 模式回复都是一条全新请求（等于重建管线），因此在这里判断是否
+        # 触发了阈值/队列淘汰：触发就用主 provider 把最早的 60% 消息连同旧总结压成
+        # 新总结，被覆盖的消息从渲染里摘掉、未覆盖的照常渲染，总结注入在聊天记录之前。
+        history_summary: str | None = None
+        history_queue, history_queue_key = self._history_queue_for_event(event)
+        if history_queue is not None and history_queue_key:
+            history_view, history_summary = await self._history_compaction_view(
+                event, history_queue, history_queue_key
+            )
+            if history_view is not None:
+                last_reply_message_id, all_new = self._resolve_last_reply(
+                    history_queue, history_queue_key
+                )
+                role_messages = await self._build_role_messages(
+                    event,
+                    history_view,
+                    history_queue_key,
+                    last_reply_message_id=last_reply_message_id,
+                    all_new=all_new,
+                )
 
         # 尾部上下文：每轮会变的动态块（@ 提示 / 技能索引 / 允许工具）追加在
         # 聊天记录之后，绝不拼进 system —— 否则第 0 条一变，整条请求的前缀缓存归零。
@@ -144,6 +178,7 @@ class GenerateMixin:
             system=prompt,
             history=role_messages,
             tail_context=tail_context,
+            history_summary=history_summary,
         )
         common_image_parts: list[dict] = []
         if getattr(self._provider, "native_vision", False) is True:

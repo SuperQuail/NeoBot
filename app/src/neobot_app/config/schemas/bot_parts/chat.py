@@ -284,8 +284,8 @@ class EnhancedChat(Chat):
         metadata={"description": "官方Bot回复概率系数，识别到消息发送者为官方Bot时，基础概率乘以此系数"},
     )
     private_chat_suspend_wait_seconds: Optional[int] = field(
-        default=300,
-        metadata={"description": "私聊回复后挂起等待秒数；超时无新消息则结束会话，默认300秒（5分钟）"},
+        default=14400,
+        metadata={"description": "私聊回复后挂起等待秒数；超时无新消息则销毁并重建管线，默认14400秒（4小时）"},
     )
     private_chat_max_tokens: Optional[int] = field(
         default=250000,
@@ -330,16 +330,13 @@ class EnhancedChat(Chat):
     group_chat_reply_lifespan: Optional[int] = field(
         default=5,
         metadata={
-            "description": "群聊回复管线寿命；每次回复-1，归零则销毁管线。设为0禁用寿命机制，回复结束后立即销毁管线"
+            "description": "已废弃（仅兼容旧配置）：管线不再按回复次数销毁，只按静默超时重建"
         },
     )
     cost_pipeline_enabled: Optional[bool] = field(
         default=True,
         metadata={
-            "description": "成本计算管线系统开关；开启后聊天管线在基础寿命耗尽时，"
-            "若计算缓存命中后的继续成本低于重启一个聊天管线的输入成本，"
-            "则复用继续使用管线（总寿命不超过 基础寿命+成本管线阈值）。"
-            "关闭后缓存计算不启用，不占用性能。只对聊天管线生效（记忆总结/子Agent/非聊天模型不接入）"
+            "description": "已废弃（仅兼容旧配置）：管线不再按次数销毁，只按静默超时重建"
         },
     )
     cost_pipeline_threshold: Optional[int] = field(
@@ -364,8 +361,28 @@ class EnhancedChat(Chat):
         },
     )
     group_chat_suspend_wait_seconds: Optional[int] = field(
-        default=3600,
-        metadata={"description": "群聊回复后挂起等待秒数；超时无新消息则结束会话，默认3600秒（1小时）"},
+        default=14400,
+        metadata={"description": "群聊回复后挂起等待秒数；超时无新消息则销毁并重建管线，默认14400秒（4小时）"},
+    )
+    time_context_refresh_seconds: Optional[float] = field(
+        default=600.0,
+        metadata={"description": "模型可见时间上下文的最小刷新间隔（秒，默认 600 = 10 分钟）；0 表示每次模型调用都注入，注入时带经过时长与当前时区"},
+    )
+    history_compaction_enabled: Optional[bool] = field(
+        default=True,
+        metadata={"description": "历史消息超过阈值时，在重建聊天管线时把较早消息与已有摘要压缩成历史总结注入（不再直接抛弃）"},
+    )
+    history_compaction_threshold_messages: Optional[int] = field(
+        default=500,
+        metadata={"description": "触发历史总结的消息条数阈值（默认 500）；超过后压缩最早的 60% 消息与旧总结"},
+    )
+    history_compaction_ratio: Optional[float] = field(
+        default=0.6,
+        metadata={"description": "超过阈值时被压缩的较早消息占比（默认 0.6 = 60%）"},
+    )
+    history_compaction_target_chars: Optional[int] = field(
+        default=10000,
+        metadata={"description": "历史总结的最大字符数上限（默认 10000 字）"},
     )
     enable_balance_check: Optional[bool] = field(
         default=False,

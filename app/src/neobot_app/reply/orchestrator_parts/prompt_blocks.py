@@ -16,7 +16,15 @@ from typing import Any
 from neobot_app.prompt.assets import text
 from neobot_app.prompt.composer import PromptComposer, make_context
 from neobot_app.prompt.context import Scope
-from neobot_app.time_context import get_current_time_values
+from neobot_app.time_context import (
+    ELAPSED_BASELINE_MESSAGE,
+    ELAPSED_BASELINE_STEP,
+    elapsed_since,
+    epoch_seconds,
+    from_epoch_seconds,
+    get_current_time_values,
+    time_context_values,
+)
 from neobot_app.reply.event import ReplyEvent
 from ._runtime import monotonic_seconds
 
@@ -94,6 +102,7 @@ class PromptBlocksMixin:
         return store.enabled(key, default=default)
 
     def _runtime_ctx(self, *, scope: Scope = Scope.GROUP, dynamic: dict[str, Any] | None = None):
+        dynamic = self._normalize_time_dynamic(dynamic)
         return make_context(
             config=getattr(self, "_config", None),
             store=getattr(self, "_prompt_store", None),
@@ -102,6 +111,22 @@ class PromptBlocksMixin:
             dynamic=dynamic,
             logger=getattr(self, "_logger", None),
         )
+
+    @staticmethod
+    def _normalize_time_dynamic(dynamic: dict[str, Any] | None) -> dict[str, Any]:
+        """补齐时间块的运行时取值（兼容不参与节流的旧调用路径）。
+
+        agent 循环自己会给出 ``time_context`` / ``time_context_short`` 与全部占位符
+        取值；其它路径（common 单次回复、面板预览）不传这些键，这里退回
+        「每次都注入完整时间上下文」的旧行为（旧键 ``time_variant="short"`` 仍被识别）。
+        没有管线状态可依据时，经过时长渲染成 ``unavailable``——宁可不写，也不编一个。
+        """
+        values = dict(dynamic or {})
+        if "time_context" not in values and "time_context_short" not in values:
+            values["time_context"] = values.get("time_variant") != "short"
+        if values.get("time_context") and "time_iso" not in values:
+            values.update(time_context_values(turn=1, step=1, elapsed_seconds=None))
+        return values
 
     # ── 运行时注入（阶段顺序由组合器保证） ──
 
@@ -147,13 +172,67 @@ class PromptBlocksMixin:
         ctx = self._runtime_ctx(dynamic=dynamic)
         return self._prompt_composer_service().append_block(messages, block_id, ctx)
 
-    def _time_variant(self, full_sent: bool) -> str:
-        """时间块变体：首次完整；之后短块（短块分区关闭或模板缺失时回退完整）。"""
-        if not full_sent:
-            return "full"
-        if self._prompt_section_enabled("current_time_short") and self._prompt_template("current_time_short"):
-            return "short"
-        return "full"
+    # ── 时间上下文（参考 DSH time-context：绝对时刻 + 时区说明 + 经过时长） ──
+
+    def _time_context_due(self, state: Any, *, now: float | None = None) -> bool:
+        """本次模型调用前是否该注入一条新的时间上下文。
+
+        节流只看**上一次注入时间**（不是上一次消息时间）：默认 600 秒内最多一条，
+        配 0 表示每次模型调用都注入，首次模型调用必注入。时钟回拨（now < 上次注入）
+        按「未到时间」处理，不会因回拨而连发。
+        """
+        last_injected = getattr(state, "time_context_injected_at", None)
+        if last_injected is None:
+            return True
+        interval = self._get_time_context_refresh_seconds()
+        if interval <= 0:
+            return True
+        current = epoch_seconds() if now is None else float(now)
+        return (current - float(last_injected)) >= interval
+
+    def _time_context_dynamic(self, state: Any, *, step: int) -> dict[str, Any]:
+        """把本次模型调用的时间块取值放进 dynamic（两个 TIME 块互斥）。
+
+        - 到刷新时间（或首次模型调用）：完整时间上下文（绝对时刻 + 时区说明 + 经过时长）；
+        - 刷新间隔内：只追加紧凑时间戳（不重复注入完整时间上下文），保证每次模型调用
+          都有一条最新时间，且发给 Agno 的增量切片不为空。
+
+        经过时长的基线：本回合第 1 步取「上一条模型可见消息时间」，之后取
+        「本回合上一次时间上下文的注入时间」；两类基线都拿不到时由模板渲染成
+        ``unavailable``。时钟回拨/负值由 :func:`elapsed_since` 钳到 0。
+        """
+        now = epoch_seconds()
+        short_available = self._prompt_section_enabled(
+            "current_time_short"
+        ) and bool(self._prompt_template("current_time_short"))
+        if short_available and not self._time_context_due(state, now=now):
+            return {"time_context": False, "time_context_short": True}
+        first_step = step <= 1
+        baseline = (
+            getattr(state, "time_context_last_message_at", None)
+            if first_step
+            else getattr(state, "time_context_turn_injected_at", None)
+        )
+        return {
+            "time_context": True,
+            "time_context_short": False,
+            **time_context_values(
+                turn=getattr(state, "time_context_turn", 0) or 1,
+                step=step,
+                elapsed_seconds=elapsed_since(baseline, now),
+                elapsed_baseline=(
+                    ELAPSED_BASELINE_MESSAGE if first_step else ELAPSED_BASELINE_STEP
+                ),
+                moment=from_epoch_seconds(now),
+            ),
+        }
+
+    @staticmethod
+    def _mark_time_context_injected(state: Any, *, now: float | None = None) -> None:
+        """记下这次 durable 注入：刷新节流与「同回合下一步的经过时长」都以它为基准。"""
+        current = epoch_seconds() if now is None else float(now)
+        state.time_context_injected_at = current
+        state.time_context_turn_injected_at = current
 
     # ── 运行时 user 块 ──
 

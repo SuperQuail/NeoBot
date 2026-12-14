@@ -28,6 +28,7 @@ class AgentPipelineMixin:
         messages: list[dict],
         is_group: bool,
         rendered_user_ids: set[str],
+        state: AgentLoopState,
     ) -> None:
         """把本轮工具执行期间到达的新消息注入上下文。"""
         # 注入此期间的新消息
@@ -58,6 +59,8 @@ class AgentPipelineMixin:
                         queue_key=queue_key,
                     )
                 messages.extend(new_role_messages)
+                # 新消息是模型可见的：把时间上下文的「上一条消息」基线推到它们的时间上
+                state.note_model_visible_entries(new_entries)
                 self._record_debug(
                     "agent_new_messages_injected",
                     event,
@@ -122,133 +125,98 @@ class AgentPipelineMixin:
         rendered_user_ids: set[str],
         state: AgentLoopState,
         is_group: bool,
-        group_lifespan: int,
-        cost_pipeline_extension_budget: int,
-        prompt: str,
-        vision_context: ReplyVisionContext,
-        native_vision_active: bool,
         reset_silent_deadline,
-    ) -> tuple[int, int, bool]:
-        """群聊寿命机制与挂起恢复；返回 (寿命, 续用预算, 是否继续外层循环)。"""
-        # ── 群聊寿命机制 ──
-        if is_group:
-            if group_lifespan > 0:
-                group_lifespan -= 1
-                self._logger.debug(
-                    "群聊本轮已结束",
-                    event="reply.round_finished",
-                    chat_flow_id=f"group:{queue_key}",
-                    event_id=event.event_id,
+    ) -> bool:
+        """群聊管线挂起与恢复；返回是否继续外层循环。
+
+        **管线不再按回复次数销毁**：每次回复后都进入挂起，等新消息 / 后台通知 /
+        唤醒提示词；只有挂起期间静默超时（``group_chat_suspend_wait_seconds``，
+        默认 4 小时）才结束管线（返回 False，下次消息到达时重建）。
+        """
+        if not is_group:
+            return False
+
+        self._logger.debug(
+            "群聊本轮已结束，管线挂起等待新消息或通知",
+            event="reply.round_finished",
+            chat_flow_id=f"group:{queue_key}",
+            event_id=event.event_id,
+            queue_key=queue_key,
+            cancelled=state.cancelled,
+            suspend_wait_seconds=self._get_group_chat_suspend_wait_seconds(),
+        )
+
+        # 群聊挂起，等待新消息或后台通知
+        new_entries, notification_text, wake_prompt = await self._suspend_group_chat(
+            queue, queue_copy, queue_key
+        )
+        if not new_entries and not notification_text:
+            # 静默超时：管线寿命到此为止，下次消息到达时重建管线
+            self._logger.debug(
+                "群聊挂起静默超时，结束管线（下次消息重建）",
+                event="reply.pipeline_suspend_timeout",
+                chat_flow_id=f"group:{queue_key}",
+                event_id=event.event_id,
+                queue_key=queue_key,
+                suspend_wait_seconds=self._get_group_chat_suspend_wait_seconds(),
+            )
+            self._record_debug("group_pipeline_suspend_timeout", event, queue_key=queue_key)
+            return False
+
+        # 注入后台通知
+        if notification_text:
+            messages.append({"role": "user", "content": notification_text})
+            state.note_model_visible_message()
+            self._record_debug(
+                "background_notification_injected_during_group_suspend",
+                event,
+                queue_key=queue_key,
+                notification=notification_text[:200],
+            )
+
+        # 注入睡眠唤醒提示词(挂起期间被@唤醒)
+        if wake_prompt:
+            messages.append({"role": "user", "content": f"[系统状态]{wake_prompt}"})
+            state.note_model_visible_message()
+            self._logger.info(
+                "注入睡眠唤醒提示词(挂起期间被@唤醒)",
+                event_id=event.event_id,
+                queue_key=queue_key,
+            )
+
+        # 构建增量提示并注入（角色消息 + 新成员档案说明）
+        if new_entries:
+            resume_messages = await self._build_group_chat_resume_messages(
+                new_entries,
+                queue_key,
+                rendered_user_ids,
+                numbering,
+                queue_copy,
+            )
+
+            for resume_message in resume_messages:
+                messages.append(resume_message)
+            if resume_messages:
+                state.note_model_visible_entries(new_entries)
+                self._record_debug(
+                    "group_chat_resume_content_injected",
+                    event,
                     queue_key=queue_key,
-                    remaining_lifespan=group_lifespan,
-                    cancelled=state.cancelled,
+                    injected_messages=[
+                        {
+                            "role": m.get("role"),
+                            "content": (m.get("content") or "")[:200],
+                        }
+                        for m in resume_messages
+                    ],
                 )
-                if group_lifespan <= 0:
-                    # 基础寿命耗尽:成本管线续用判断(缓存命中后继续成本
-                    # 低于重启管线输入成本时,额外续用,受阈值上限约束)
-                    if cost_pipeline_extension_budget > 0 and self._cache_continue_cheaper_than_restart(
-                        vision_context.request_messages(messages) if native_vision_active else messages,
-                        prompt,
-                        queue,
-                        queue_key,
-                        numbering,
-                        bot_account=bot_account_for_event(event, self._config),
-                    ):
-                        cost_pipeline_extension_budget -= 1
-                        group_lifespan = 1
-                        self._logger.info(
-                            "群聊回复管线成本续用(缓存命中后继续成本低于重启管线)",
-                            event_id=event.event_id,
-                            queue_key=queue_key,
-                            remaining_extension_budget=cost_pipeline_extension_budget,
-                        )
-                        self._record_debug(
-                            "group_pipeline_cost_extended",
-                            event,
-                            queue_key=queue_key,
-                            remaining_extension_budget=cost_pipeline_extension_budget,
-                        )
-                    else:
-                        self._logger.debug(
-                            "群聊回复轮数已用尽",
-                            chat_flow_id=f"group:{queue_key}",
-                            event_id=event.event_id,
-                            queue_key=queue_key,
-                        )
-                        return group_lifespan, cost_pipeline_extension_budget, False
 
-                # 群聊挂起，等待新消息或后台通知
-                self._logger.debug(
-                    "群聊管线挂起等待新消息或通知",
-                    event_id=event.event_id,
-                    queue_key=queue_key,
-                    remaining_lifespan=group_lifespan,
-                )
-                new_entries, notification_text, wake_prompt = await self._suspend_group_chat(
-                    queue, queue_copy, queue_key
-                )
-                if not new_entries and not notification_text:
-                    return group_lifespan, cost_pipeline_extension_budget, False
-
-                # 注入后台通知
-                if notification_text:
-                    messages.append({"role": "user", "content": notification_text})
-                    self._record_debug(
-                        "background_notification_injected_during_group_suspend",
-                        event,
-                        queue_key=queue_key,
-                        notification=notification_text[:200],
-                    )
-
-                # 注入睡眠唤醒提示词(挂起期间被@唤醒)
-                if wake_prompt:
-                    messages.append({"role": "user", "content": f"[系统状态]{wake_prompt}"})
-                    self._logger.info(
-                        "注入睡眠唤醒提示词(挂起期间被@唤醒)",
-                        event_id=event.event_id,
-                        queue_key=queue_key,
-                    )
-
-                # 构建增量提示并注入（角色消息 + 新成员档案说明）
-                if new_entries:
-                    resume_messages = await self._build_group_chat_resume_messages(
-                        new_entries,
-                        queue_key,
-                        rendered_user_ids,
-                        numbering,
-                        queue_copy,
-                    )
-
-                    for resume_message in resume_messages:
-                        messages.append(resume_message)
-                    if resume_messages:
-                        self._record_debug(
-                            "group_chat_resume_content_injected",
-                            event,
-                            queue_key=queue_key,
-                            injected_messages=[
-                                {
-                                    "role": m.get("role"),
-                                    "content": (m.get("content") or "")[:200],
-                                }
-                                for m in resume_messages
-                            ],
-                        )
-
-                # 重置静默超时计时器，避免挂起耗时触发超时保护
-                reset_silent_deadline()
-                # 重置事件状态，允许下一轮回复
-                event.state = ReplyState.GENERATING
-                event.completed_at = None
-                return (
-                    group_lifespan,
-                    cost_pipeline_extension_budget,
-                    True,
-                )  # 继续外层 while 循环，重新进入 agent 回复流程
-
-            # 寿命为 0（禁用寿命机制），正常结束管线
-            return group_lifespan, cost_pipeline_extension_budget, False
-        return group_lifespan, cost_pipeline_extension_budget, False
+        # 重置静默超时计时器，避免挂起耗时触发超时保护
+        reset_silent_deadline()
+        # 重置事件状态，允许下一轮回复
+        event.state = ReplyState.GENERATING
+        event.completed_at = None
+        return True  # 继续外层 while 循环，重新进入 agent 回复流程
 
     async def _agent_private_pipeline_tail(
         self,
@@ -259,10 +227,15 @@ class AgentPipelineMixin:
         queue_copy: MessageQueue,
         numbering: MessageNumbering,
         messages: list[dict],
+        state: AgentLoopState,
         native_vision_active: bool,
         vision_context: ReplyVisionContext,
     ) -> bool:
-        """私聊 token 守护与挂起恢复；返回 False 表示结束会话。"""
+        """私聊 token 守护与挂起恢复；返回 False 表示结束会话。
+
+        私聊只在挂起静默超时（``private_chat_suspend_wait_seconds``，默认 4 小时）
+        或 token 守护（compact 失败）时结束会话。
+        """
         # Count the image appendix too; the automatic image budget must not
         # bypass the existing total-context lifetime guard.
         estimated_tokens = self._estimate_tokens(
@@ -289,11 +262,20 @@ class AgentPipelineMixin:
         )
         new_entries, notification_text = await self._suspend_private_chat(queue, queue_copy, queue_key)
         if not new_entries and not notification_text:
+            self._logger.debug(
+                "私聊挂起静默超时，结束会话（下次消息重建管线）",
+                event="reply.pipeline_suspend_timeout",
+                chat_flow_id=f"private:{queue_key}",
+                event_id=event.event_id,
+                queue_key=queue_key,
+                suspend_wait_seconds=self._get_private_chat_suspend_wait_seconds(),
+            )
             return False
 
         # 注入后台通知（视作新消息，结束挂起状态）
         if notification_text:
             messages.append({"role": "user", "content": notification_text})
+            state.note_model_visible_message()
             self._record_debug(
                 "background_notification_injected_during_suspend",
                 event,
@@ -318,6 +300,7 @@ class AgentPipelineMixin:
             )
             if new_role_messages:
                 messages.extend(new_role_messages)
+                state.note_model_visible_entries(new_entries)
                 self._record_debug(
                     "private_chat_new_messages_injected",
                     event,

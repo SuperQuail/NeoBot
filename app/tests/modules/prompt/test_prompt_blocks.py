@@ -29,8 +29,8 @@ _DYNAMIC: dict[str, dict[str, object]] = {
     "silent_nudge": {"silent_nudge": True},
     "no_tool_call_reminder": {"no_tool_call_reminder": True},
     "prev_no_tool_call_reminder": {"prev_no_tool_call_reminder": True},
-    "current_time": {"time_variant": "full"},
-    "current_time_short": {"time_variant": "short"},
+    "current_time": {"time_context": True},
+    "current_time_short": {"time_context_short": True},
 }
 
 #: agent 模式能力开关（skill / 工具包 / 原生视觉块依赖）。

@@ -5,6 +5,10 @@
 - 档案（文档）压缩：用同一份结构化 compact 指令生成压缩档。
 
 检查点标记与 DSH 一致（<compacted-summary>），保留最近的 tool 配对。
+
+姊妹模块 ``runtime/history_summary.py`` 负责**跨管线重建**的滚动历史总结：它复用这里的
+``checkpoint_message`` / 标记约定，但总结落盘持久化（按会话），每次重建时把最早的
+60% 消息与上一份总结再压一次，因此它不需要「保留最近 N 条」的 tail 概念。
 """
 
 from __future__ import annotations

@@ -133,7 +133,7 @@ template = '''</cot>'''
 # 请求顺序:
 #   system(本模板) -> user/assistant(按发送者拆分的聊天记录)
 #   -> user(尾部上下文,见 [group_context]) -> user(技能索引 / @ 提示…)
-#   -> user(<当前时间>,见 [current_time],每次调用模型前刷新)
+#   -> user(<当前时间>,见 [current_time],每次调用模型前按刷新间隔决定是否追加)
 # 占位符:
 #   {bot_name} {bot_account} {other_name} {bot_data}
 #   {group_name} {group_id} {group_description} {numbering_guide}
@@ -269,24 +269,41 @@ template = '''
 </长任务回复>
 '''
 
-# ── 当前时间块(每次调用模型前追加的独立 user 块) ──────────────────────────────
-# 每次调用模型前都会追加一条新的时间块,并保留历史时间块(不做清理),
-# 因此模型能看到时间推进;它是文本消息的最后一条(原生视觉图片附录会追加在其后)。
-# 占位符:{current_time}(完整句子) {current_datetime}(YYYY-MM-DD HH:MM:SS)
+# ── 时间上下文(模型可见的 durable 时间读数,参考 DSH time-context) ─────────────
+# 注入它不是为了告诉模型「现在几点」,而是让模型**感知时间在流逝**:
+#   1) 绝对时刻:ISO8601 带偏移 + IANA 时区名(2026-12-14T21:30:05+08:00[Asia/Hong_Kong]);
+#   2) 时区说明:没写时区的日期/时间该按哪个时区理解(拿不到时区时写 unavailable);
+#   3) 经过时长:距上一条模型可见消息(首次)或上一步时间上下文(同回合后续)过了多久。
+# 每次注入都是一条新的 user 消息并保留在历史里(不清理),因此模型可以看到时间推进;
+# 它是文本消息的最后一条(原生视觉图片附录会追加在其后)。
+# 刷新节流:由 chat.time_context_refresh_seconds 控制(默认 600 秒最多一条完整时间上下文;
+# 0 = 每次模型调用都注入),首次模型调用必注入。刷新间隔内不再注入完整时间上下文,
+# 改为追加 [current_time_short] 的紧凑时间戳(见下),因此模型始终能看到当前时刻。
+# 占位符:{time_iso}(ISO 时间戳) {time_zone_policy}(时区说明行)
+#   {time_turn}(回合序号) {time_step}(回合内步序号)
+#   {time_elapsed_baseline}(基线措辞: model-visible message / step context)
+#   {time_elapsed}(经过时长,如 12m 3s / 1h 0m 5s / 0s / unavailable)
+#   {current_time}(完整中文句子) {current_datetime}(YYYY-MM-DD HH:MM:SS)
 #   {current_date}(YYYY-MM-DD) {current_weekday}(星期X) {lunar_date}(农历)
-#   {timezone}(时区名)
-# 不需要时写 enabled = false。
+#   {timezone}/{time_zone}(时区名)
+# 不需要时写 enabled = false(关闭后不再注入完整时间上下文,只剩短时间戳)。
 
 [current_time]
 template = '''
-<当前时间>{current_time}</当前时间>
+<当前时间>
+Time sampled while preparing turn {time_turn}, step {time_step}: {time_iso}
+{time_zone_policy}
+Elapsed since the preceding {time_elapsed_baseline}: {time_elapsed}.
+{current_time}
+</当前时间>
 '''
 
-# ── 短时间戳块(同一轮管线内第 2 次起追加) ────────────────────────────────────
-# 每次管线激活时仍追加完整 [current_time];同一激活内的后续模型调用只追加本分区,
-# 即仅 YYYY-MM-DD HH:MM:SS,避免长管线反复渲染整段时间描述。
+# ── 短时间戳块(刷新间隔内的紧凑时间戳) ────────────────────────────────────────
+# 与 [current_time] 互斥:到刷新时间注入完整时间上下文,其余每次模型调用只注入本分区,
+# 即仅 YYYY-MM-DD HH:MM:SS——既不重复注入完整时间上下文,也不让这一轮丢掉时间信息
+# (agent 循环每轮只把「新增部分」发给 Agno,没有新内容时会退化成重发上一条消息)。
 # 占位符:{current_datetime}(YYYY-MM-DD HH:MM:SS),其余时间占位符同 [current_time]。
-# 本分区可用 enabled = false 关闭(关闭后同一激活内回退为每次追加完整时间块)。
+# 本分区可用 enabled = false 关闭(关闭后刷新间隔内退回为每次都注入完整时间上下文)。
 
 [current_time_short]
 template = '''

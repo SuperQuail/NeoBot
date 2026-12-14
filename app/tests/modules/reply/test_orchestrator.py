@@ -28,7 +28,11 @@ from neobot_app.reply.orchestrator import (
     _redacted_tool_text,
     _safe_tool_args,
 )
+from neobot_app.time_context import time_zone_name as _local_time_zone_name
 from neobot_app.willing.models import WillingDecision
+
+#: 默认本地时区的 IANA 名（与 time_context.LOCAL_TIMEZONE 同源）
+LOCAL_IANA_ZONE = _local_time_zone_name()
 
 
 class _FakeChat:
@@ -2193,12 +2197,18 @@ async def test_cache_continue_cheaper_without_calculator():
     await orch.shutdown()
 
 
-async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
-    """成本管线开启时,基础寿命(1)耗尽后因缓存命中续用,总回复次数 = 1+阈值(2)=3。"""
+@pytest.mark.parametrize("lifespan", [0, 1, 5])
+async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch, lifespan):
+    """管线不再按回复次数销毁：回复次数超过 group_chat_reply_lifespan 也照样复用。
+
+    旧语义下 ``group_chat_reply_lifespan`` 次回复后管线销毁（成本管线续用也只能
+    多续几次）；新语义下这个字段只是兼容保留，管线一直活着，直到挂起静默超时
+    （``group_chat_suspend_wait_seconds``，默认 4 小时）才结束、下次消息重建。
+    """
     from neobot_app.cache import CacheCalculator
 
     class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 1
+        group_chat_reply_lifespan = lifespan
         cost_pipeline_enabled = True
         cost_pipeline_threshold = 2
         random_sticker_probability = 0.0
@@ -2228,6 +2238,8 @@ async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
     async def _suspend(source, snapshot, queue_key):
         nonlocal suspend_calls
         suspend_calls += 1
+        if suspend_calls > 2:
+            return [], None, None  # 第 3 次挂起静默超时 → 管线结束
         return [], "resume", None  # 后台通知保持管线存活
 
     monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
@@ -2240,25 +2252,62 @@ async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
     assert event is not None
     await _wait_until_idle(orch)
 
-    # 基础寿命 1 + 阈值 2 = 3 次回复；send_reply 不再结束本轮，
-    # 每条回复后模型再被拉一次并自然收束，所以是 3 组 (send_reply + 空响应)
+    # 3 组 (send_reply + 空响应) 全部复用同一条管线：寿命字段取 0/1/5 都一样
     assert len(provider.calls) == 6, provider.calls
-    assert suspend_calls == 2
+    assert suspend_calls == 3
+    assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
 
-async def test_cost_pipeline_disabled_keeps_base_lifespan(monkeypatch):
-    """成本管线关闭(或未命中缓存)时,管线在基础寿命后正常结束。"""
-    from neobot_app.cache import CacheCalculator
+async def test_group_pipeline_ends_on_suspend_silence_timeout(monkeypatch):
+    """挂起静默超时（无新消息、无后台通知）才结束管线，并留下可排查的调试记录。"""
+    provider = _ScriptedProvider(
+        [
+            _send_reply_response("回复1"),
+            {"content": "", "tool_calls": []},
+        ]
+    )
+    orch = ReplyOrchestrator(
+        adapter=_FakeAdapter(),
+        prompt_builder=_FakePromptBuilder(),
+        provider=provider,
+        config=_FakeConfig(),
+    )
+    suspend_calls = 0
 
-    class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 1
-        cost_pipeline_enabled = False
-        random_sticker_probability = 0.0
+    async def _suspend(source, snapshot, queue_key):
+        nonlocal suspend_calls
+        suspend_calls += 1
+        return [], None, None  # 静默超时
 
-    class _LifespanConfig(_FakeConfig):
-        chat = _LifespanChat()
+    monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
+    stages: list[str] = []
+    original = orch._record_debug
 
+    def _capture(stage, event, **extra):
+        stages.append(stage)
+        return original(stage, event, **extra)
+
+    monkeypatch.setattr(orch, "_record_debug", _capture)
+    event = orch.start_reply(
+        message=_make_group_message(),
+        queue=MessageQueue(),
+        queue_key="888888",
+        decision=_make_decision(),
+    )
+    assert event is not None
+    await _wait_until_idle(orch)
+
+    # 回复 1 次 → 挂起 1 次 → 静默超时结束，不再多拉模型
+    assert suspend_calls == 1
+    assert len(provider.calls) == 2, provider.calls
+    assert "group_pipeline_suspend_timeout" in stages
+    assert event.state.name == "COMPLETED"
+    await orch.shutdown()
+
+
+async def test_private_pipeline_ends_on_suspend_silence_timeout(monkeypatch):
+    """私聊同样只在挂起静默超时（或 token 守护）时结束会话。"""
     provider = _ScriptedProvider(
         [
             _send_reply_response("回复1"),
@@ -2271,25 +2320,30 @@ async def test_cost_pipeline_disabled_keeps_base_lifespan(monkeypatch):
         adapter=_FakeAdapter(),
         prompt_builder=_FakePromptBuilder(),
         provider=provider,
-        config=_LifespanConfig(),
-        cache_calculator=CacheCalculator(),
+        config=_FakeConfig(),
     )
+    suspend_calls = 0
 
     async def _suspend(source, snapshot, queue_key):
-        return [], "resume", None
+        nonlocal suspend_calls
+        suspend_calls += 1
+        if suspend_calls > 1:
+            return [], None  # 第 2 次挂起静默超时 → 会话结束
+        return [], "resume"
 
-    monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
+    monkeypatch.setattr(orch, "_suspend_private_chat", _suspend)
     event = orch.start_reply(
-        message=_make_group_message(),
+        message=_make_private_message(),
         queue=MessageQueue(),
-        queue_key="888888",
+        queue_key="123456",
         decision=_make_decision(),
     )
     assert event is not None
     await _wait_until_idle(orch)
 
-    # 基础寿命 1 耗尽后直接结束，不再调用挂起；每条回复后仍会再拉一次模型收束
-    assert len(provider.calls) == 2, provider.calls
+    assert suspend_calls == 2
+    assert len(provider.calls) == 4, provider.calls
+    assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
 
@@ -2592,8 +2646,13 @@ async def _run_agent_pipeline(
     queue_key: str = "123456",
     suspend_attr: str = "_suspend_private_chat",
     suspend_result=None,
+    suspend_results=None,
 ):
-    """跑一次 agent 管线(默认私聊),返回 (orch, event, stages)。"""
+    """跑一次 agent 管线(默认私聊),返回 (orch, event, stages)。
+
+    ``suspend_result`` 是每次挂起都返回的固定值；``suspend_results`` 是按次序依次
+    返回的挂起结果列表（用完后重复最后一个），用于「挂起 N 次后静默超时」的场景。
+    """
     if suspend_result is None:
         suspend_result = ([], None)
     orch = _make_orchestrator(
@@ -2601,7 +2660,15 @@ async def _run_agent_pipeline(
     )
     queue = MessageQueue()
     queue.push(queue_key, _make_private_message(message_id=1, text="帮我做点事"))
-    monkeypatch.setattr(orch, suspend_attr, AsyncMock(return_value=suspend_result))
+    if suspend_results:
+        remaining = list(suspend_results)
+
+        async def _suspend(*_args, **_kwargs):
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        monkeypatch.setattr(orch, suspend_attr, _suspend)
+    else:
+        monkeypatch.setattr(orch, suspend_attr, AsyncMock(return_value=suspend_result))
     stages: list[tuple[str, dict]] = []
     original = orch._record_debug
 
@@ -2828,11 +2895,12 @@ async def test_reply_sent_clears_nudge_counter(monkeypatch):
     assert event.state.name == "COMPLETED"
 
 
-# ── 时间块分级注入 ──
+# ── 时间上下文（DSH time-context 语义） ──
 
 
 async def test_time_block_full_then_short_within_activation(monkeypatch):
-    """同一激活内:第一次完整时间块,后续只注入 YYYY-MM-DD HH:MM:SS 短时间戳。"""
+    """首次模型调用注入完整时间上下文（ISO 时刻 + 时区说明 + 经过时长），
+    刷新间隔内后续调用只注入 YYYY-MM-DD HH:MM:SS 短时间戳。"""
     provider = _ScriptedProvider(
         [
             {"content": "", "tool_calls": [_poke_call("p0")]},
@@ -2853,6 +2921,21 @@ async def test_time_block_full_then_short_within_activation(monkeypatch):
         [True, False, False],
         [True, False, False, False],
     ]
+    # 首次注入：回合/步序号 + ISO 时刻（带偏移与 IANA 时区名）+ 时区说明 + 经过时长
+    first = blocks[0][0]
+    assert "Time sampled while preparing turn 1, step 1: " in first
+    assert re.search(
+        r"Time sampled while preparing turn 1, step 1: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+        r"[+-]\d{2}:\d{2}\[[A-Za-z_]+/[A-Za-z_]+\]",
+        first,
+    ), first
+    assert (
+        f"Local time zone for this conversation: {LOCAL_IANA_ZONE}. "
+        "Interpret otherwise-unqualified dates and times in this zone." in first
+    ), first
+    assert "Elapsed since the preceding model-visible message: 0s." in first, first
+    # 保留中文语义（农历 / 星期）
+    assert "现在的时间是" in first and "农历日期是" in first
     short = blocks[1][1]
     assert re.fullmatch(
         r"<当前时间>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}</当前时间>", short
@@ -2865,7 +2948,7 @@ async def test_time_block_full_then_short_within_activation(monkeypatch):
 
 
 async def test_time_block_full_not_reinjected_after_resume(monkeypatch):
-    """同一长期会话挂起恢复后不再重新注入完整时间块，始终用短时间戳。"""
+    """同一长期管线的后续回合（挂起恢复后）不重复注入完整时间上下文。"""
     provider = _ScriptedProvider(
         [
             {"content": "", "tool_calls": [_poke_call("p0")]},
@@ -2884,15 +2967,18 @@ async def test_time_block_full_not_reinjected_after_resume(monkeypatch):
         message=_make_group_message(),
         queue_key="888888",
         suspend_attr="_suspend_group_chat",
-        suspend_result=([], "resume", None),
+        suspend_results=[([], "resume", None), ([], None, None)],
     )
 
     assert len(provider.calls) == 5
     blocks = [_time_block_texts(messages) for messages, _tools in provider.calls]
     assert [len(block) for block in blocks] == [1, 2, 3, 4, 5]
+    # 完整时间上下文只在首次模型调用出现（节流基于上次注入时间，跨回合保持）
     assert [_uses_full_time_block(block[-1]) for block in blocks] == [
         True, False, False, False, False
     ]
+    # 整条管线只产生过一条完整时间上下文（历史里逐次累积可见，也只有一条）
+    assert sum(1 for text in blocks[-1] if _uses_full_time_block(text)) == 1
     assert event.state.name == "COMPLETED"
 
 
