@@ -17,7 +17,6 @@ from neobot_app.builtin_plugins.dashboard.config_manager import (
     BotConfigManager,
     models_view,
 )
-from neobot_app.config.schemas.bot import BotConfig
 from neobot_chat import get_model_registry
 
 _DEEPSEEK_ENV = {

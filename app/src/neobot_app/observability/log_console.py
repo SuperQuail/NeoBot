@@ -26,6 +26,14 @@ _console: Console | None = None
 _console_stream: TextIO | None = None
 _console_lock = Lock()
 _console_show_module = False
+# 输出本身已依赖 Unicode（启动 banner、中文正文），因此不让 rich 在检测到 legacy Windows
+# 或重定向/管道输出时把圆角边框降级成方角；边框在终端、管道与 CI 中保持同一套字符。
+_SAFE_BOX = False
+
+
+def _build_console(stream: TextIO) -> Console:
+    """按统一外观构造控制台：固定边框字符，不启用 rich 的 markup 与自动高亮。"""
+    return Console(file=stream, markup=False, highlight=False, safe_box=_SAFE_BOX)
 
 
 def set_console_show_module(enabled: bool) -> None:
@@ -39,7 +47,7 @@ def get_console() -> Console:
     global _console, _console_stream
     with _console_lock:
         if _console is None or _console_stream is not sys.stdout:
-            _console = Console(file=sys.stdout, markup=False, highlight=False)
+            _console = _build_console(sys.stdout)
             _console_stream = sys.stdout
         return _console
 
@@ -104,9 +112,7 @@ def _cause_text(payload: dict[str, Any]) -> str:
 
 class RichConsoleSink:
     def __init__(self, stream: TextIO, *, console: Console | None = None, show_module: bool | None = None) -> None:
-        self.console = console or (
-            get_console() if stream is sys.stdout else Console(file=stream, markup=False, highlight=False)
-        )
+        self.console = console or (get_console() if stream is sys.stdout else _build_console(stream))
         self.stream = stream
         self._show_module = show_module
         self._lock = Lock()

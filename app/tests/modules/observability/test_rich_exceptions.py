@@ -27,7 +27,17 @@ def isolated_logging():
 
 def test_logged_exception_uses_rich_call_chain_without_source_or_locals():
     stream = io.StringIO()
-    console = Console(file=stream, force_terminal=True, color_system="standard", no_color=False, width=120, height=40)
+    # 断言确切的边框字符，因此把终端类型固定下来：rich 在非真实控制台的 stdout 上会把
+    # 环境判定为 legacy Windows 并把圆角（ROUNDED）降级成方角（SQUARE）。
+    console = Console(
+        file=stream,
+        force_terminal=True,
+        color_system="standard",
+        no_color=False,
+        width=120,
+        height=40,
+        legacy_windows=False,
+    )
     configure_loguru()
     loguru.logger.remove()
     loguru.logger.add(RichConsoleSink(stream, console=console), format="{message}")
@@ -53,7 +63,7 @@ def test_logged_exception_uses_rich_call_chain_without_source_or_locals():
 
 def test_uncaught_syntax_error_group_is_rich_and_redacted(monkeypatch):
     stream = io.StringIO()
-    console = Console(file=stream, force_terminal=True, color_system=None, width=120, height=40)
+    console = Console(file=stream, force_terminal=True, color_system=None, width=120, height=40, legacy_windows=False)
     monkeypatch.setattr(log_console, "get_console", lambda: console)
     try:
         try:

@@ -268,6 +268,16 @@ def build_reply_orchestrator(
     bind_send = getattr(emoji_service, "bind_send_dependencies", None)
     if callable(bind_send):
         bind_send(adapter, file_server)
+    # 审批回调尚未接入宿主：显式说出来，避免「配了 tool_approval_required 却全部被静默拒绝」。
+    approval_required = list(
+        getattr(getattr(config, "chat", None), "tool_approval_required", None) or []
+    )
+    if approval_required:
+        logger.warning(
+            "chat.tool_approval_required 已配置，但当前没有接入人工审批回调；"
+            "命中的工具会被拒绝执行，请先接入审批回调或清空该配置",
+            tools=approval_required,
+        )
     return ReplyOrchestrator(
         adapter=adapter,
         prompt_builder=prompt_builder,

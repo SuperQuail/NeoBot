@@ -69,7 +69,7 @@ def test_console_has_seconds_and_keeps_detailed_metadata_in_file(tmp_path, capsy
     assert "config.loaded" not in output
     assert "/a/long/config/path.toml" not in output
     assert "keys=" not in output
-    detailed = (tmp_path / "neobot.log").read_text()
+    detailed = (tmp_path / "neobot.log").read_text(encoding="utf-8")
     assert "2026-10-31 12:27:02.799123+00:00" in detailed
     assert 'event="config.loaded"' in detailed
     assert 'path="/a/long/config/path.toml"' in detailed
@@ -116,7 +116,7 @@ def test_alembic_diagnostics_go_to_file_but_warning_stays_visible(name, tmp_path
     console = capsys.readouterr().out
     assert "setup plugin" not in console
     assert "迁移插件不可用" in console
-    detailed = (tmp_path / "neobot.log").read_text()
+    detailed = (tmp_path / "neobot.log").read_text(encoding="utf-8")
     assert "DEBUG" in detailed
     assert "setup plugin alembic.autogenerate.schemas" in detailed
 
@@ -165,6 +165,11 @@ def test_console_reports_missing_configuration_as_human_list(capsys):
     output = capsys.readouterr().out
     assert "待填写：bot.account、models.assignments" in output
     assert "keys=" not in output
+
+
+def test_console_keeps_designed_borders_on_every_platform():
+    """圆角边框属于设计：rich 的 legacy Windows 检测与重定向输出都不能把它降级成方角。"""
+    assert get_console().safe_box is False
 
 
 def test_console_singleton_tracks_stdout_replacement(monkeypatch):
