@@ -182,3 +182,5 @@ app/src/**/parts/__pycache__/
 # 本地临时工作目录
 tmp/
 .alma-snapshots
+.dsh-ops/
+.local/
