@@ -54,11 +54,7 @@ class _Recorder(AgentAgnoTurnMixin):
     def __init__(self, provider):
         self._provider = provider
         self._balance_checker = None
-        self._cost_pipeline_enabled = lambda: True
-        self._cache_calculator = object()
-        self._provider_cache_key = lambda: "gpt-test"
         self.usage_calls: list[dict] = []
-        self.cache_calls: list[dict] = []
         self.debug_calls: list[tuple[str, dict]] = []
         self.context_calls: list[dict] = []
 
@@ -67,9 +63,6 @@ class _Recorder(AgentAgnoTurnMixin):
 
     async def _record_context(self, event, messages, *, iteration, stage, response=None):
         self.context_calls.append({"iteration": iteration, "stage": stage})
-
-    def _record_cache_request(self, messages, response):
-        self.cache_calls.append({"messages": messages})
 
     def _record_debug(self, stage, event, **extra):
         self.debug_calls.append((stage, extra))
@@ -172,7 +165,7 @@ def turn(monkeypatch):
     return _run
 
 
-async def test_magpie_skips_usage_and_cache_records(turn):
+async def test_magpie_skips_usage_records(turn):
     provider = SimpleNamespace(
         model="auto/gpt-5", registered_key="magpie", base_url="http://127.0.0.1:9983/v1"
     )
@@ -180,7 +173,6 @@ async def test_magpie_skips_usage_and_cache_records(turn):
 
     assert outcome == "continue"
     assert recorded == []
-    assert recorder.cache_calls == []
     # 观测字段保留，并打上 magpie 标记
     stages = [stage for stage, _ in recorder.debug_calls]
     assert "agent_iteration" in stages
@@ -189,7 +181,7 @@ async def test_magpie_skips_usage_and_cache_records(turn):
     assert iteration["engine"] == "agno"
 
 
-async def test_non_magpie_still_records_usage_and_cache(turn):
+async def test_non_magpie_still_records_usage(turn):
     provider = SimpleNamespace(
         model="gpt-4o", registered_key="main_agent", base_url="https://api.openai.com/v1"
     )
@@ -198,6 +190,5 @@ async def test_non_magpie_still_records_usage_and_cache(turn):
     assert outcome == "continue"
     assert len(recorded) == 1
     assert recorded[0]["registered_key"] == "main_agent"
-    assert len(recorder.cache_calls) == 1
     stages = [stage for stage, _ in recorder.debug_calls]
     assert "billing" not in dict(recorder.debug_calls[stages.index("agent_iteration")][1])

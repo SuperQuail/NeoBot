@@ -33,7 +33,6 @@ class _Chat:
 
     reply_mode = "agent"
     random_sticker_probability = 0.0
-    group_chat_reply_lifespan = 0
     tool_result_full_keep = 10
     tool_result_summary_chars = 12
     show_last_reply_markers = False
@@ -413,11 +412,8 @@ async def test_tool_results_compressed_only_on_later_rounds(monkeypatch):
         ]
     )
 
-    class _LifespanChat(_Chat):
-        group_chat_reply_lifespan = 2
-
     class _LifespanConfig:
-        chat = _LifespanChat()
+        chat = _Chat()
         bot = _Bot()
 
     orch = _make_orchestrator(provider=provider, config=_LifespanConfig())

@@ -308,10 +308,17 @@ def test_download_file_streams_and_cleans_up_on_failure(tmp_path) -> None:
 # ── client：直播拉流地址 ──
 
 _LIVE_ROOM = {"code": 0, "data": {"room_info": {"room_id": 5050, "live_status": 1}}}
-_LIVE_EXPIRES_AT = int(time.time()) + 3600
 
 
-def _live_playurl_payload(*, flv: bool = True, hls: bool = True) -> dict[str, Any]:
+def _live_expires_at() -> int:
+    """每次构造测试数据时现算，不能在导入期固化：整套测试跑几十秒后模块级时间戳已过期。"""
+    return int(time.time()) + 3600
+
+
+def _live_playurl_payload(
+    *, flv: bool = True, hls: bool = True, expires_at: int | None = None
+) -> dict[str, Any]:
+    expires_at = _live_expires_at() if expires_at is None else expires_at
     streams: list[dict[str, Any]] = []
     if flv:
         streams.append(
@@ -327,7 +334,7 @@ def _live_playurl_payload(*, flv: bool = True, hls: bool = True) -> dict[str, An
                                 "url_info": [
                                     {
                                         "host": "https://flv.bilivideo.com",
-                                        "extra": f"expires={_LIVE_EXPIRES_AT}&qn=150",
+                                        "extra": f"expires={expires_at}&qn=150",
                                         "stream_ttl": 0,
                                     }
                                 ],
@@ -365,13 +372,16 @@ def _live_playurl_payload(*, flv: bool = True, hls: bool = True) -> dict[str, An
 
 
 def test_get_live_playurl_resolves_room_and_prefers_flv() -> None:
-    session = FakeSession([FakeResponse(_LIVE_ROOM), FakeResponse(_live_playurl_payload())])
+    expires_at = _live_expires_at()
+    session = FakeSession(
+        [FakeResponse(_LIVE_ROOM), FakeResponse(_live_playurl_payload(expires_at=expires_at))]
+    )
     result = _client(session).get_live_playurl(1234)
     assert result["ok"] is True
     assert result["room_id"] == 5050
     assert result["format"] == "flv"
     assert result["url"] == (
-        f"https://flv.bilivideo.com/live-bvc/5050/live.flv?expires={_LIVE_EXPIRES_AT}&qn=150"
+        f"https://flv.bilivideo.com/live-bvc/5050/live.flv?expires={expires_at}&qn=150"
     )
     assert 3500 < result["expires"] <= 3600
     room_call, play_call = session.calls

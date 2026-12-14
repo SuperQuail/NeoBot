@@ -8,6 +8,7 @@ import pytest
 
 from neobot_app.commands.service import CommandService
 from neobot_app.config.hot_reload import (
+    RULES,
     classify,
     diff_configs,
     diff_snapshot,
@@ -32,11 +33,23 @@ def test_classify_known_paths() -> None:
 
 
 def test_specific_rule_wins_over_section_rule() -> None:
-    """chat 整体热重载，但 key_word / 缓存参数是启动期快照。"""
+    """chat 整体热重载，但 key_word / 余额检查是启动期快照。"""
     assert is_hot_reloadable(("chat", "key_word")) is False
-    assert is_hot_reloadable(("chat", "cache_retention_seconds")) is False
     assert is_hot_reloadable(("chat", "enable_balance_check")) is False
     assert is_hot_reloadable(("chat", "reply_cooldown_seconds")) is True
+
+
+def test_retired_cache_rules_are_gone() -> None:
+    """0.11.7 删掉了缓存计算器参数，热重载表里不该再留着它们的规则。"""
+    retired = (
+        "cache_retention_seconds",
+        "cache_hit_price_difference",
+        "group_chat_reply_lifespan",
+        "cost_pipeline_enabled",
+        "cost_pipeline_threshold",
+    )
+    for name in retired:
+        assert not any(rule.path == f"chat.{name}" for rule in RULES)
 
 
 def test_unknown_path_defaults_to_restart() -> None:

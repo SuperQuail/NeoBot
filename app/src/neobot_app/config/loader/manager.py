@@ -527,6 +527,7 @@ class Config:
         existing_data: dict[Any, Any] = {}
         file_exists = file_path.exists()
         load_error: Exception | None = None
+        migrated_from_older = False
 
         if file_exists:
             try:
@@ -540,6 +541,7 @@ class Config:
                 if current_version and target_version and current_version != target_version:
                     logger.info(f"检测到配置版本变化: {current_version} -> {target_version}")
                     existing_data = cls._apply_migrations(existing_data, current_version, target_version)
+                    migrated_from_older = True
                 elif not current_version:
                     # 没有版本号的更老配置：按升级语义补 onebot（新部署走 schema 默认 official）
                     from neobot_app.config.migrations import ensure_legacy_adapter_mode
@@ -564,8 +566,16 @@ class Config:
             schema, existing_data if file_exists else None, is_root=True
         )
 
-        # 只在首次生成或有缺失项时写入文件
-        should_write = not file_exists or missing_required or missing_optional
+        # 写入文件的时机：首次生成、有缺失项要补全、**或刚跑过迁移**。
+        # 迁移可能只是「删掉已失效的键」（例如 0.11.7 删掉的 chat 寿命/成本键）——
+        # 这种升级一个字段也不缺，不写回的话旧键会永远留在文件里，配置页保存时
+        # 还会被当成未知配置项拦下。
+        should_write = (
+            not file_exists
+            or missing_required
+            or missing_optional
+            or migrated_from_older
+        )
 
         if should_write:
             if missing_required:

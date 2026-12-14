@@ -289,7 +289,7 @@ def test_load_upgrades_v114_config_and_drops_retired_keys(monkeypatch, tmp_path)
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.6"
+    assert config.version == "0.11.7"
     definition = config.models.by_ref()["flash"]
     # xhigh -> max：旧键删除前必须搬走，否则用户会丢掉推理强度
     assert definition.reasoning_effort == "max"
@@ -298,7 +298,7 @@ def test_load_upgrades_v114_config_and_drops_retired_keys(monkeypatch, tmp_path)
         assert not hasattr(definition.settings, key), key
 
     raw = cfg_path.read_text(encoding="utf-8")
-    assert 'version = "0.11.6"' in raw
+    assert 'version = "0.11.7"' in raw
     assert 'reasoning_effort = "max"' in raw
     for key in _RETIRED_KEYS:
         assert f"{key} =" not in raw and f"{key}=" not in raw, key

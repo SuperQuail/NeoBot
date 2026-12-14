@@ -39,8 +39,6 @@ _FALLBACK_SYSTEM_PROMPT = raw_text("self_heal", "system_prompt")
 
 #: 自修复上下文超过该字符数时触发 compact（复用 runtime/compact 的结构化 checkpoint）。
 _COMPACT_TRIGGER_CHARS = 120_000
-#: 单次 compact 调用的超时（秒）；相对 2 小时总预算很短，失败不影响主流程。
-_COMPACT_TIMEOUT_SECONDS = 120.0
 
 
 def _build_system_prompt(
@@ -130,9 +128,7 @@ class SelfHealAgent:
                 return None
             from neobot_app.runtime.compact import compact_messages
 
-            result = await compact_messages(
-                provider, messages, retain=8, timeout=_COMPACT_TIMEOUT_SECONDS
-            )
+            result = await compact_messages(provider, messages, retain=8)
             if not result:
                 log.warning(
                     "self_heal 上下文压缩失败，继续使用原上下文",

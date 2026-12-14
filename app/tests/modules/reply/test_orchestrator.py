@@ -1887,7 +1887,6 @@ async def test_tool_before_rewrite_updates_execution_and_redacted_after_args(
 
 async def test_cancelled_group_event_cannot_resume_to_completed(monkeypatch):
     class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 2
         random_sticker_probability = 0.0
 
     class _LifespanConfig:
@@ -2107,110 +2106,15 @@ async def test_tool_exception_emits_after_event_with_safe_diagnostics(
     assert "<redacted>" in safe_args
     await orch.shutdown()
 
-# ── 成本计算管线(字符级缓存命中) ───────────────────────────────
+async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch):
+    """管线不按回复次数销毁：多次回复全部复用同一条管线。
 
-
-class _CostFakeChat(_FakeChat):
-    cost_pipeline_enabled = True
-    cost_pipeline_threshold = 20
-
-
-class _CostFakeConfig(_FakeConfig):
-    chat = _CostFakeChat()
-
-
-def _cost_orchestrator(*, calculator=None):
-    orch = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        provider=_ScriptedProvider([_send_reply_response("收到")]),
-        config=_CostFakeConfig(),
-        cache_calculator=calculator,
-    )
-    return orch
-
-
-async def test_cost_pipeline_gating_and_defaults():
-    """成本管线开启判定与阈值读取。"""
-    orch = _cost_orchestrator(calculator=__import__("neobot_app.cache", fromlist=["CacheCalculator"]).CacheCalculator())
-    assert orch._cost_pipeline_enabled() is True
-    assert orch._get_cost_pipeline_threshold() == 20
-
-    # 未配置计算器 -> 不启用
-    orch2 = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        config=_CostFakeConfig(),
-        cache_calculator=None,
-    )
-    assert orch2._cost_pipeline_enabled() is False
-
-    # 默认配置(未显式开启) -> 不启用
-    orch3 = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        config=_FakeConfig(),
-        cache_calculator=__import__("neobot_app.cache", fromlist=["CacheCalculator"]).CacheCalculator(),
-    )
-    assert orch3._cost_pipeline_enabled() is False
-    await orch.shutdown()
-    await orch2.shutdown()
-    await orch3.shutdown()
-
-
-async def test_cache_continue_cheaper_decision():
-    """缓存命中后继续成本低于重启成本 -> 可续用;无命中/开关关闭 -> 不续用。"""
-    from neobot_app.cache import CacheCalculator, serialize_messages
-
-    calc = CacheCalculator(price_difference=120)
-    orch = _cost_orchestrator(calculator=calc)
-    provider_key = orch._provider_cache_key()  # 无 model 属性的桩 provider -> "chat"
-
-    base = [
-        {"role": "system", "content": "你是一位乐于助人的助手" * 5},
-        {"role": "user", "content": "中国的首都是哪里？"},
-    ]
-    continuation = base + [
-        {"role": "assistant", "content": "中国的首都是北京。"},
-        {"role": "user", "content": "美国的首都是哪里？"},
-    ]
-    # 先记录一次请求(模拟上一轮调用)
-    calc.record(provider_key, serialize_messages(base), output_text="中国的首都是北京。")
-    # 续用输入能完整命中上次请求前缀 -> 继续更便宜
-    assert orch._cache_continue_cheaper_than_restart(continuation) is True
-    # 全新输入无命中 -> 不续用(与不启用时行为一致)
-    fresh = [{"role": "user", "content": "全新话题" * 40}]
-    assert orch._cache_continue_cheaper_than_restart(fresh) is False
-    # 关闭成本管线 -> 不续用(用独立实例,避免污染共享的类属性)
-    orch._config.chat = _CostFakeChat()
-    orch._config.chat.cost_pipeline_enabled = False
-    assert orch._cache_continue_cheaper_than_restart(continuation) is False
-    await orch.shutdown()
-
-
-async def test_cache_continue_cheaper_without_calculator():
-    """未注入计算器时,续用决策恒为 False(不改变既有寿命行为)。"""
-    orch = _cost_orchestrator(calculator=None)
-    assert orch._cache_continue_cheaper_than_restart(
-        [{"role": "user", "content": "任何内容" * 30}]
-    ) is False
-    await orch.shutdown()
-
-
-@pytest.mark.parametrize("lifespan", [0, 1, 5])
-async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch, lifespan):
-    """管线不再按回复次数销毁：回复次数超过 group_chat_reply_lifespan 也照样复用。
-
-    旧语义下 ``group_chat_reply_lifespan`` 次回复后管线销毁（成本管线续用也只能
-    多续几次）；新语义下这个字段只是兼容保留，管线一直活着，直到挂起静默超时
-    （``group_chat_suspend_wait_seconds``，默认 4 小时）才结束、下次消息重建。
+    旧语义按 ``group_chat_reply_lifespan``（已随 0.11.7 迁移删除）次回复后销毁；
+    现在管线一直活着，直到挂起静默超时（``group_chat_suspend_wait_seconds``，
+    默认 4 小时）才结束、下次消息重建。
     """
-    from neobot_app.cache import CacheCalculator
 
     class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = lifespan
-        cost_pipeline_enabled = True
-        cost_pipeline_threshold = 2
         random_sticker_probability = 0.0
 
     class _LifespanConfig(_FakeConfig):
@@ -2231,7 +2135,6 @@ async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch, l
         prompt_builder=_FakePromptBuilder(),
         provider=provider,
         config=_LifespanConfig(),
-        cache_calculator=CacheCalculator(),
     )
     suspend_calls = 0
 
@@ -2252,7 +2155,7 @@ async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch, l
     assert event is not None
     await _wait_until_idle(orch)
 
-    # 3 组 (send_reply + 空响应) 全部复用同一条管线：寿命字段取 0/1/5 都一样
+    # 3 组 (send_reply + 空响应) 全部复用同一条管线：没有任何次数上限
     assert len(provider.calls) == 6, provider.calls
     assert suspend_calls == 3
     assert event.state.name == "COMPLETED"
@@ -2594,7 +2497,6 @@ class _NudgeConfig(_FakeConfig):
 
 
 class _GroupNudgeChat(_NudgeChat):
-    group_chat_reply_lifespan = 2
     group_agent_silent_timeout_seconds = 120.0
 
 

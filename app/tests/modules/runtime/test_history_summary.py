@@ -1,27 +1,42 @@
-"""历史总结（history compaction）的持久化、触发切分与长度约束。
+"""历史总结（history compaction）的纯逻辑：触发切分、长度约束、进程内存存储。
 
-覆盖 pure 部分：``runtime/history_summary.py`` 的存储、触发/60-40 切分、
-总结长度上限与失败回退（不抛异常、返回 None）。
+覆盖 ``runtime/history_summary.py`` 里与编排器无关的部分：
+
+- 触发/切分：未覆盖消息总数 <= ``history_compaction_keep_messages``（默认 200）不触发；
+  超过就压最早的 ``total - keep`` 条；
+- 总结生成：≤ target_chars、超长重试一次再硬截断、旧总结进请求、失败返回 None、
+  上游超时与一般失败分开标；
+- 存储：**只在进程内存**（重启/新建实例即丢），不碰文件系统；
+- 不设本地截止时间：模块里没有 ``asyncio.wait_for``。
 """
 
 from __future__ import annotations
 
-import json
+import ast
+import inspect
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from neobot_app.runtime import history_summary
+from neobot_app.runtime.compact import compact_messages
 from neobot_app.runtime.history_summary import (
-    DEFAULT_COMPACTION_RATIO,
-    DEFAULT_COMPACTION_THRESHOLD,
+    DEFAULT_COMPACTION_KEEP_MESSAGES,
+    MAX_COVERED_KEYS,
+    SUMMARY_STATUS_FAILED,
+    SUMMARY_STATUS_OK,
+    SUMMARY_STATUS_TIMEOUT,
     HistorySummary,
     HistorySummaryStore,
     build_record,
+    is_upstream_timeout,
     max_message_id,
     merge_covered_keys,
+    normalize_keep_messages,
     plan_history_compaction,
-    safe_queue_stem,
     summarize_history,
+    summarize_history_attempt,
     truncate_to_budget,
 )
 
@@ -41,63 +56,56 @@ class _Provider:
         return reply
 
 
+class _UpstreamTimeout(Exception):
+    """模拟 provider SDK 自己的超时异常（类名带 Timeout）。"""
+
+
 # ── 触发与切分 ──────────────────────────────────────────────────────
 
 
-def test_below_threshold_does_not_trigger() -> None:
-    plan = plan_history_compaction(total=DEFAULT_COMPACTION_THRESHOLD)
+def test_exactly_keep_messages_does_not_trigger() -> None:
+    """消息总数正好等于保留条数（默认 200）→ 不压缩。"""
+    plan = plan_history_compaction(total=DEFAULT_COMPACTION_KEEP_MESSAGES)
     assert plan.triggered is False
     assert plan.compress_count == 0
+    assert plan.keep_recent == DEFAULT_COMPACTION_KEEP_MESSAGES
 
 
-def test_above_threshold_compacts_sixty_percent() -> None:
-    plan = plan_history_compaction(total=1000)
+def test_below_keep_messages_does_not_trigger() -> None:
+    for total in (0, 1, 50, 199):
+        assert plan_history_compaction(total=total).triggered is False
+
+
+def test_over_keep_compacts_only_the_excess() -> None:
+    """总数 250、保留 200 → 只压最早的 50 条，最新 200 条原样留着。"""
+    plan = plan_history_compaction(total=250)
     assert plan.triggered is True
-    assert plan.compress_count == 600
-    assert plan.total - plan.compress_count == 400
-
-
-def test_threshold_boundary_uses_configured_value() -> None:
-    assert plan_history_compaction(total=10, threshold=10).triggered is False
-    plan = plan_history_compaction(total=11, threshold=10)
-    assert plan.triggered is True
-    # 11 * 0.6 = 6.6 → 取整 6（剩下的 5 条照常渲染）
-    assert plan.compress_count == 6
-
-
-def test_ratio_rounding_ignores_float_noise() -> None:
-    # 0.6 * 35 = 20.999999999999996，不能因为浮点误差退化成 20
-    assert plan_history_compaction(total=35, threshold=1).compress_count == 21
-
-
-def test_eviction_triggers_even_below_threshold() -> None:
-    """队列窗口（默认 200）比阈值（默认 500）小，淘汰本身就说明超限。"""
-    plan = plan_history_compaction(total=20, threshold=500, eviction_pending=True)
-    assert plan.triggered is True
-    assert plan.compress_count == 12
-
-
-def test_custom_ratio() -> None:
-    plan = plan_history_compaction(total=100, threshold=10, ratio=0.5)
     assert plan.compress_count == 50
+    assert plan.total - plan.compress_count == DEFAULT_COMPACTION_KEEP_MESSAGES
 
 
-def test_invalid_ratio_falls_back_to_default() -> None:
-    for bad in (0, -1, 2.0, "0.6", None, True):
-        plan = plan_history_compaction(total=100, threshold=10, ratio=bad)
-        assert plan.compress_count == int(100 * DEFAULT_COMPACTION_RATIO)
-
-
-def test_empty_backlog_never_triggers() -> None:
-    plan = plan_history_compaction(total=0, eviction_pending=True)
-    assert plan.triggered is False
-    assert plan.compress_count == 0
-
-
-def test_trigger_always_compacts_at_least_one() -> None:
-    plan = plan_history_compaction(total=1, eviction_pending=True)
+def test_trigger_boundary_is_one_over_keep() -> None:
+    plan = plan_history_compaction(total=201)
     assert plan.triggered is True
     assert plan.compress_count == 1
+
+
+def test_custom_keep_messages() -> None:
+    plan = plan_history_compaction(total=100, keep_recent=10)
+    assert plan.triggered is True
+    assert plan.compress_count == 90
+    assert plan.keep_recent == 10
+
+
+def test_invalid_keep_messages_falls_back_to_default() -> None:
+    for bad in (0, -1, "200", None, True, 200.0):
+        assert normalize_keep_messages(bad) == DEFAULT_COMPACTION_KEEP_MESSAGES
+        plan = plan_history_compaction(total=201, keep_recent=bad)
+        assert plan.compress_count == 1
+
+
+def test_zero_total_never_triggers() -> None:
+    assert plan_history_compaction(total=0, keep_recent=0).triggered is False
 
 
 # ── 截断与长度上限 ──────────────────────────────────────────────────
@@ -110,8 +118,7 @@ def test_truncate_keeps_short_text() -> None:
 def test_truncate_never_exceeds_budget() -> None:
     text = "x" * 500
     for budget in (1, 2, 10, 100, 499):
-        truncated = truncate_to_budget(text, budget)
-        assert len(truncated) <= budget
+        assert len(truncate_to_budget(text, budget)) <= budget
 
 
 @pytest.mark.asyncio
@@ -133,9 +140,7 @@ async def test_summary_is_capped_at_target_chars() -> None:
 async def test_summary_accepts_within_budget_first_try() -> None:
     content = "## Participants\n- 小明\n## Open Threads\n- (none)"
     provider = _Provider({"role": "assistant", "content": content})
-    summary = await summarize_history(
-        provider, transcript="user: 在吗", target_chars=10000
-    )
+    summary = await summarize_history(provider, transcript="user: 在吗", target_chars=10000)
     assert summary == content
     assert len(provider.calls) == 1
 
@@ -199,11 +204,93 @@ async def test_summary_skips_empty_transcript() -> None:
     assert provider.calls == []
 
 
-# ── 存储 ────────────────────────────────────────────────────────────
+# ── 状态分类：只有上游超时才标 timeout ──────────────────────────────
 
 
-def test_store_roundtrip(tmp_path) -> None:
-    store = HistorySummaryStore(tmp_path)
+@pytest.mark.asyncio
+async def test_upstream_timeout_is_reported_as_timeout() -> None:
+    provider = _Provider(_UpstreamTimeout("read timed out"))
+    outcome = await summarize_history_attempt(provider, transcript="user: hi")
+    assert outcome.summary is None
+    assert outcome.status == SUMMARY_STATUS_TIMEOUT
+    assert outcome.timed_out is True
+
+
+@pytest.mark.asyncio
+async def test_builtin_timeout_error_is_reported_as_timeout() -> None:
+    provider = _Provider(TimeoutError("upstream timed out"))
+    outcome = await summarize_history_attempt(provider, transcript="user: hi")
+    assert outcome.status == SUMMARY_STATUS_TIMEOUT
+
+
+@pytest.mark.asyncio
+async def test_generic_failure_is_not_a_timeout() -> None:
+    provider = _Provider(RuntimeError("boom"))
+    outcome = await summarize_history_attempt(provider, transcript="user: hi")
+    assert outcome.summary is None
+    assert outcome.status == SUMMARY_STATUS_FAILED
+    assert outcome.timed_out is False
+
+
+@pytest.mark.asyncio
+async def test_success_outcome_is_ok() -> None:
+    provider = _Provider({"role": "assistant", "content": "## Participants\n- 小明"})
+    outcome = await summarize_history_attempt(provider, transcript="user: hi")
+    assert outcome.ok is True
+    assert outcome.status == SUMMARY_STATUS_OK
+
+
+def test_is_upstream_timeout_matches_sdk_style_exceptions() -> None:
+    assert is_upstream_timeout(TimeoutError("x")) is True
+    assert is_upstream_timeout(_UpstreamTimeout("x")) is True
+    assert is_upstream_timeout(RuntimeError("x")) is False
+    assert is_upstream_timeout(None) is False
+
+
+def _calls_and_keywords(path: str) -> tuple[set[str], set[str]]:
+    """模块里实际调用到的函数名与关键字参数名（只看代码，不看注释/文档串）。"""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    calls: set[str] = set()
+    keywords: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Attribute):
+            calls.add(node.func.attr)
+        elif isinstance(node.func, ast.Name):
+            calls.add(node.func.id)
+        keywords.update(kw.arg for kw in node.keywords if kw.arg)
+    return calls, keywords
+
+
+def test_history_summary_never_creates_a_local_deadline() -> None:
+    """不设本地超时：压缩链路里没有 wait_for / asyncio.timeout，也不传 timeout=。"""
+    calls, keywords = _calls_and_keywords(history_summary.__file__)
+    assert "wait_for" not in calls
+    assert "timeout" not in calls
+    assert "timeout" not in keywords
+
+
+def test_compact_module_has_no_local_deadline() -> None:
+    from neobot_app.runtime import compact
+
+    calls, keywords = _calls_and_keywords(compact.__file__)
+    assert "wait_for" not in calls
+    assert "timeout" not in calls
+    assert "timeout" not in keywords
+
+
+@pytest.mark.asyncio
+async def test_compact_messages_takes_no_timeout_argument() -> None:
+    """compact_messages 的签名里不再有 timeout（旧调用方会立刻报 TypeError）。"""
+    assert "timeout" not in inspect.signature(compact_messages).parameters
+
+
+# ── 存储（纯内存，重启即丢） ────────────────────────────────────────
+
+
+def test_store_roundtrip_in_memory() -> None:
+    store = HistorySummaryStore()
     record = build_record(
         queue_key="42",
         summary="## Participants\n- 小明",
@@ -212,6 +299,7 @@ def test_store_roundtrip(tmp_path) -> None:
         covered_count=2,
     )
     assert store.save(record) is True
+    assert "42" in store.keys()
 
     loaded = store.load("42")
     assert loaded is not None
@@ -222,70 +310,17 @@ def test_store_roundtrip(tmp_path) -> None:
     assert loaded.updated_at == record.updated_at
     assert loaded.covers("message:1")
     assert not loaded.covers("message:3")
-    # 原子写不留临时文件
-    leftovers = [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
-    assert leftovers == []
 
 
-def test_store_returns_none_for_missing_key(tmp_path) -> None:
-    assert HistorySummaryStore(tmp_path).load("nope") is None
+def test_store_returns_none_for_missing_key() -> None:
+    assert HistorySummaryStore().load("nope") is None
+    assert HistorySummaryStore().load("") is None
 
 
-def test_store_tolerates_corrupt_file(tmp_path) -> None:
-    store = HistorySummaryStore(tmp_path)
-    path = store.path_for("42")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{not json", encoding="utf-8")
-    assert store.load("42") is None
-
-    path.write_text(json.dumps({"summary": ""}), encoding="utf-8")
-    assert store.load("42") is None
-
-    path.write_text(json.dumps({"summary": "  ok  ", "covered_keys": "bad"}), encoding="utf-8")
-    loaded = store.load("42")
-    assert loaded is not None
-    assert loaded.summary == "ok"
-    assert loaded.covered_keys == ()
-
-
-def test_store_key_is_filename_safe(tmp_path) -> None:
-    store = HistorySummaryStore(tmp_path)
-    tricky = "../../etc/passwd"
-    stem = safe_queue_stem(tricky)
-    assert "/" not in stem and "\\" not in stem and ".." not in stem
-    path = store.path_for(tricky)
-    assert path.parent == tmp_path
-    # 不同 key 不撞名
-    assert safe_queue_stem("42") != safe_queue_stem("43")
-    assert safe_queue_stem("42") == safe_queue_stem("42")
-    assert store.save(
-        build_record(
-            queue_key=tricky,
-            summary="## Participants\n- x",
-            covered_keys=(),
-            max_covered_message_id=None,
-            covered_count=0,
-        )
-    )
-    loaded = store.load(tricky)
-    assert loaded is not None
-    assert loaded.queue_key == tricky
-
-
-def test_store_refuses_empty_summary(tmp_path) -> None:
-    store = HistorySummaryStore(tmp_path)
-    record = HistorySummary(queue_key="42", summary="   ")
-    assert store.save(record) is False
-    assert store.load("42") is None
-
-
-def test_default_root_follows_data_dir(monkeypatch, tmp_path) -> None:
-    """不注入 root 时落在 <DATA_DIR>/chat_history，且跟着 NEOBOT_DATA_DIR 走。"""
-    monkeypatch.setenv("NEOBOT_DATA_DIR", str(tmp_path / "data"))
+def test_new_store_instance_loses_the_summary() -> None:
+    """重启（新建 store / 新建编排器实例）后总结自然丢失。"""
     store = HistorySummaryStore()
-
-    assert store.root == tmp_path / "data" / "chat_history"
-    assert store.save(
+    store.save(
         build_record(
             queue_key="42",
             summary="## Participants\n- 小明",
@@ -294,8 +329,79 @@ def test_default_root_follows_data_dir(monkeypatch, tmp_path) -> None:
             covered_count=1,
         )
     )
-    assert (tmp_path / "data" / "chat_history").is_dir()
     assert store.load("42") is not None
+    # 进程重启 = 新的 store 实例：什么都没有了
+    assert HistorySummaryStore().load("42") is None
+
+
+def test_store_refuses_empty_summary() -> None:
+    store = HistorySummaryStore()
+    assert store.save(HistorySummary(queue_key="42", summary="   ")) is False
+    assert store.load("42") is None
+    assert store.save(HistorySummary(queue_key="", summary="## ok")) is False
+
+
+def test_store_overwrites_previous_summary_for_the_same_key() -> None:
+    store = HistorySummaryStore()
+    store.save(
+        build_record(
+            queue_key="42",
+            summary="第一份总结",
+            covered_keys=("message:1",),
+            max_covered_message_id=1,
+            covered_count=1,
+        )
+    )
+    store.save(
+        build_record(
+            queue_key="42",
+            summary="第二份总结",
+            covered_keys=("message:1", "message:2"),
+            max_covered_message_id=2,
+            covered_count=2,
+        )
+    )
+    loaded = store.load("42")
+    assert loaded is not None
+    assert loaded.summary == "第二份总结"
+    assert loaded.covered_count == 2
+
+
+def test_store_delete_and_clear() -> None:
+    store = HistorySummaryStore()
+    for key in ("42", "43"):
+        store.save(
+            build_record(
+                queue_key=key,
+                summary="## Participants\n- 小明",
+                covered_keys=(),
+                max_covered_message_id=None,
+                covered_count=0,
+            )
+        )
+    assert store.delete("42") is True
+    assert store.delete("42") is False
+    assert store.load("42") is None
+    assert store.load("43") is not None
+    store.clear()
+    assert store.load("43") is None
+
+
+def test_store_writes_nothing_to_disk(monkeypatch, tmp_path) -> None:
+    """总结不落盘：既不会碰 DATA_DIR，也不会凭空造出任何文件。"""
+    monkeypatch.setenv("NEOBOT_DATA_DIR", str(tmp_path / "data"))
+    store = HistorySummaryStore()
+    store.save(
+        build_record(
+            queue_key="../../etc/passwd",
+            summary="## Participants\n- 小明",
+            covered_keys=("message:1",),
+            max_covered_message_id=1,
+            covered_count=1,
+        )
+    )
+    assert store.load("../../etc/passwd") is not None
+    assert list(tmp_path.rglob("*")) == []
 
 
 # ── 覆盖集合与水位 ──────────────────────────────────────────────────
@@ -309,7 +415,7 @@ def test_merge_covered_keys_keeps_order_and_dedupes() -> None:
 def test_merge_covered_keys_is_bounded() -> None:
     existing = [f"message:{index}" for index in range(5000)]
     merged = merge_covered_keys(existing, ["message:newest"])
-    assert len(merged) <= 4000
+    assert len(merged) == MAX_COVERED_KEYS
     assert merged[-1] == "message:newest"
     assert merged[0] == "message:1001"
 

@@ -19,7 +19,6 @@ class _BuildState:
     balance_checker: Any = None
     bili_runtime: Any = None
     browser: Any = None
-    cache_calculator: Any = None
     chat_flow_registry: Any = None
     command_service: Any = None
     config: Any = None

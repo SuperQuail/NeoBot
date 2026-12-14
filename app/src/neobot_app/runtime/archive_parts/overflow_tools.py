@@ -42,7 +42,6 @@ class OverflowToolMixin:
             target_chars=limit,
             table_name=table_name,
             key=key,
-            timeout=self._next_call_timeout(max(1.0, self._summary_budget_seconds)),
         )
         if candidate is None:
             self._logger.warning(

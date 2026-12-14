@@ -79,7 +79,6 @@ async def run_script(monkeypatch, responses, *, full_check=True, kind="group", e
     chat = _FakeChat()
     chat.ai_reply_check = full_check
     chat.ai_reply_check_lightweight = not full_check
-    chat.group_chat_reply_lifespan = 0
     chat.sentence_cooldown_seconds = 0
     chat.private_chat_sentence_cooldown_seconds = 0
     provider = _ScriptedProvider(responses)

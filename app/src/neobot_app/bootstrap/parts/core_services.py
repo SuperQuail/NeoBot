@@ -106,19 +106,6 @@ def _build_core_services(state: _BuildState) -> None:
             f"配置缺失，已进入待机等待修复：{config_load_error()}"
         )
 
-    # ── 字符级缓存命中计算器(成本管线;仅聊天管线接入) ──
-    from neobot_app.cache import CacheCalculator
-
-    cache_calculator = CacheCalculator(
-        retention_seconds=(
-            getattr(getattr(config, "chat", None), "cache_retention_seconds", None) or 1800
-        ),
-        price_difference=(
-            getattr(getattr(config, "chat", None), "cache_hit_price_difference", None) or 120
-        ),
-        logger=logger_factory.get_logger("app.cache"),
-    )
-
     debug_recorder = _reuse_or(
         "debug_recorder",
         lambda: build_debug_recorder(
@@ -305,7 +292,6 @@ def _build_core_services(state: _BuildState) -> None:
     state.adapter = adapter
     state.avatar_store = avatar_store
     state.browser = browser
-    state.cache_calculator = cache_calculator
     state.chat_flow_registry = chat_flow_registry
     state.config = config
     state.context_recorder = context_recorder

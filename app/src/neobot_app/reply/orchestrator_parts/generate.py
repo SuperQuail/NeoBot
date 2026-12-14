@@ -35,11 +35,11 @@ class GenerateMixin:
         for attempt in range(3):
             retain = 8 if attempt == 0 else max(2, 8 // (attempt + 1))
             try:
+                # 不传截止时间：压缩能跑多久由模型 provider 自己的超时决定
                 result = await compact_messages(
                     self._provider,
                     messages,
                     retain=retain,
-                    timeout=max(10.0, self._get_model_response_timeout_seconds(event)),
                 )
             except Exception as exc:
                 self._logger.warning(
@@ -133,14 +133,15 @@ class GenerateMixin:
         if self._provider is None:
             raise RuntimeError("未配置 chat provider，无法生成回复")
 
-        # 历史总结（history compaction）：**普通模式的管线重建点**。
-        # 每次 common 模式回复都是一条全新请求（等于重建管线），因此在这里判断是否
-        # 触发了阈值/队列淘汰：触发就用主 provider 把最早的 60% 消息连同旧总结压成
-        # 新总结，被覆盖的消息从渲染里摘掉、未覆盖的照常渲染，总结注入在聊天记录之前。
+        # 历史总结（history compaction）：**普通模式的管线重建点**，只读不压。
+        # 每次 common 模式回复都是一条全新请求（等于重建管线），在这里读出该会话
+        # 当前生效的内存总结（由上一次管线静默超时销毁时的后台压缩产出）并据此渲染：
+        # 被总结覆盖的消息摘掉、未覆盖的（含被淘汰后补回的）照常渲染，总结注入在
+        # 聊天记录之前。压缩本身不在这里触发。
         history_summary: str | None = None
         history_queue, history_queue_key = self._history_queue_for_event(event)
         if history_queue is not None and history_queue_key:
-            history_view, history_summary = await self._history_compaction_view(
+            history_view, history_summary = self._history_compaction_view(
                 event, history_queue, history_queue_key
             )
             if history_view is not None:
@@ -231,8 +232,6 @@ class GenerateMixin:
                 raise
         after_model = await self._emit_runtime_event("model.call.after", event, messages=messages, response=response)
         response = after_model.payload.get("response", response)
-
-        self._record_cache_request(messages, response)
 
         await self._record_context(
             event,

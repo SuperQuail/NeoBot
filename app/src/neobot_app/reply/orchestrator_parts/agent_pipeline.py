@@ -132,6 +132,10 @@ class AgentPipelineMixin:
         **管线不再按回复次数销毁**：每次回复后都进入挂起，等新消息 / 后台通知 /
         唤醒提示词；只有挂起期间静默超时（``group_chat_suspend_wait_seconds``，
         默认 4 小时）才结束管线（返回 False，下次消息到达时重建）。
+
+        **静默超时销毁前触发一次后台历史压缩**（:meth:`_schedule_history_compaction`）：
+        非阻塞、按 queue_key 单飞，压掉「最近 ``history_compaction_keep_messages``
+        （默认 200）条之外」的全部未覆盖消息；本次销毁与下一次重建都不等它。
         """
         if not is_group:
             return False
@@ -161,6 +165,9 @@ class AgentPipelineMixin:
                 suspend_wait_seconds=self._get_group_chat_suspend_wait_seconds(),
             )
             self._record_debug("group_pipeline_suspend_timeout", event, queue_key=queue_key)
+            # 销毁前安排一次后台历史压缩（非阻塞、单飞）：把「最近 200 条之外」的
+            # 未覆盖消息连同内存里的旧总结再压一次，下一次重建读到的就是新总结。
+            self._schedule_history_compaction(event, queue, queue_key)
             return False
 
         # 注入后台通知
@@ -234,7 +241,8 @@ class AgentPipelineMixin:
         """私聊 token 守护与挂起恢复；返回 False 表示结束会话。
 
         私聊只在挂起静默超时（``private_chat_suspend_wait_seconds``，默认 4 小时）
-        或 token 守护（compact 失败）时结束会话。
+        或 token 守护（compact 失败）时结束会话。静默超时销毁前同样触发一次后台
+        历史压缩（非阻塞、按 queue_key 单飞，见 ``_schedule_history_compaction``）。
         """
         # Count the image appendix too; the automatic image budget must not
         # bypass the existing total-context lifetime guard.
@@ -270,6 +278,8 @@ class AgentPipelineMixin:
                 queue_key=queue_key,
                 suspend_wait_seconds=self._get_private_chat_suspend_wait_seconds(),
             )
+            # 销毁前安排一次后台历史压缩（非阻塞、单飞），与群聊销毁路径一致
+            self._schedule_history_compaction(event, queue, queue_key)
             return False
 
         # 注入后台通知（视作新消息，结束挂起状态）

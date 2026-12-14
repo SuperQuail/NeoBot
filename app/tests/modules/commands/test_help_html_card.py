@@ -17,6 +17,8 @@ from neobot_app.commands.registry import CommandRegistry
 from neobot_app.commands.service import CommandService
 from neobot_app.screenshot import ScreenshotResult, UnavailableScreenshots
 
+from ._helpers import bot_config, text_message
+
 BOT = 88888
 SUPER = 10000
 SUB = 30000
@@ -81,8 +83,7 @@ class FakeConverter:
 
 
 def _config():
-    chat = SimpleNamespace(admin_accounts=[SUPER], sub_admin_accounts=[SUB])
-    return SimpleNamespace(chat=chat, bot=SimpleNamespace(account=BOT))
+    return bot_config(admin=[SUPER], sub=[SUB])
 
 
 def _command(
@@ -152,9 +153,7 @@ def _make_service(
 
 
 def _message(text: str, *, user_id: int = NOBODY):
-    return SimpleNamespace(
-        user_id=user_id, message=[{"type": "text", "data": {"text": text}}]
-    )
+    return text_message(text, user_id=user_id)
 
 
 async def _run(service: CommandService, text: str, *, user_id: int = NOBODY):

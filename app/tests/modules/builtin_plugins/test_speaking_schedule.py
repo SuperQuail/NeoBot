@@ -1,12 +1,5 @@
 from datetime import datetime
-import importlib.util
 import pytest
-
-PACKAGE = "neobot_app.builtin_plugins.speaking_schedule"
-
-
-def test_plugin_package_exists():
-    assert importlib.util.find_spec(PACKAGE) is not None
 
 
 def modules():

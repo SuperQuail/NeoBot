@@ -1,29 +1,52 @@
-"""历史总结（history compaction）在管线重建点上的行为。
+"""历史总结（history compaction）在「管线销毁触发 / 重建点渲染」上的行为。
 
-覆盖：阈值触发、60/40 切分、总结 ≤ 10000 字、旧总结滚动合并、已覆盖消息不重复压缩、
-队列淘汰条目被捕获并参与压缩、压缩失败回退不丢消息、重启后总结仍可用、配置关闭不压缩。
+规则（见 ``runtime/history_summary.py``）：
 
-存储一律注入 ``tmp_path``（不碰真实 DATA_DIR）。
+1. **触发点**：只有 agent 管线的**静默超时销毁**路径（``_suspend_group_chat`` /
+   ``_suspend_private_chat`` 返回空、tail 函数返回 False 之前）触发一次压缩；
+   重建点（``_history_compaction_view``）只读总结、只渲染，绝不启动压缩；
+2. **压缩范围**：未覆盖消息（淘汰缓冲 + 队列窗口，按身份去重、排除时间戳条目）总数
+   ``<= history_compaction_keep_messages``（默认 200）不触发；否则压最早的 ``总数 - 200``
+   条，最新的 200 条原样保留；
+3. **后台静默**：压缩在后台任务里跑，不阻塞销毁与回复；回复期间用旧总结，压缩完成后
+   的下一次重建才用新总结；
+4. **不落盘**：总结只存在进程内存里，重启（新建 store / 新建实例）即丢；
+5. **滚动更新**：不重启时每次压缩都带上内存里的旧总结一起再压；
+6. **失败不丢消息**：上游超时标 ``timeout``、一般失败标 ``failed``，旧总结与全部
+   未覆盖消息（含淘汰缓冲）一律保留。
 """
 
 from __future__ import annotations
 
+import ast
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
-
 
 from neobot_adapter.model.basic import PostMessageMessagesender
 from neobot_adapter.model.message import GroupMessage, MessageSegment
 from neobot_app.config.schemas.bot import BotConfig
 from neobot_app.message.queue import MessageQueue
 from neobot_app.reply.event import ReplyEvent, ReplyState
+from neobot_app.reply.orchestrator_parts.agent_pipeline import AgentPipelineMixin
 from neobot_app.reply.orchestrator_parts.agent_prompt import AgentPromptMixin
+from neobot_app.reply.orchestrator_parts.agent_state import AgentLoopState
 from neobot_app.reply.orchestrator_parts.generate import GenerateMixin
 from neobot_app.runtime.compact import COMPACT_MARKER_CLOSE, COMPACT_MARKER_OPEN
-from neobot_app.runtime.history_summary import HistorySummaryStore
+from neobot_app.runtime.history_summary import (
+    COMPACTION_STATE_FAILED,
+    COMPACTION_STATE_OK,
+    COMPACTION_STATE_TIMEOUT,
+    HistorySummaryStore,
+    build_record,
+)
 from neobot_contracts.ports.logging import NullLogger
 
 QUEUE_KEY = "42"
 SUMMARY = "## Participants\n- 小明 / 小刚\n## Open Threads\n- (none)"
+OLD_SUMMARY = "## Participants\n- 旧总结里的老朋友们\n## Open Threads\n- (none)"
+NEW_SUMMARY = "## Participants\n- 新总结里的老朋友们\n## Open Threads\n- (none)"
+KEEP = 200
 
 
 # ── 替身 ────────────────────────────────────────────────────────────
@@ -45,13 +68,33 @@ class _Provider:
         return "\n".join(call[-1]["content"] for call in self.calls)
 
 
-class _BrokenProvider:
+class _BlockingProvider(_Provider):
+    """卡在 ``release`` 事件上的 provider：用来验证「压缩不阻塞」。"""
+
+    def __init__(self, content: str = SUMMARY) -> None:
+        super().__init__(content)
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
     async def chat(self, messages):
-        raise RuntimeError("provider down")
+        self.calls.append(messages)
+        self.started.set()
+        await self.release.wait()
+        return {"role": "assistant", "content": self.content}
 
 
-class _Stub(AgentPromptMixin):
-    """只保留历史压缩与 _prepare_agent_messages 依赖的最小桩。"""
+class _BrokenProvider:
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error or RuntimeError("provider down")
+        self.calls: list[list[dict]] = []
+
+    async def chat(self, messages):
+        self.calls.append(messages)
+        raise self.error
+
+
+class _Stub(AgentPromptMixin, AgentPipelineMixin):
+    """只保留历史压缩 / 重建 / 销毁路径依赖的最小桩。"""
 
     def __init__(self, *, provider=None, store=None, config=None) -> None:
         self._config = config
@@ -61,10 +104,14 @@ class _Stub(AgentPromptMixin):
         self._provider = provider
         self._prompt_store = None
         self._logger = NullLogger()
+        self._closed = False
+        self._callback_tasks: set = set()
         self._history_summary_store_instance = store
         self.render_queue: MessageQueue | None = None
         self.debug_events: list[str] = []
+        self.scheduled: list[str] = []
 
+    # ── 重建点依赖 ──
     def _is_official_platform(self, event) -> bool:
         return False
 
@@ -73,9 +120,6 @@ class _Stub(AgentPromptMixin):
 
     def _resolve_last_reply(self, queue, queue_key):
         return None, False
-
-    def _get_model_response_timeout_seconds(self, event) -> float:
-        return 30.0
 
     async def _build_role_messages(
         self,
@@ -88,9 +132,7 @@ class _Stub(AgentPromptMixin):
         all_new=False,
     ):
         self.render_queue = queue
-        return [
-            {"role": "user", "content": f"历史{len(queue.entries(queue_key))}条"}
-        ]
+        return [{"role": "user", "content": f"历史{len(queue.entries(queue_key))}条"}]
 
     async def _build_prompt(self, event, queue, queue_key, **kwargs):
         return "system prompt"
@@ -103,6 +145,24 @@ class _Stub(AgentPromptMixin):
 
     def _take_unsent_marker(self, event):
         return False
+
+    # ── 销毁路径依赖 ──
+    def _get_group_chat_suspend_wait_seconds(self) -> int:
+        return 14400
+
+    def _get_private_chat_suspend_wait_seconds(self) -> int:
+        return 300
+
+    def _get_private_chat_max_tokens(self) -> int:
+        return 10**9
+
+    def _estimate_tokens(self, messages) -> int:
+        return 0
+
+    def _schedule_history_compaction(self, event, queue, queue_key) -> bool:
+        """包一层：既能用真实实现，又能数清销毁路径调用了几次。"""
+        self.scheduled.append(str(queue_key))
+        return super()._schedule_history_compaction(event, queue, queue_key)
 
 
 # ── 构造 ────────────────────────────────────────────────────────────
@@ -132,6 +192,16 @@ def _queue(count: int, *, max_size: int = 200, start: int = 1) -> MessageQueue:
     return queue
 
 
+def _push(queue: MessageQueue, first_id: int, count: int) -> None:
+    for index in range(count):
+        message_id = first_id + index
+        queue.push(
+            QUEUE_KEY,
+            _group_message(message_id, f"msg#{message_id:04d}"),
+            occurred_at=1_700_000_100,
+        )
+
+
 def _config(**chat_fields) -> BotConfig:
     config = BotConfig()
     for name, value in chat_fields.items():
@@ -155,6 +225,19 @@ def _rendered_ids(stub: _Stub) -> list[int]:
     ]
 
 
+def _has_summary_marker(messages: list[dict]) -> bool:
+    return any(
+        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
+    )
+
+
+async def _drain(stub: _Stub, queue_key: str = QUEUE_KEY) -> None:
+    """等后台压缩任务跑完（没有任务时立刻返回）。"""
+    task = stub._history_compaction_tasks().get(queue_key)
+    if task is not None:
+        await task
+
+
 async def _prepare(stub: _Stub, queue: MessageQueue) -> list[dict]:
     _, _, messages, _, _, _ = await stub._prepare_agent_messages(
         _event(), queue, QUEUE_KEY
@@ -162,307 +245,520 @@ async def _prepare(stub: _Stub, queue: MessageQueue) -> list[dict]:
     return messages
 
 
-# ── 触发与切分 ──────────────────────────────────────────────────────
+def _seed_summary(store: HistorySummaryStore, queue: MessageQueue, ids: range, text: str):
+    """把一批消息标成「已被总结覆盖」，模拟上一轮压缩的产出。
 
-
-async def test_below_threshold_does_not_compact(tmp_path) -> None:
-    """低于阈值：不压缩、不落盘、不注入总结。"""
-    provider = _Provider()
-    stub = _Stub(
-        provider=provider,
-        store=HistorySummaryStore(tmp_path),
-        config=_config(history_compaction_threshold_messages=50),
+    覆盖集合按「淘汰缓冲 + 队列窗口」取身份 —— 被覆盖的消息多半已经被挤出窗口、
+    正躺在待压缩缓冲里。
+    """
+    covered = [
+        queue.entry_identity(entry)
+        for entry in [*queue.pending_evicted_entries(QUEUE_KEY), *queue.entries(QUEUE_KEY)]
+        if entry.message is not None and entry.message.message_id in ids
+    ]
+    store.save(
+        build_record(
+            queue_key=QUEUE_KEY,
+            summary=text,
+            covered_keys=covered,
+            max_covered_message_id=max(ids),
+            covered_count=len(covered),
+        )
     )
-    queue = _queue(10)
 
-    messages = await _prepare(stub, queue)
 
+# ── 触发：只发生在销毁路径 ──────────────────────────────────────────
+
+
+async def test_destroy_below_keep_does_not_compact() -> None:
+    """消息总数正好 200（= 保留条数）：销毁时不触发任何压缩。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+
+    started = stub._schedule_history_compaction(_event(), _queue(KEEP), QUEUE_KEY)
+
+    assert started is False
     assert provider.calls == []
-    assert stub.render_queue is not None
-    assert _rendered_ids(stub) == list(range(1, 11))
-    assert not any(
-        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
-    )
-    assert HistorySummaryStore(tmp_path).load(QUEUE_KEY) is None
+    assert store.load(QUEUE_KEY) is None
 
 
-async def test_over_threshold_compacts_earliest_sixty_percent(tmp_path) -> None:
-    """20 条消息（阈值 10）→ 最早的 12 条进总结，剩下 8 条照常渲染。"""
+async def test_destroy_over_keep_compacts_the_oldest_excess() -> None:
+    """260 条未覆盖消息 → 压最早的 60 条（260 - 200），最新 200 条原样留着。"""
     provider = _Provider()
-    store = HistorySummaryStore(tmp_path)
-    stub = _Stub(
-        provider=provider,
-        store=store,
-        config=_config(history_compaction_threshold_messages=10),
-    )
-    queue = _queue(20)
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)  # 窗口 200（61..260）+ 待压缩缓冲 60（1..60）
 
-    messages = await _prepare(stub, queue)
+    started = stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    assert started is True
+    await _drain(stub)
 
     record = store.load(QUEUE_KEY)
     assert record is not None
     assert record.summary == SUMMARY
-    assert record.covered_count == 12
-    assert record.max_covered_message_id == 12
+    assert record.covered_count == 60
+    assert record.max_covered_message_id == 60
     assert record.updated_at > 0
-    assert _rendered_ids(stub) == list(range(13, 21))
+    assert stub.history_compaction_state(QUEUE_KEY).state == COMPACTION_STATE_OK
 
-    # 送进压缩器的正是最早的 12 条
+    # 送进压缩器的正是最早的 60 条，最新的 200 条一条都没进去
     transcript = provider.transcripts
-    for message_id in range(1, 13):
+    for message_id in range(1, 61):
         assert f"msg#{message_id:04d}" in transcript
-    for message_id in range(13, 21):
+    for message_id in range(61, 261):
         assert f"msg#{message_id:04d}" not in transcript
 
-    # 总结作为 <compacted-summary> 注入在 system 之后、聊天记录之前
+    # 覆盖集合覆盖的也是那 60 条
+    assert record.covered_count == 60
+    assert queue.pending_evicted_entries(QUEUE_KEY) == []
+    assert [entry.message.message_id for entry in queue.entries(QUEUE_KEY) if entry.message] == list(
+        range(61, 261)
+    )
+
+
+async def test_group_pipeline_tail_schedules_compaction_on_silent_timeout() -> None:
+    """群聊挂起静默超时（返回空）→ 销毁前触发一次压缩，并照常返回 False 结束管线。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    async def _suspend(source, snapshot, queue_key):
+        return [], None, None
+
+    stub._suspend_group_chat = _suspend
+
+    keep_running = await stub._agent_group_pipeline_tail(
+        event=_event(),
+        queue=queue,
+        queue_copy=queue.clone(QUEUE_KEY),
+        queue_key=QUEUE_KEY,
+        messages=[],
+        numbering=None,
+        rendered_user_ids=set(),
+        state=AgentLoopState(is_group=True),
+        is_group=True,
+        reset_silent_deadline=lambda: None,
+    )
+    await _drain(stub)
+
+    assert keep_running is False  # 管线照常销毁，不等压缩
+    assert stub.scheduled == [QUEUE_KEY]
+    assert store.load(QUEUE_KEY) is not None
+    assert len(provider.calls) == 1
+
+
+async def test_private_pipeline_tail_schedules_compaction_on_silent_timeout() -> None:
+    """私聊挂起静默超时同样触发一次压缩（与群聊销毁路径一致）。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    async def _suspend(source, snapshot, queue_key):
+        return [], None
+
+    stub._suspend_private_chat = _suspend
+
+    keep_running = await stub._agent_private_pipeline_tail(
+        event=_event(),
+        queue_key=QUEUE_KEY,
+        queue=queue,
+        queue_copy=queue.clone(QUEUE_KEY),
+        numbering=None,
+        messages=[],
+        state=AgentLoopState(),
+        native_vision_active=False,
+        vision_context=SimpleNamespace(request_messages=lambda messages: messages),
+    )
+    await _drain(stub)
+
+    assert keep_running is False
+    assert stub.scheduled == [QUEUE_KEY]
+    assert store.load(QUEUE_KEY) is not None
+
+
+async def test_no_compaction_when_pipeline_keeps_running() -> None:
+    """挂起期间有新消息 → 管线继续活着，不该触发压缩。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    async def _suspend(source, snapshot, queue_key):
+        return [], "后台通知", None
+
+    stub._suspend_group_chat = _suspend
+
+    keep_running = await stub._agent_group_pipeline_tail(
+        event=_event(),
+        queue=queue,
+        queue_copy=queue.clone(QUEUE_KEY),
+        queue_key=QUEUE_KEY,
+        messages=[],
+        numbering=None,
+        rendered_user_ids=set(),
+        state=AgentLoopState(is_group=True),
+        is_group=True,
+        reset_silent_deadline=lambda: None,
+    )
+
+    assert keep_running is True
+    assert stub.scheduled == []
+    assert provider.calls == []
+    assert store.load(QUEUE_KEY) is None
+
+
+# ── 后台静默：不阻塞、单飞、旧总结先用 ──────────────────────────────
+
+
+async def test_compaction_runs_in_background_without_blocking_destroy() -> None:
+    """provider 卡住时：销毁立刻返回，重建点照常工作，压缩仍在后台跑。"""
+    provider = _BlockingProvider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    started = stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    assert started is True
+    # 还没等 provider：任务已在跑，销毁/回复都不被阻塞
+    assert stub.history_compaction_running(QUEUE_KEY) is True
+
+    await provider.started.wait()
+    # 压缩还在后台卡着时，重建点照常渲染（这一轮没有总结可用）
+    messages = await _prepare(stub, queue)
+    assert _has_summary_marker(messages) is False
+    assert stub.history_compaction_running(QUEUE_KEY) is True
+
+    provider.release.set()
+    await _drain(stub)
+    assert stub.history_compaction_running(QUEUE_KEY) is False
+    assert store.load(QUEUE_KEY) is not None
+
+
+async def test_single_flight_per_queue_key() -> None:
+    """同一会话已有压缩在跑：再次销毁不重复启动。"""
+    provider = _BlockingProvider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    assert stub._schedule_history_compaction(_event(), queue, QUEUE_KEY) is True
+    await provider.started.wait()
+    assert stub._schedule_history_compaction(_event(), queue, QUEUE_KEY) is False
+    assert len(provider.calls) == 1
+
+    provider.release.set()
+    await _drain(stub)
+
+
+async def test_rebuild_uses_old_summary_then_new_summary_after_completion() -> None:
+    """回复期间用旧总结；后台压完后，下一次重建才换成新总结。"""
+    store = HistorySummaryStore()
+    first_provider = _Provider(content=OLD_SUMMARY)
+    stub = _Stub(provider=first_provider, store=store, config=_config())
+    queue = _queue(260)
+
+    # 第一次销毁 → 压掉 1..60，产出旧总结
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+    first = store.load(QUEUE_KEY)
+    assert first is not None and first.summary == OLD_SUMMARY
+
+    # 又来了 60 条：51..110 被挤出窗口进待压缩缓冲，未覆盖 = 110? 不 ——
+    # 未覆盖 = 51..110（60 条缓冲）+ 111..320（200 条窗口）= 260 → 压最早的 60 条
+    _push(queue, 261, 60)
+
+    blocking = _BlockingProvider(content=NEW_SUMMARY)
+    stub._provider = blocking
+    assert stub._schedule_history_compaction(_event(), queue, QUEUE_KEY) is True
+    await blocking.started.wait()
+
+    # 压缩还在跑：这一轮重建用**旧总结**，被旧总结覆盖的 1..60 不渲染
+    messages = await _prepare(stub, queue)
+    assert OLD_SUMMARY in messages[1]["content"]
+    assert NEW_SUMMARY not in messages[1]["content"]
+    assert _rendered_ids(stub) == list(range(61, 321))
+
+    blocking.release.set()
+    await _drain(stub)
+    second = store.load(QUEUE_KEY)
+    assert second is not None
+    assert second.summary == NEW_SUMMARY
+    assert second.covered_count == 120
+
+    # 下一次重建：新总结 + 只剩最新 200 条未覆盖消息
+    messages = await _prepare(stub, queue)
+    assert NEW_SUMMARY in messages[1]["content"]
+    assert OLD_SUMMARY not in messages[1]["content"]
+    assert _rendered_ids(stub) == list(range(121, 321))
+
+
+async def test_rolling_compaction_feeds_previous_summary_into_next_request() -> None:
+    """不重启时，第二次压缩的请求里带着第一次的总结（滚动更新）。"""
+    store = HistorySummaryStore()
+    provider = _Provider(content=OLD_SUMMARY)
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    _push(queue, 261, 60)
+    provider.calls.clear()
+    provider.content = NEW_SUMMARY
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    transcript = provider.transcripts
+    assert OLD_SUMMARY in transcript  # 旧总结进了本次请求
+    for message_id in range(1, 61):
+        assert f"msg#{message_id:04d}" not in transcript  # 已覆盖的不再重复压
+    for message_id in range(61, 121):
+        assert f"msg#{message_id:04d}" in transcript
+
+
+# ── 内存存储：不落盘，重启即丢 ──────────────────────────────────────
+
+
+async def test_summary_is_lost_on_restart_and_nothing_is_written_to_disk(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("NEOBOT_DATA_DIR", str(tmp_path / "data"))
+    store = HistorySummaryStore()
+    provider = _Provider()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+    assert store.load(QUEUE_KEY) is not None
+
+    # 不落盘：数据目录里什么文件都没有
+    assert list(tmp_path.rglob("*")) == []
+
+    # 重启（新的 store / 新的编排器实例）：总结没了，剩下的消息重新算未覆盖
+    restarted = _Stub(provider=_Provider(), store=HistorySummaryStore(), config=_config())
+    messages = await _prepare(restarted, queue)
+    assert _has_summary_marker(messages) is False
+    # 被压进总结的 60 条随成功压缩一起清出了淘汰缓冲，窗口里剩下的 200 条照常渲染
+    assert _rendered_ids(restarted) == list(range(61, 261))
+
+
+# ── 重建点：只读总结、只渲染 ────────────────────────────────────────
+
+
+async def test_agent_rebuild_injects_summary_and_hides_covered_messages() -> None:
+    provider = _Provider()
+    store = HistorySummaryStore()
+    queue = _queue(260)
+    _seed_summary(store, queue, range(1, 61), OLD_SUMMARY)
+    stub = _Stub(provider=provider, store=store, config=_config())
+
+    messages = await _prepare(stub, queue)
+
+    # 重建点只读：不启动任何压缩
+    assert provider.calls == []
     assert messages[0] == {"role": "system", "content": "system prompt"}
     assert COMPACT_MARKER_OPEN in messages[1]["content"]
     assert COMPACT_MARKER_CLOSE in messages[1]["content"]
-    assert SUMMARY in messages[1]["content"]
+    assert OLD_SUMMARY in messages[1]["content"]
     assert messages[2]["content"].startswith("历史")
+    # 被覆盖的 1..60 不渲染，最新 200 条 + 未覆盖缓冲照常渲染
+    assert _rendered_ids(stub) == list(range(61, 261))
 
 
-async def test_summary_respects_target_chars(tmp_path) -> None:
-    """provider 超长输出：仍然保证注入的总结 ≤ target_chars。"""
-    provider = _Provider(content="长" * 5000)
-    store = HistorySummaryStore(tmp_path)
-    stub = _Stub(
-        provider=provider,
-        store=store,
-        config=_config(
-            history_compaction_threshold_messages=10,
-            history_compaction_target_chars=300,
-        ),
+async def test_common_mode_generation_injects_summary_without_compacting() -> None:
+    """common 模式同样只注入总结、不触发压缩。"""
+    provider = _Provider(content="好的")
+    store = HistorySummaryStore()
+    queue = _queue(260)
+    _seed_summary(store, queue, range(1, 61), OLD_SUMMARY)
+    stub = _CommonStub(provider=provider, store=store, config=_config(), queue=queue)
+
+    await stub._generate_reply(
+        _event(), "system prompt", [{"role": "user", "content": "占位"}]
     )
 
-    await _prepare(stub, _queue(20))
+    # 只发了这一条回复请求，没有任何压缩请求
+    assert len(provider.calls) == 1
+    sent = provider.calls[0]
+    assert sent[0] == {"role": "system", "content": "system prompt"}
+    assert OLD_SUMMARY in sent[1]["content"]
+    rendered = "\n".join(str(message.get("content", "")) for message in sent)
+    for message_id in range(61, 261):
+        assert f"msg#{message_id:04d}" in rendered
+    for message_id in range(1, 61):
+        assert f"msg#{message_id:04d}" not in rendered
+
+
+# ── 淘汰缓冲 ────────────────────────────────────────────────────────
+
+
+async def test_evicted_buffer_entries_are_compacted_and_dropped() -> None:
+    """窗口装不下被挤掉的消息进待压缩缓冲，销毁时参与压缩并随之清出。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(260, max_size=50)  # 窗口 211..260，缓冲 1..210
+
+    assert len(queue.pending_evicted_entries(QUEUE_KEY)) == 210
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    record = store.load(QUEUE_KEY)
+    assert record is not None
+    assert record.covered_count == 60  # 260 - 200
+    assert record.max_covered_message_id == 60
+    # 压进总结的 60 条从缓冲里清掉，剩下 150 条未覆盖缓冲（61..210）+ 窗口
+    pending_ids = [
+        entry.message.message_id
+        for entry in queue.pending_evicted_entries(QUEUE_KEY)
+        if entry.message is not None
+    ]
+    assert pending_ids == list(range(61, 211))
+    transcript = provider.transcripts
+    for message_id in range(1, 61):
+        assert f"msg#{message_id:04d}" in transcript
+
+    # 重建视图 = 未覆盖缓冲 + 窗口 = 最新 200 条
+    await _prepare(stub, queue)
+    assert _rendered_ids(stub) == list(range(61, 261))
+
+
+async def test_failed_compaction_keeps_evicted_buffer_and_old_summary() -> None:
+    """一般失败：旧总结保留，淘汰缓冲原封不动，消息一条不丢。"""
+    store = HistorySummaryStore()
+    queue = _queue(300, max_size=50)  # 窗口 251..300，缓冲 1..250
+    _seed_summary(store, queue, range(1, 61), OLD_SUMMARY)
+    store_answer = store.load(QUEUE_KEY)
+    assert store_answer is not None
+
+    stub = _Stub(provider=_BrokenProvider(), store=store, config=_config())
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    state = stub.history_compaction_state(QUEUE_KEY)
+    assert state.state == COMPACTION_STATE_FAILED
+    after = store.load(QUEUE_KEY)
+    assert after is not None
+    assert after.summary == OLD_SUMMARY
+    assert after.covered_count == store_answer.covered_count
+
+    # 未覆盖的 61..250 仍在缓冲里，一条不少（被压的 61..100 因为失败没被清掉）
+    pending_ids = [
+        entry.message.message_id
+        for entry in queue.pending_evicted_entries(QUEUE_KEY)
+        if entry.message is not None
+    ]
+    assert pending_ids == list(range(61, 251))
+
+    messages = await _prepare(stub, queue)
+    assert OLD_SUMMARY in messages[1]["content"]
+    assert _rendered_ids(stub) == list(range(61, 301))
+
+
+async def test_upstream_timeout_marks_timeout_and_keeps_everything() -> None:
+    """只有 provider 自己超时才标 timeout：不额外造超时，旧总结与消息全保留。"""
+    store = HistorySummaryStore()
+    queue = _queue(300, max_size=50)
+    _seed_summary(store, queue, range(1, 61), OLD_SUMMARY)
+    stub = _Stub(
+        provider=_BrokenProvider(TimeoutError("upstream timed out")),
+        store=store,
+        config=_config(),
+    )
+
+    started = stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    assert started is True
+    await _drain(stub)
+
+    state = stub.history_compaction_state(QUEUE_KEY)
+    assert state.state == COMPACTION_STATE_TIMEOUT
+    assert state.finished_at >= state.started_at
+    after = store.load(QUEUE_KEY)
+    assert after is not None and after.summary == OLD_SUMMARY
+    assert len(queue.pending_evicted_entries(QUEUE_KEY)) == 190
+
+    messages = await _prepare(stub, queue)
+    assert OLD_SUMMARY in messages[1]["content"]
+    assert _rendered_ids(stub) == list(range(61, 301))
+
+
+async def test_summary_respects_target_chars() -> None:
+    """provider 超长输出：注入的总结仍然 ≤ history_compaction_target_chars。"""
+    store = HistorySummaryStore()
+    stub = _Stub(
+        provider=_Provider(content="长" * 5000),
+        store=store,
+        config=_config(history_compaction_target_chars=300),
+    )
+
+    stub._schedule_history_compaction(_event(), _queue(260), QUEUE_KEY)
+    await _drain(stub)
 
     record = store.load(QUEUE_KEY)
     assert record is not None
     assert len(record.summary) <= 300
 
 
-async def test_rolling_update_merges_old_summary_and_skips_covered(tmp_path) -> None:
-    """第二轮压缩必须带上旧总结，且不再重复压缩已被覆盖的消息。"""
+async def test_disabled_config_never_compacts_and_never_injects() -> None:
     provider = _Provider()
-    store = HistorySummaryStore(tmp_path)
+    store = HistorySummaryStore()
+    queue = _queue(260, max_size=50)
+    _seed_summary(store, queue, range(1, 61), OLD_SUMMARY)
     stub = _Stub(
         provider=provider,
         store=store,
-        config=_config(history_compaction_threshold_messages=10),
+        config=_config(history_compaction_enabled=False),
     )
-    queue = _queue(20)
-    await _prepare(stub, queue)
-    first = store.load(QUEUE_KEY)
-    assert first is not None and first.max_covered_message_id == 12
 
-    # 再收到 20 条：未覆盖候选 = 8（13..20）+ 20（21..40）= 28 → 压 16 条（13..28）
-    for index in range(20):
-        message_id = 21 + index
-        queue.push(
-            QUEUE_KEY,
-            _group_message(message_id, f"msg#{message_id:04d}"),
-            occurred_at=1_700_000_100,
-        )
+    assert stub._schedule_history_compaction(_event(), queue, QUEUE_KEY) is False
+    assert provider.calls == []
 
-    provider.calls.clear()
-    await _prepare(stub, queue)
-
-    second = store.load(QUEUE_KEY)
-    assert second is not None
-    assert second.max_covered_message_id == 28
-    assert second.covered_count == 28
-    assert _rendered_ids(stub) == list(range(29, 41))
-
-    transcript = provider.transcripts
-    # 旧总结进了本轮请求（滚动合并）
-    assert SUMMARY in transcript
-    # 已覆盖的 1..12 不再被重复压缩
-    for message_id in range(1, 13):
-        assert f"msg#{message_id:04d}" not in transcript
-    # 13..28 是本轮新压缩的
-    for message_id in range(13, 29):
-        assert f"msg#{message_id:04d}" in transcript
+    messages = await _prepare(stub, queue)
+    assert _has_summary_marker(messages) is False
+    # 既不注入总结也不补渲染淘汰条目：沿用原始窗口
+    assert len(stub.render_queue.entries(QUEUE_KEY)) == 50
 
 
-async def test_summary_is_reused_across_restart(tmp_path) -> None:
-    """重启（新 store 实例 / 新编排器）后总结仍可用：只注入，不重新压缩。"""
-    store = HistorySummaryStore(tmp_path)
-    first_provider = _Provider()
-    stub = _Stub(
-        provider=first_provider,
-        store=store,
-        config=_config(history_compaction_threshold_messages=10),
-    )
-    queue = _queue(20)
-    await _prepare(stub, queue)
-
-    restarted_provider = _Provider()
-    restarted = _Stub(
-        provider=restarted_provider,
-        store=HistorySummaryStore(tmp_path),
-        config=_config(history_compaction_threshold_messages=500),
-    )
-    messages = await _prepare(restarted, queue)
-
-    assert restarted_provider.calls == []  # 未达阈值，不重新压缩
-    assert SUMMARY in messages[1]["content"]
-    assert _rendered_ids(restarted) == list(range(13, 21))
-
-
-# ── 队列淘汰 ────────────────────────────────────────────────────────
-
-
-async def test_evicted_queue_entries_are_captured_and_compacted(tmp_path) -> None:
-    """队列窗口装不下被挤掉的消息：捕获进待压缩缓冲，重建时参与压缩（不丢数据）。"""
+async def test_keep_messages_is_configurable() -> None:
+    """保留条数可配：keep=50 时 260 条压掉 210 条，只留最新 50 条。"""
     provider = _Provider()
-    store = HistorySummaryStore(tmp_path)
+    store = HistorySummaryStore()
     stub = _Stub(
         provider=provider,
         store=store,
-        # 阈值远高于队列容量：靠「发生过淘汰」触发
-        config=_config(history_compaction_threshold_messages=500),
+        config=_config(history_compaction_keep_messages=50),
     )
-    queue = _queue(25, max_size=10)
+    queue = _queue(260)
 
-    # 队列只留最新 10 条，另外 15 条进了待压缩缓冲
-    assert [m.message_id for m in queue.iterate_from_oldest(QUEUE_KEY)] == list(
-        range(16, 26)
-    )
-    pending_ids = [
-        entry.message.message_id
-        for entry in queue.pending_evicted_entries(QUEUE_KEY)
-        if entry.message is not None
-    ]
-    assert pending_ids == list(range(1, 16))
-
-    await _prepare(stub, queue)
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
 
     record = store.load(QUEUE_KEY)
     assert record is not None
-    assert record.max_covered_message_id == 15
-    # 被淘汰的 15 条进了总结，缓冲随之清空
-    assert queue.pending_evicted_entries(QUEUE_KEY) == []
-    transcript = provider.transcripts
-    for message_id in range(1, 16):
-        assert f"msg#{message_id:04d}" in transcript
-    assert _rendered_ids(stub) == list(range(16, 26))
-
-
-async def test_evicted_entries_survive_failed_compaction(tmp_path) -> None:
-    """压缩失败：被淘汰的消息照样渲染（不丢），缓冲保留待下次再压。"""
-    stub = _Stub(
-        provider=_BrokenProvider(),
-        store=HistorySummaryStore(tmp_path),
-        config=_config(history_compaction_threshold_messages=500),
-    )
-    queue = _queue(25, max_size=10)
-
-    messages = await _prepare(stub, queue)
-
-    # 15 条淘汰消息 + 10 条窗口消息全部渲染
-    assert _rendered_ids(stub) == list(range(1, 26))
-    assert len(queue.pending_evicted_entries(QUEUE_KEY)) == 15
-    assert HistorySummaryStore(tmp_path).load(QUEUE_KEY) is None
-    assert not any(
-        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
-    )
-
-
-# ── 失败回退 ────────────────────────────────────────────────────────
-
-
-async def test_provider_failure_keeps_old_summary_and_all_messages(tmp_path) -> None:
-    store = HistorySummaryStore(tmp_path)
-    provider = _Provider()
-    stub = _Stub(
-        provider=provider,
-        store=store,
-        config=_config(history_compaction_threshold_messages=10),
-    )
-    queue = _queue(20)
+    assert record.covered_count == 210
     await _prepare(stub, queue)
-    before = store.load(QUEUE_KEY)
-    assert before is not None
-
-    # 第二轮压缩失败：旧总结保留，未覆盖的消息一条不丢（13..20 全部照常渲染）
-    for index in range(20):
-        message_id = 21 + index
-        queue.push(
-            QUEUE_KEY,
-            _group_message(message_id, f"msg#{message_id:04d}"),
-            occurred_at=1_700_000_100,
-        )
-    stub._provider = _BrokenProvider()
-    messages = await _prepare(stub, queue)
-
-    after = store.load(QUEUE_KEY)
-    assert after is not None
-    assert after.summary == before.summary
-    assert after.covered_count == before.covered_count
-    assert SUMMARY in messages[1]["content"]
-    assert _rendered_ids(stub) == list(range(13, 41))
+    assert _rendered_ids(stub) == list(range(211, 261))
 
 
-async def test_empty_response_keeps_messages_and_does_not_inject(tmp_path) -> None:
-    stub = _Stub(
-        provider=_Provider(content="   "),
-        store=HistorySummaryStore(tmp_path),
-        config=_config(history_compaction_threshold_messages=10),
-    )
-    messages = await _prepare(stub, _queue(20))
-
-    assert HistorySummaryStore(tmp_path).load(QUEUE_KEY) is None
-    assert _rendered_ids(stub) == list(range(1, 21))
-    assert not any(
-        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
-    )
+# ── 无本地超时（结构性保证） ────────────────────────────────────────
 
 
-async def test_internal_error_falls_back_without_losing_messages(tmp_path, monkeypatch) -> None:
-    """压缩链路自身抛异常：整段跳过，但已淘汰的条目照常补渲染（不丢消息）。"""
-    stub = _Stub(
-        provider=_Provider(),
-        store=HistorySummaryStore(tmp_path),
-        config=_config(history_compaction_threshold_messages=10),
-    )
-    queue = _queue(25, max_size=10)
+def test_history_compaction_path_has_no_local_deadline() -> None:
+    """压缩链路里没有 asyncio.wait_for：只认 provider 自己的超时。"""
+    from neobot_app.reply.orchestrator_parts import agent_prompt
 
-    async def boom(*args, **kwargs):
-        raise RuntimeError("internal boom")
-
-    monkeypatch.setattr(stub, "_summarize_history_entries", boom)
-
-    messages = await _prepare(stub, queue)
-
-    assert _rendered_ids(stub) == list(range(1, 26))
-    assert HistorySummaryStore(tmp_path).load(QUEUE_KEY) is None
-    assert not any(
-        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
-    )
-
-
-# ── 开关 ────────────────────────────────────────────────────────────
-
-
-async def test_disabled_config_never_compacts(tmp_path) -> None:
-    provider = _Provider()
-    stub = _Stub(
-        provider=provider,
-        store=HistorySummaryStore(tmp_path),
-        config=_config(
-            history_compaction_enabled=False,
-            history_compaction_threshold_messages=5,
-        ),
-    )
-    messages = await _prepare(stub, _queue(20, max_size=10))
-
-    assert provider.calls == []
-    assert HistorySummaryStore(tmp_path).load(QUEUE_KEY) is None
-    assert len(stub.render_queue.entries(QUEUE_KEY)) == 10  # 原始窗口
-    assert not any(
-        COMPACT_MARKER_OPEN in str(message.get("content", "")) for message in messages
-    )
+    tree = ast.parse(Path(agent_prompt.__file__).read_text(encoding="utf-8"))
+    called = {
+        node.func.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+    }
+    assert "wait_for" not in called
 
 
 # ── 普通模式（common）生成入口 ──────────────────────────────────────
@@ -478,6 +774,7 @@ class _CommonStub(GenerateMixin, AgentPromptMixin):
         self._prompt_store = None
         self._config = config
         self._logger = NullLogger()
+        self._closed = False
         self._history_summary_store_instance = store
         self._group_queue = queue
         self._friend_queue = None
@@ -505,9 +802,6 @@ class _CommonStub(GenerateMixin, AgentPromptMixin):
         return None
 
     def _record_flow_request(self, *args, **kwargs) -> None:
-        return None
-
-    def _record_cache_request(self, *args, **kwargs) -> None:
         return None
 
     def _record_debug(self, name, *args, **kwargs) -> None:
@@ -543,35 +837,3 @@ class _CommonStub(GenerateMixin, AgentPromptMixin):
             last_reply_message_id=last_reply_message_id,
             all_new=all_new,
         )
-
-
-async def test_common_mode_generation_compacts_history(tmp_path) -> None:
-    """common 模式每次回复都等于重建管线：同样触发历史总结并注入在历史之前。"""
-    provider = _Provider(content=SUMMARY)  # 生成的回复沿用同一份内容
-    store = HistorySummaryStore(tmp_path)
-    queue = _queue(20)
-    stub = _CommonStub(
-        provider=provider,
-        store=store,
-        config=_config(history_compaction_threshold_messages=10),
-        queue=queue,
-    )
-    event = _event()
-
-    await stub._generate_reply(event, "system prompt", [{"role": "user", "content": "占位"}])
-
-    record = store.load(QUEUE_KEY)
-    assert record is not None
-    assert record.covered_count == 12
-
-    sent = [call for call in provider.calls if call[0]["content"] == "system prompt"][-1]
-    assert sent[0] == {"role": "system", "content": "system prompt"}
-    assert COMPACT_MARKER_OPEN in sent[1]["content"]
-    assert SUMMARY in sent[1]["content"]
-
-    # 被覆盖的 1..12 不再渲染，13..20 照常渲染
-    rendered = "\n".join(str(message.get("content", "")) for message in sent)
-    for message_id in range(13, 21):
-        assert f"msg#{message_id:04d}" in rendered
-    for message_id in range(1, 13):
-        assert f"msg#{message_id:04d}" not in rendered

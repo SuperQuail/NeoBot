@@ -13,7 +13,7 @@ from neobot_app.commands.model import Command
 from neobot_app.commands.registry import CommandRegistry
 from neobot_app.commands.service import CommandService, _PENDING_SENT_RECORDS
 
-BOT = 88888
+from ._helpers import BOT, bot_config, text_message as _text_message
 
 
 class FakeAdapter:
@@ -38,17 +38,7 @@ class SpyHistory:
 
 
 def _config() -> SimpleNamespace:
-    return SimpleNamespace(
-        chat=SimpleNamespace(admin_accounts=[1], sub_admin_accounts=[]),
-        bot=SimpleNamespace(account=BOT, nick_name="测试机器人"),
-    )
-
-
-def _text_message(text: str, *, user_id: int = 1, at_qqs: list[int] | None = None):
-    segments = [{"type": "text", "data": {"text": text}}]
-    for qq in at_qqs or []:
-        segments.append({"type": "at", "data": {"qq": str(qq)}})
-    return SimpleNamespace(user_id=user_id, message=segments)
+    return bot_config(admin=[1], nick_name="测试机器人")
 
 
 def _ok_response(message_id: int = 456) -> SimpleNamespace:

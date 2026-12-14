@@ -327,39 +327,6 @@ class EnhancedChat(Chat):
         default=60,
         metadata={"description": "wait 工具调用冷却秒数；同一会话在一次 wait 调用后需等待此秒数才可再次调用"},
     )
-    group_chat_reply_lifespan: Optional[int] = field(
-        default=5,
-        metadata={
-            "description": "已废弃（仅兼容旧配置）：管线不再按回复次数销毁，只按静默超时重建"
-        },
-    )
-    cost_pipeline_enabled: Optional[bool] = field(
-        default=True,
-        metadata={
-            "description": "已废弃（仅兼容旧配置）：管线不再按次数销毁，只按静默超时重建"
-        },
-    )
-    cost_pipeline_threshold: Optional[int] = field(
-        default=20,
-        metadata={
-            "description": "成本管线阈值；基础寿命之上最多可额外续用的回复次数。"
-            "默认 20，即群聊默认寿命 5 时总寿命上限为 5+20=25"
-        },
-    )
-    cache_retention_seconds: Optional[int] = field(
-        default=1800,
-        metadata={
-            "description": "缓存前缀保存时间（秒），默认 1800（30 分钟）；"
-            "超过后缓存前缀单元失效，需重新落盘"
-        },
-    )
-    cache_hit_price_difference: Optional[int] = field(
-        default=120,
-        metadata={
-            "description": "缓存命中成本与未命中成本的差价（倍），默认 120；"
-            "成本估算与成本管线续用决策使用（命中部分按 1/差价 计费）"
-        },
-    )
     group_chat_suspend_wait_seconds: Optional[int] = field(
         default=14400,
         metadata={"description": "群聊回复后挂起等待秒数；超时无新消息则销毁并重建管线，默认14400秒（4小时）"},
@@ -370,15 +337,11 @@ class EnhancedChat(Chat):
     )
     history_compaction_enabled: Optional[bool] = field(
         default=True,
-        metadata={"description": "历史消息超过阈值时，在重建聊天管线时把较早消息与已有摘要压缩成历史总结注入（不再直接抛弃）"},
+        metadata={"description": "会话消息超过保留条数时，在聊天管线静默超时销毁时把较早消息与已有总结压缩成历史总结（内存滚动，不落盘）注入下一次重建"},
     )
-    history_compaction_threshold_messages: Optional[int] = field(
-        default=500,
-        metadata={"description": "触发历史总结的消息条数阈值（默认 500）；超过后压缩最早的 60% 消息与旧总结"},
-    )
-    history_compaction_ratio: Optional[float] = field(
-        default=0.6,
-        metadata={"description": "超过阈值时被压缩的较早消息占比（默认 0.6 = 60%）"},
+    history_compaction_keep_messages: Optional[int] = field(
+        default=200,
+        metadata={"description": "保留下来的最新原始消息条数（默认 200）；未覆盖消息总数超过它才压缩，压的是「总数 - 此值」那批最早的"},
     )
     history_compaction_target_chars: Optional[int] = field(
         default=10000,

@@ -748,6 +748,112 @@ def migrate_v115_to_v116(old: dict) -> dict:
     return new
 
 
+#: 管线寿命 / 历史总结改造后失效、本次一并从 [chat] 删除的配置键。
+#:
+#: - ``group_chat_reply_lifespan``：管线不再按回复次数销毁，只按挂起静默超时重建；
+#: - ``cost_pipeline_enabled`` / ``cost_pipeline_threshold``：成本续用决策（缓存命中后
+#:   续用管线）随「按次数销毁」一起废弃，两个键再无读者；
+#: - ``cache_retention_seconds`` / ``cache_hit_price_difference``：只喂给上面那套
+#:   成本续用判定的 CacheCalculator，计算器本身已随判定一起删除；
+#: - ``history_compaction_threshold_messages`` / ``history_compaction_ratio``：历史总结
+#:   改成「管线静默超时销毁时压掉最近 N 条之外的全部」，由
+#:   ``history_compaction_keep_messages``（默认 200）取代，阈值 + 比例这套切分法没有
+#:   读者了。
+_RETIRED_CHAT_KEYS_V117: tuple[str, ...] = (
+    "group_chat_reply_lifespan",
+    "cost_pipeline_enabled",
+    "cost_pipeline_threshold",
+    "cache_retention_seconds",
+    "cache_hit_price_difference",
+    "history_compaction_threshold_messages",
+    "history_compaction_ratio",
+)
+
+
+def _record_retired_config_snapshot(
+    version: str, removed: dict[str, Any], *, section: str = "chat"
+) -> Any:
+    """把被删键的原值写成 ``config_backup/retired_config_<version>.json``（回滚用）。
+
+    写失败不影响迁移：快照只是可选的审计/回滚通道，真正的兜底是迁移前整份备份。
+    """
+    if not removed:
+        return None
+    try:
+        import json
+        import time
+
+        from neobot_app.config.model_prune import prune_backup_dir
+
+        target_dir = prune_backup_dir()
+        path = target_dir / f"retired_config_{version}.json"
+        payload = {
+            "version": version,
+            "section": section,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "removed": removed,
+        }
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return path
+    except Exception:  # pragma: no cover - 环境异常时降级为「不留快照」
+        return None
+
+
+@Config.migration(from_version="0.11.6", to_version="0.11.7")
+def migrate_v116_to_v117(old: dict) -> dict:
+    """迁移 0.11.6 -> 0.11.7：删除管线寿命 / 历史总结改造后失效的 [chat] 配置键。
+
+    上一轮把「按回复次数销毁管线」换成了「一直挂起到静默超时」，历史总结也改成
+    「管线静默超时销毁时压掉最近 N 条之外的全部」，下面这些键因此再没有任何真实
+    读者（``runtime/cache`` 的 CacheCalculator 与成本续用判定一并删除）——留在
+    文件里就是「配了却不生效」，还会让面板整份保存被当作未知配置项拦下：
+
+    - ``group_chat_reply_lifespan``（管线寿命）
+    - ``cost_pipeline_enabled`` / ``cost_pipeline_threshold``（成本续用）
+    - ``cache_retention_seconds`` / ``cache_hit_price_difference``（缓存计算器参数）
+    - ``history_compaction_threshold_messages`` / ``history_compaction_ratio``
+      （旧的「阈值 + 压缩比例」切分，由 ``history_compaction_keep_messages`` 取代）
+
+    被删的非空值写进 ``<数据目录>/config_backup/retired_config_0.11.7.json``。
+    迁移幂等：再跑一次没有可删内容就不写快照；``[chat]`` 缺失或形态不可识别时
+    原样保留（只做能看懂的部分）。
+    """
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.7"
+
+    chat = old.get("chat")
+    if not isinstance(chat, dict):
+        # 形态不可识别（缺失 / 不是表）：原样保留，不做猜测
+        if chat is not None:
+            new["chat"] = chat
+        return new
+
+    removed = {name: chat[name] for name in _RETIRED_CHAT_KEYS_V117 if name in chat}
+    if not removed:
+        return new
+    new["chat"] = {
+        name: value for name, value in chat.items() if name not in removed
+    }
+    snapshot = _record_retired_config_snapshot("0.11.7", removed)
+    try:
+        from neobot_app.utils.logger import get_module_logger
+
+        get_module_logger("config_migration").info(
+            f"删除已失效的 chat 配置键: {', '.join(sorted(removed))}",
+            event="config.chat.prune",
+            version="0.11.7",
+            removed=sorted(removed),
+            backup=str(snapshot) if snapshot else "",
+        )
+    except Exception:  # pragma: no cover - 日志失败不该让迁移失败
+        pass
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

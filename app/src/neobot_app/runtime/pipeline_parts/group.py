@@ -233,17 +233,16 @@ class _PipelineGroupMixin:
 
         pre_reply_msg_id = queue.get_last_message_id(queue_key)
 
-        # 群聊寿命机制：寿命>0时，回复后队列由管线挂起循环处理，
-        # 管线结束时直接丢弃_避免唤起新回复管线
-        _use_lifespan = False
-        if isinstance(message, GroupMessage) and self._config is not None:
-            lifespan = getattr(self._config.chat, "group_chat_reply_lifespan", 0)
-            _use_lifespan = isinstance(lifespan, int) and lifespan > 0
+        # 群聊管线在回复后挂起、由挂起循环处理期间的新消息，不再走「回复后队列」
+        # 那一套二次意愿判定。原先由 chat.group_chat_reply_lifespan > 0 控制，
+        # 该键随「按次数销毁」一起在 0.11.7 删除（默认值本来就是跳过），所以这里
+        # 直接按消息类型判定，行为与默认配置一致。
+        _skip_post_reply_queue = isinstance(message, GroupMessage)
 
         async def on_reply_done() -> None:
             self._replying_queues.discard(queue_key)
-            if _use_lifespan:
-                # 寿命机制下不处理回复后队列：消息已在挂起循环中处理
+            if _skip_post_reply_queue:
+                # 消息已在挂起循环中处理，丢弃回复后队列避免重复唤起管线
                 self._post_reply_willing.pop(queue_key, None)
                 return
             await self._process_post_reply_queue(queue_key)

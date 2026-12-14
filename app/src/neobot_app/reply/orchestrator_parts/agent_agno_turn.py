@@ -178,11 +178,8 @@ class AgentAgnoTurnMixin:
         magpie_provider = is_magpie_provider(self._provider)
 
         async def observe(request: list[dict], response: dict) -> None:
-            # 续聊估价使用编排器消息序列；不要混入 Agno 临时生成的消息。
             # 视觉职责只在本文件里：构建 vision_context + 切换 native_vision_active，
             # 请求里的图片不再做扫描式表情确认（确认归 emoji 工具自身）。
-            if not magpie_provider:
-                self._record_cache_request(request_messages, {**response, "role": "assistant"})
             await self._record_context(event, request, iteration=iteration + 1,
                                        stage="agent_model_call", response=response)
 

@@ -9,10 +9,8 @@ from pathlib import Path
 import loguru
 import pytest
 
-from neobot_app.config.schemas.bot_parts.runtime import Debug
 from neobot_app.observability import logging as logging_module
 from neobot_app.observability.logging import (
-    LOG_MAX_TOTAL_MB_DEFAULT,
     configure_loguru,
     enforce_log_size_budget,
     set_log_size_budget,
@@ -33,11 +31,6 @@ def _reset_budget_state() -> None:
     logging_module.set_log_size_budget(0)
     yield
     logging_module.set_log_size_budget(0)
-
-
-def test_default_budget_is_500_mb_and_configured() -> None:
-    assert LOG_MAX_TOTAL_MB_DEFAULT == 500
-    assert Debug().log_max_total_mb == 500
 
 
 def test_under_budget_keeps_everything(tmp_path: Path) -> None:

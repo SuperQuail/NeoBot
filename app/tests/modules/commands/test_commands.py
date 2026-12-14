@@ -19,25 +19,18 @@ from neobot_app.commands.permissions import PermissionManager
 from neobot_app.commands.registry import CommandRegistry
 from neobot_app.commands.service import CommandService
 
+from ._helpers import bot_config, text_message as _text_message
+
 BOT = 88888
 SUPER = 10000
 SUB = 30000
 
 
 def _config(*, admin_accounts: list[int] | None = None, sub_admin_accounts: list[int] | None = None):
-    chat = SimpleNamespace(
-        admin_accounts=list(admin_accounts if admin_accounts is not None else [SUPER]),
-        sub_admin_accounts=list(sub_admin_accounts or []),
+    return bot_config(
+        admin=[SUPER] if admin_accounts is None else admin_accounts,
+        sub=sub_admin_accounts,
     )
-    bot = SimpleNamespace(account=BOT)
-    return SimpleNamespace(chat=chat, bot=bot)
-
-
-def _text_message(text: str, *, user_id: int = 1, at_qqs: list[int] | None = None):
-    segments = [{"type": "text", "data": {"text": text}}]
-    for qq in at_qqs or []:
-        segments.append({"type": "at", "data": {"qq": str(qq)}})
-    return SimpleNamespace(user_id=user_id, message=segments)
 
 
 def _service(config=None, **kwargs) -> CommandService:

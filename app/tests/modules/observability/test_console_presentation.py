@@ -19,16 +19,6 @@ from neobot_app.observability.logging import (
 )
 
 
-@pytest.fixture(autouse=True)
-def isolated_logging():
-    root = logging.getLogger()
-    handlers, level = list(root.handlers), root.level
-    yield
-    loguru.logger.remove()
-    loguru.logger.configure(patcher=None, extra={})
-    root.handlers, root.level = handlers, level
-
-
 @pytest.mark.parametrize(
     ("level", "label"),
     [

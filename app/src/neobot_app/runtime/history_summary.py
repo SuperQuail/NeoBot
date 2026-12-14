@@ -1,41 +1,56 @@
-"""聊天历史总结（history compaction）：跨管线重建滚动累积、落盘持久化。
+"""聊天历史总结（history compaction）：跨管线重建的滚动记忆（**纯内存**）。
 
-与 ``runtime/compact.py`` 的分工（两者共用 ``<compacted-summary>`` 检查点标记）：
+## 什么时候压缩
 
-- ``compact.py``：**单次会话内**的一次性压缩 —— 私聊 token 超限时把较早消息压成一条
-  user 检查点，只活在当前 ``messages`` 列表里，不落盘；
-- ``history_summary.py``（本模块）：**跨管线重建**的滚动总结 —— 消息量超过阈值（或队列
-  已经开始淘汰旧消息）时，在重建聊天管线时把最早的 ``ratio`` 比例消息、连同该会话上一份
-  总结一起压成一份 ≤ ``target_chars`` 的历史总结，落盘持久化（重启后继续沿用），
-  重建时注入在聊天记录之前，被它覆盖的消息不再重复渲染/重复压缩。
+只在**管线被静默销毁**的那一刻触发一次，别处不触发（见
+``reply/orchestrator_parts/agent_pipeline.py`` 的两个 ``*_pipeline_tail`` 调用的
+``agent_prompt._schedule_history_compaction``）：管线在回复后挂起等新消息，静默超过
+``chat.group_chat_suspend_wait_seconds`` / ``private_chat_suspend_wait_seconds``
+（默认 4 小时）才销毁，销毁时把该会话的历史压一遍。取消、致命错误等其它结束路径不压缩。
 
-三件东西：
+## 压缩哪些消息
 
-1. ``HistorySummary`` / ``HistorySummaryStore``：按 queue_key 的 JSON 存储（原子写、容错、
-   文件名安全化）。字段：总结正文、已覆盖条目身份（``covered_keys``）、水位
-   （``max_covered_message_id`` / ``covered_count``）、``updated_at``；
-2. ``plan_history_compaction``：什么时候触发、压多少条（纯函数，方便单测）；
-3. ``summarize_history``：把「新消息 + 旧总结」交给主 provider 压成 ≤ target_chars 的总结，
-   超长重试一次、再超就硬截断；provider 失败/返回异常/空一律返回 None（调用方保留旧总结）；
-4. ``checkpoint_message``（来自 ``compact.py``）：把总结包成注入用的 user 检查点。
+该会话的消息流 = 队列淘汰缓冲（``pending_evicted_entries``）+ 队列窗口。只压「**最近
+``chat.history_compaction_keep_messages``（默认 200）条之外**」的较早消息：
+
+- 消息流总数 > 200 → ``compress_count = 总数 - 200``，最近 200 条永远是原文；
+- 消息流总数 ≤ 200 → **不触发**（没东西可压，也绝不牺牲最近 200 条的原文）。
+
+## 总结存在哪
+
+**纯内存**：进程内按 queue_key 保存，不落盘、无文件 —— 进程一退就没了（重启从零累积）。
+不重启时，下一次压缩会把**上一份总结**一起交给模型滚动合并（``previous_summary``），
+所以反复压缩是「滚动累积」而不是「每次都从零开始」。
+
+## 与回复的关系
+
+压缩在后台静默执行、不阻塞回复：触发压缩的那次销毁已经把管线结束了，下一轮消息到达时
+重建管线，读到的是**当时内存里的总结**（后台任务还没跑完就读旧的）。被总结覆盖的消息
+不再渲染，未覆盖的照常渲染 —— 一条消息都不会因为「压缩正在跑」而丢。
+
+## 与自动记忆压缩同源
+
+压缩指令、请求拼装与 provider 调用全部复用 ``runtime/compact.py``（``COMPACT_INSTRUCTIONS``
+/ ``compact_request_messages`` / ``request_compact``），这里只在共享指令后附一段
+「rolling 合并旧总结 + 输出 ≤ target_chars」的说明（``HISTORY_SUMMARY_RULES``），
+不维护第二套压缩提示词。
+
+## 不设截止时间
+
+本模块不做 ``asyncio.wait_for`` 一类的自我超时，压缩能跑多久由模型 provider 自己的
+HTTP/SDK 超时决定。上游超时（``TimeoutError`` / SDK 的 ``*Timeout*`` 异常）会被
+:func:`is_upstream_timeout` 识别出来，与一般失败分开记：只有它才标记 ``timeout``。
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-import os
-import re
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-#: 相对 DATA_DIR 的存储目录：``<DATA_DIR>/chat_history/``
-HISTORY_SUMMARY_DIR_NAME = "chat_history"
-#: 文件名前缀：``history_summary_<安全化的 queue_key>.json``
-FILE_PREFIX = "history_summary"
+from neobot_app.runtime.compact import request_compact
+
 #: 已覆盖身份集合的上限（超出丢最旧的）。
 #:
 #: 安全的原因：覆盖是「从最旧往前」单调推进的，被丢掉的旧身份对应的消息早已被队列
@@ -47,39 +62,46 @@ MIN_SUMMARY_CHARS = 20
 TRUNCATION_MARK = "…"
 
 #: 默认值，与 config/schemas/bot_parts/chat.py 的字段默认一致
-DEFAULT_COMPACTION_THRESHOLD = 500
-DEFAULT_COMPACTION_RATIO = 0.6
+DEFAULT_COMPACTION_KEEP_MESSAGES = 200
 DEFAULT_COMPACTION_TARGET_CHARS = 10000
-#: ratio 的合法区间：0 或 >1 都视为配置错误，回落默认值
-_MAX_RATIO = 1.0
 
-HISTORY_SUMMARY_INSTRUCTIONS = """You maintain the rolling summary of a long chat session for this AI chat assistant. Older messages are dropped from the context window and are only preserved through this summary.
+#: 一次总结尝试的结果状态。``timeout`` 只用于**模型上游自己超时**，不用于本地截止时间。
+SUMMARY_STATUS_OK = "ok"
+SUMMARY_STATUS_TIMEOUT = "timeout"
+SUMMARY_STATUS_FAILED = "failed"
 
-Merge the PREVIOUS SUMMARY (if any) with the NEW MESSAGES into ONE updated summary.
+#: 历史压缩任务的状态机取值（后台异步执行，见 reply/orchestrator_parts/agent_prompt.py）。
+COMPACTION_STATE_IDLE = "idle"
+COMPACTION_STATE_RUNNING = "running"
+COMPACTION_STATE_OK = "ok"
+COMPACTION_STATE_TIMEOUT = "timeout"
+COMPACTION_STATE_FAILED = "failed"
+COMPACTION_STATE_CANCELLED = "cancelled"
+COMPACTION_STATE_SKIPPED = "skipped"
 
-Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section — never drop a section.
+#: 附在共享 ``COMPACT_INSTRUCTIONS`` 之后的 rolling 说明（历史压缩唯一的一段自有规则）。
+#:
+#: 章节结构与标记全部沿用共享指令，这里只补两件共享指令不知道的事：
+#: 1. 这是**滚动**总结 —— 上一份总结要合并进来，不是追加；
+#: 2. 整个输出必须 ≤ target_chars（历史总结是跨管线长期携带的，必须封顶）。
+HISTORY_SUMMARY_RULES = (
+    "This is a ROLLING summary of a long chat session: the earlier messages have already "
+    "been dropped from the context window and survive only through this summary. If a "
+    "PREVIOUS SUMMARY is given above, fold it into the new one (do not append, do not "
+    "restate it word for word) and keep the facts that still matter. Read the sections "
+    "above as chat-oriented buckets: participants, topics and facts, decisions and "
+    "outcomes, open threads, verbatim quotes. Keep every section heading in order and "
+    "write (none) when a section is empty. Output ONLY the summary (no preamble, no code "
+    "fences). The whole output MUST be <= {target_chars} characters."
+)
 
-## Participants
-- [who is in this conversation: names, ids, roles, relationships]
-
-## Topics and Facts
-- [what was discussed: facts, preferences, dates, numbers, plans, recurring jokes]
-
-## Decisions and Outcomes
-- [what was agreed, answered or done, and by whom]
-
-## Open Threads
-- [requests still unfinished, questions still unanswered, things promised]
-
-## Verbatim Quotes
-- [quotes that must survive word-for-word; exact names, paths, commands, ids]
-
-Rules:
-- Preserve exact identifiers, numbers, names, links and quotes; never invent facts.
-- Drop small talk, greetings and repetition; keep everything that changes how the assistant should behave later.
-- The PREVIOUS SUMMARY is already condensed: fold it in, do not just append.
-- Output ONLY the summary (no preamble, no code fences).
-- The whole output MUST be <= {target_chars} characters."""
+#: 超长时附在请求后面的收紧说明（重试一次用）。
+_OVERSHOOT_RULES = (
+    "Your previous answer was {overshoot} characters, over the {target_chars}-character "
+    "limit. Rewrite it more aggressively: keep decisions, facts, names, numbers and open "
+    "threads; drop small talk, repetition and formatting noise. The output MUST be "
+    "<= {target_chars} characters."
+)
 
 
 # ── 记录与存储 ──────────────────────────────────────────────────────
@@ -108,130 +130,77 @@ class HistorySummary:
         """该条目身份是否已被这份总结覆盖（不该再渲染/再压缩）。"""
         return identity in self.covered
 
+
+@dataclass
+class CompactionState:
+    """某会话最近一次后台历史压缩的状态（观测/排查用，不参与决策）。
+
+    状态机：``idle`` → ``running`` → ``ok`` / ``timeout`` / ``failed`` / ``cancelled``；
+    已有任务在跑时再次触发只记 ``skipped``（单飞），不改变在跑任务的状态。
+    """
+
+    queue_key: str
+    state: str = COMPACTION_STATE_IDLE
+    #: 本次要压缩的条目数
+    candidates: int = 0
+    #: 被总结覆盖的条目总数（成功时才有）
+    covered: int = 0
+    #: 新总结的字符数（成功时才有）
+    summary_chars: int = 0
+    #: 失败/超时的原因（成功时为空）
+    error: str = ""
+    #: 任务开始 / 结束的 epoch 秒
+    started_at: float = 0.0
+    finished_at: float = 0.0
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "queue_key": self.queue_key,
-            "summary": self.summary,
-            "covered_keys": list(self.covered_keys),
-            "max_covered_message_id": self.max_covered_message_id,
-            "covered_count": self.covered_count,
-            "updated_at": self.updated_at,
+            "state": self.state,
+            "candidates": self.candidates,
+            "covered": self.covered,
+            "summary_chars": self.summary_chars,
+            "error": self.error,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
         }
-
-    @classmethod
-    def from_dict(cls, payload: Any, *, queue_key: str) -> "HistorySummary | None":
-        if not isinstance(payload, dict):
-            return None
-        summary = payload.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
-            return None
-        raw_keys = payload.get("covered_keys")
-        covered_keys = tuple(
-            str(item) for item in raw_keys if isinstance(item, str)
-        ) if isinstance(raw_keys, list) else ()
-        max_id = payload.get("max_covered_message_id")
-        if not isinstance(max_id, int) or isinstance(max_id, bool):
-            max_id = None
-        count = payload.get("covered_count")
-        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
-            count = len(covered_keys)
-        updated_at = payload.get("updated_at")
-        if not isinstance(updated_at, (int, float)) or isinstance(updated_at, bool):
-            updated_at = 0.0
-        return cls(
-            queue_key=str(payload.get("queue_key") or queue_key),
-            summary=summary.strip(),
-            covered_keys=covered_keys,
-            max_covered_message_id=max_id,
-            covered_count=count,
-            updated_at=float(updated_at),
-        )
-
-
-def safe_queue_stem(queue_key: str) -> str:
-    """把 queue_key 变成安全的文件名主干（可读前缀 + 哈希后缀）。
-
-    群号/openid 都可能是任意字符串（官方通道 openid 含 ``-`` 与大小写字母），
-    既要防止路径穿越（``..`` / ``/``），也要避免两个不同 key 撞名，所以主体只留
-    ``[0-9A-Za-z._-]``，再拼一段 sha256 前缀保证唯一。
-    """
-    text = str(queue_key or "")
-    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-    cleaned = re.sub(r"[^0-9A-Za-z._-]+", "_", text).strip("._-")[:40] or "queue"
-    return f"{cleaned}-{digest}"
 
 
 class HistorySummaryStore:
-    """按 queue_key 落盘的历史总结存储（JSON，原子写，读取全程容错）。
+    """按 queue_key 的**纯内存**历史总结存储。
 
-    ``root`` 不传时用 ``<DATA_DIR>/chat_history``（延迟解析：避免导入期就确定路径，
-    测试可以直接注入 ``tmp_path`` 隔离）。
+    没有文件、没有 ``os.replace``、没有目录 —— 压缩结果不存盘：进程一退就全丢
+    （重启后从零累积），这是设计要求而不是缺陷。实例本身是进程级的（编排器持有
+    一个），所以「重启」= 新进程 = 空存储。
     """
 
-    def __init__(self, root: Path | str | None = None) -> None:
-        self._root = Path(root) if root is not None else None
-
-    @property
-    def root(self) -> Path:
-        if self._root is not None:
-            return self._root
-        # 延迟解析并走 get_data_dir()：正常部署即 DATA_DIR，测试用 NEOBOT_DATA_DIR
-        # 就能整体隔离，不会把总结写进真实数据目录。
-        from neobot_app.core.paths import get_data_dir
-
-        return Path(get_data_dir()) / HISTORY_SUMMARY_DIR_NAME
-
-    def path_for(self, queue_key: str) -> Path:
-        return self.root / f"{FILE_PREFIX}_{safe_queue_stem(queue_key)}.json"
+    def __init__(self) -> None:
+        self._records: dict[str, HistorySummary] = {}
 
     def load(self, queue_key: str) -> HistorySummary | None:
-        """读取该会话的历史总结；不存在/损坏/字段不合法一律返回 None（不抛异常）。"""
-        if not str(queue_key or ""):
+        """读取该会话当前的历史总结；没有就返回 None（不抛异常）。"""
+        key = str(queue_key or "")
+        if not key:
             return None
-        path = self.path_for(queue_key)
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except OSError:
-            return None
-        try:
-            payload = json.loads(raw)
-        except (ValueError, TypeError):
-            return None
-        record = HistorySummary.from_dict(payload, queue_key=queue_key)
-        if record is None:
-            return None
-        # 文件里的 queue_key 以文件名为准，避免手工改坏文件后串会话
-        record.queue_key = str(queue_key)
-        return record
+        return self._records.get(key)
 
     def save(self, record: HistorySummary) -> bool:
-        """原子写入（同目录临时文件 + os.replace）；失败返回 False，不抛异常。"""
-        if not str(record.queue_key or "") or not record.summary.strip():
+        """写入内存（覆盖同名 key）；空 summary 拒绝写入，返回 False。"""
+        key = str(getattr(record, "queue_key", "") or "")
+        if not key or not str(record.summary or "").strip():
             return False
-        path = self.path_for(record.queue_key)
-        temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temp.write_text(
-                json.dumps(record.to_dict(), ensure_ascii=False, indent=1),
-                encoding="utf-8",
-            )
-            os.replace(temp, path)
-        except OSError:
-            try:
-                temp.unlink()
-            except OSError:
-                pass
-            return False
+        self._records[key] = record
         return True
 
     def delete(self, queue_key: str) -> bool:
-        path = self.path_for(queue_key)
-        try:
-            path.unlink()
-        except OSError:
-            return False
-        return True
+        return self._records.pop(str(queue_key or ""), None) is not None
+
+    def clear(self) -> None:
+        """清空全部会话的总结（测试/关停用）。"""
+        self._records.clear()
+
+    def keys(self) -> tuple[str, ...]:
+        return tuple(self._records)
 
 
 # ── 触发与切分 ──────────────────────────────────────────────────────
@@ -239,27 +208,19 @@ class HistorySummaryStore:
 
 @dataclass(frozen=True)
 class HistoryCompactionPlan:
-    """本轮压缩决策：是否触发、压最早的多少条。"""
+    """本轮压缩决策：是否触发、压最早的多少条、保留最近多少条原文。"""
 
     triggered: bool = False
     compress_count: int = 0
     total: int = 0
+    keep_recent: int = DEFAULT_COMPACTION_KEEP_MESSAGES
 
 
-def normalize_ratio(ratio: Any) -> float:
-    """ratio 合法性：只接受 (0, 1] 的数值，其余回落默认 0.6。"""
-    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)):
-        return DEFAULT_COMPACTION_RATIO
-    value = float(ratio)
-    if not (0.0 < value <= _MAX_RATIO):
-        return DEFAULT_COMPACTION_RATIO
-    return value
-
-
-def normalize_threshold(threshold: Any) -> int:
-    if isinstance(threshold, bool) or not isinstance(threshold, int):
-        return DEFAULT_COMPACTION_THRESHOLD
-    return threshold if threshold > 0 else DEFAULT_COMPACTION_THRESHOLD
+def normalize_keep_messages(value: Any) -> int:
+    """保留条数的合法性：只接受正整数，其余（0/负数/非数值）回落默认 200。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return DEFAULT_COMPACTION_KEEP_MESSAGES
+    return value if value > 0 else DEFAULT_COMPACTION_KEEP_MESSAGES
 
 
 def normalize_target_chars(target_chars: Any) -> int:
@@ -271,33 +232,27 @@ def normalize_target_chars(target_chars: Any) -> int:
 def plan_history_compaction(
     *,
     total: int,
-    ratio: Any = DEFAULT_COMPACTION_RATIO,
-    threshold: Any = DEFAULT_COMPACTION_THRESHOLD,
-    eviction_pending: bool = False,
+    keep_recent: Any = DEFAULT_COMPACTION_KEEP_MESSAGES,
 ) -> HistoryCompactionPlan:
     """决定本轮压缩多少条。
 
-    ``total`` 是「还没被总结覆盖」的候选条目数（队列淘汰缓冲 + 队列窗口）。
-    触发条件（满足任一）：
+    ``total`` 是该会话消息流里**还没被总结覆盖**的条目数（队列淘汰缓冲 + 队列窗口）。
 
-    - ``total`` 超过阈值（默认 500）；
-    - 队列已经发生过淘汰（``eviction_pending``）—— 队列窗口比阈值小是常态（默认 200），
-      这时「淘汰」就是「消息量已经超过上下文限制」的信号。
-
-    触发后压最早的 ``ratio``（默认 60%），剩下的照常渲染。
+    - ``total <= keep_recent`` → **不触发**：最近 keep_recent 条（默认 200）保留原文；
+    - ``total > keep_recent`` → 压掉 ``total - keep_recent`` 条（最早的那些），
+      最近 keep_recent 条照常渲染。
     """
     count_total = max(0, int(total))
-    if count_total <= 0:
-        return HistoryCompactionPlan(triggered=False, compress_count=0, total=count_total)
-    effective_ratio = normalize_ratio(ratio)
-    effective_threshold = normalize_threshold(threshold)
-    if count_total <= effective_threshold and not eviction_pending:
-        return HistoryCompactionPlan(triggered=False, compress_count=0, total=count_total)
-    # +1e-9 修浮点误差：0.6*35 = 20.999999999999996 应得 21 而不是 20
-    compress_count = int(count_total * effective_ratio + 1e-9)
-    compress_count = min(max(1, compress_count), count_total)
+    keep = normalize_keep_messages(keep_recent)
+    if count_total <= keep:
+        return HistoryCompactionPlan(
+            triggered=False, compress_count=0, total=count_total, keep_recent=keep
+        )
     return HistoryCompactionPlan(
-        triggered=True, compress_count=compress_count, total=count_total
+        triggered=True,
+        compress_count=count_total - keep,
+        total=count_total,
+        keep_recent=keep,
     )
 
 
@@ -342,57 +297,107 @@ def truncate_to_budget(text: str, budget: int) -> str:
     return value[: limit - len(TRUNCATION_MARK)].rstrip() + TRUNCATION_MARK
 
 
-def _build_summary_request(
-    *, previous: str, transcript: str, target_chars: int, overshoot: int = 0
-) -> list[dict[str, str]]:
-    parts: list[str] = []
-    if previous:
-        parts.append(f"PREVIOUS SUMMARY (merge it in, do not restate it):\n{previous}")
-    parts.append(f"NEW MESSAGES:\n{transcript}")
-    parts.append(HISTORY_SUMMARY_INSTRUCTIONS.replace("{target_chars}", str(target_chars)))
-    if overshoot:
-        parts.append(
-            f"Your previous answer was {overshoot} characters, over the "
-            f"{target_chars}-character limit. Rewrite it more aggressively: keep "
-            "decisions, facts, names, numbers and open threads; drop small talk, "
-            f"repetition and formatting noise. The output MUST be <= {target_chars} "
-            "characters."
-        )
-    return [
-        {"role": "system", "content": "You keep the rolling chat history summary for NeoBot."},
-        {"role": "user", "content": "\n\n---\n".join(parts)},
-    ]
+def _previous_summary_block(previous: str) -> str:
+    return f"PREVIOUS SUMMARY (fold it into the new one):\n{previous}"
 
 
-async def _call_provider(provider: Any, messages: list[dict[str, str]], timeout: float) -> str | None:
-    """调用一次主 provider 取总结正文；任何异常/畸形响应都返回 None。"""
+def is_upstream_timeout(exc: BaseException | None) -> bool:
+    """异常是否来自「模型上游自己的超时」。
+
+    本模块**不设任何截止时间**（没有 ``asyncio.wait_for``）：压缩跑多久由 provider
+    自己的 HTTP / SDK 超时决定。这里只负责把那种超时与一般失败区分开：内建
+    ``TimeoutError``（3.11+ 起 ``asyncio.TimeoutError`` 就是它的别名）与 provider
+    SDK 的 ``*Timeout*`` 异常（httpx.TimeoutException、APITimeoutError 等）都算。
+    """
+    if exc is None:
+        return False
+    if isinstance(exc, TimeoutError):
+        return True
+    return any("timeout" in cls.__name__.lower() for cls in type(exc).__mro__)
+
+
+@dataclass(frozen=True)
+class SummaryOutcome:
+    """一次历史总结尝试的结果：正文（成功才有）+ 状态 + 错误描述。"""
+
+    summary: str | None = None
+    status: str = SUMMARY_STATUS_FAILED
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.summary is not None
+
+    @property
+    def timed_out(self) -> bool:
+        return self.status == SUMMARY_STATUS_TIMEOUT
+
+
+def _failure_outcome(
+    reason: str, exc: BaseException | None = None
+) -> SummaryOutcome:
+    status = (
+        SUMMARY_STATUS_TIMEOUT if is_upstream_timeout(exc) else SUMMARY_STATUS_FAILED
+    )
+    return SummaryOutcome(status=status, error=reason)
+
+
+async def summarize_history_attempt(
+    provider: Any,
+    *,
+    transcript: str,
+    previous_summary: str = "",
+    target_chars: int = DEFAULT_COMPACTION_TARGET_CHARS,
+) -> SummaryOutcome:
+    """把「新消息 + 旧总结」压成一份 ≤ ``target_chars`` 的滚动总结。
+
+    压缩指令与 provider 调用全部走 ``runtime/compact.py`` 的共享链路
+    （``COMPACT_INSTRUCTIONS`` + ``request_compact``），这里只附加 rolling 说明与
+    长度预算。
+
+    返回 :class:`SummaryOutcome`：成功时 ``summary`` 为正文、``status="ok"``；
+    上游超时 ``status="timeout"``；其余失败（provider 不可用 / 抛错 / 空内容 /
+    内容过短）``status="failed"``。失败时 ``summary`` 一律为 None —— 调用方据此
+    保留旧总结、照常渲染消息，绝不因压缩失败而丢消息。
+
+    超长处理：先带上「你上次输出超了 N 字」重试一次，仍超长就硬截断到预算内，
+    因此成功返回的长度保证 ``<= target_chars``。
+    """
+    source = str(transcript or "").strip()
+    budget = normalize_target_chars(target_chars)
+    if not source:
+        return _failure_outcome("empty transcript")
     if provider is None or not callable(getattr(provider, "chat", None)):
-        return None
-    import asyncio
-
-    try:
-        response = await asyncio.wait_for(provider.chat(messages), timeout=max(1.0, float(timeout)))
-    except Exception:
-        return None
-    if not isinstance(response, dict):
-        return None
-    content = response.get("content")
-    if not isinstance(content, str):
-        return None
-    return _strip_code_fence(content)
-
-
-def _strip_code_fence(text: str) -> str:
-    candidate = str(text or "").strip()
-    fence = chr(96) * 3
-    if not candidate.startswith(fence):
-        return candidate
-    lines = candidate.splitlines()
-    if lines and lines[0].startswith(fence):
-        lines = lines[1:]
-    if lines and lines[-1].strip() == fence:
-        lines = lines[:-1]
-    return "\n".join(lines).strip()
+        return _failure_outcome("provider unavailable")
+    previous = str(previous_summary or "").strip()
+    rules = HISTORY_SUMMARY_RULES.replace("{target_chars}", str(budget))
+    outcome = await request_compact(
+        provider,
+        transcript=source,
+        preamble=_previous_summary_block(previous) if previous else "",
+        extra_rules=rules,
+    )
+    candidate = outcome.text
+    if candidate is None:
+        return _failure_outcome(outcome.reason or "empty response", outcome.error)
+    if len(candidate) > budget:
+        retry = await request_compact(
+            provider,
+            transcript=source,
+            preamble=_previous_summary_block(previous) if previous else "",
+            extra_rules=(
+                f"{rules}\n\n"
+                + _OVERSHOOT_RULES.replace(
+                    "{overshoot}", str(len(candidate))
+                ).replace("{target_chars}", str(budget))
+            ),
+        )
+        if retry.text:
+            candidate = retry.text
+    candidate = truncate_to_budget(candidate, budget)
+    if len(candidate) < MIN_SUMMARY_CHARS:
+        return _failure_outcome("summary too short")
+    return SummaryOutcome(summary=candidate, status=SUMMARY_STATUS_OK)
 
 
 async def summarize_history(
@@ -401,41 +406,16 @@ async def summarize_history(
     transcript: str,
     previous_summary: str = "",
     target_chars: int = DEFAULT_COMPACTION_TARGET_CHARS,
-    timeout: float = 90.0,
 ) -> str | None:
-    """把「新消息 + 旧总结」压成一份 ≤ ``target_chars`` 的滚动总结。
-
-    失败（provider 不可用 / 抛异常 / 空内容 / 无有效内容）返回 None —— 调用方据此
-    保留旧总结、照常渲染消息，绝不因压缩失败而丢消息或阻塞回复。
-
-    超长处理：先带上「你上次输出超了 N 字」重试一次，仍超长就硬截断到预算内，
-    因此返回值的长度保证 ``<= target_chars``。
-    """
-    source = str(transcript or "").strip()
-    budget = normalize_target_chars(target_chars)
-    if not source:
-        return None
-    previous = str(previous_summary or "").strip()
-    request = _build_summary_request(
-        previous=previous, transcript=source, target_chars=budget
+    """只要正文的简写：失败（含上游超时）返回 None，细节用
+    :func:`summarize_history_attempt`。"""
+    outcome = await summarize_history_attempt(
+        provider,
+        transcript=transcript,
+        previous_summary=previous_summary,
+        target_chars=target_chars,
     )
-    candidate = await _call_provider(provider, request, timeout)
-    if candidate is None:
-        return None
-    if len(candidate) > budget:
-        retry = _build_summary_request(
-            previous=previous,
-            transcript=source,
-            target_chars=budget,
-            overshoot=len(candidate),
-        )
-        retried = await _call_provider(provider, retry, timeout)
-        if retried:
-            candidate = retried
-    candidate = truncate_to_budget(candidate, budget)
-    if len(candidate) < MIN_SUMMARY_CHARS:
-        return None
-    return candidate
+    return outcome.summary
 
 
 def build_record(
@@ -447,7 +427,7 @@ def build_record(
     covered_count: int,
     now: float | None = None,
 ) -> HistorySummary:
-    """构造一条要落盘的总结记录（时间戳默认当前时间）。"""
+    """构造一份要写进内存的总结记录（时间戳默认当前时间）。"""
     stamped = time.time() if now is None else float(now)
     return HistorySummary(
         queue_key=str(queue_key),
@@ -460,25 +440,34 @@ def build_record(
 
 
 __all__ = [
-    "DEFAULT_COMPACTION_RATIO",
+    "COMPACTION_STATE_CANCELLED",
+    "COMPACTION_STATE_FAILED",
+    "COMPACTION_STATE_IDLE",
+    "COMPACTION_STATE_OK",
+    "COMPACTION_STATE_RUNNING",
+    "COMPACTION_STATE_SKIPPED",
+    "COMPACTION_STATE_TIMEOUT",
+    "DEFAULT_COMPACTION_KEEP_MESSAGES",
     "DEFAULT_COMPACTION_TARGET_CHARS",
-    "DEFAULT_COMPACTION_THRESHOLD",
-    "FILE_PREFIX",
-    "HISTORY_SUMMARY_DIR_NAME",
-    "HISTORY_SUMMARY_INSTRUCTIONS",
+    "HISTORY_SUMMARY_RULES",
     "MAX_COVERED_KEYS",
     "MIN_SUMMARY_CHARS",
+    "SUMMARY_STATUS_FAILED",
+    "SUMMARY_STATUS_OK",
+    "SUMMARY_STATUS_TIMEOUT",
+    "CompactionState",
     "HistoryCompactionPlan",
     "HistorySummary",
     "HistorySummaryStore",
+    "SummaryOutcome",
     "build_record",
+    "is_upstream_timeout",
     "max_message_id",
     "merge_covered_keys",
-    "normalize_ratio",
+    "normalize_keep_messages",
     "normalize_target_chars",
-    "normalize_threshold",
     "plan_history_compaction",
-    "safe_queue_stem",
     "summarize_history",
+    "summarize_history_attempt",
     "truncate_to_budget",
 ]

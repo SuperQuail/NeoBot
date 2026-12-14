@@ -15,6 +15,8 @@ from neobot_app.user_identity import (
     trusted_qq_for_user,
 )
 
+from ._helpers import bot_config, text_message
+
 BOT = 88888
 SUPER = 10000
 SUB = 30000
@@ -23,17 +25,11 @@ REAL_QQ = 123456789
 
 
 def _config():
-    return SimpleNamespace(
-        chat=SimpleNamespace(admin_accounts=[SUPER], sub_admin_accounts=[SUB]),
-        bot=SimpleNamespace(account=BOT),
-    )
+    return bot_config(admin=[SUPER], sub=[SUB])
 
 
 def _message(text: str, *, user_id: int, at_qqs: list[int]):
-    segments = [{"type": "text", "data": {"text": text}}]
-    for qq in at_qqs:
-        segments.append({"type": "at", "data": {"qq": str(qq)}})
-    return SimpleNamespace(user_id=user_id, message=segments)
+    return text_message(text, user_id=user_id, at_qqs=at_qqs)
 
 
 SYNTHETIC_ADMIN = 9000000000010
@@ -47,12 +43,7 @@ def _service(sent: list[tuple], config=None):
 
 
 def _synthetic_admin_config():
-    return SimpleNamespace(
-        chat=SimpleNamespace(
-            admin_accounts=[SUPER], sub_admin_accounts=[SYNTHETIC_ADMIN]
-        ),
-        bot=SimpleNamespace(account=BOT),
-    )
+    return bot_config(admin=[SUPER], sub=[SYNTHETIC_ADMIN])
 
 
 @pytest.fixture(autouse=True)

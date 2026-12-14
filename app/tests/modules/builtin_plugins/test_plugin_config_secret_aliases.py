@@ -48,50 +48,63 @@ def _credential(kind, naming, value):
 
 
 @pytest.mark.parametrize("kind", ["alias", "validation_alias", "choices", "path"])
-@pytest.mark.parametrize("naming", ["canonical", "alias"])
-@pytest.mark.parametrize("running", [True, False])
-async def test_http_alias_secrets_survive_placeholder_saves(tmp_path, monkeypatch, kind, naming, running):
+async def test_http_alias_secrets_survive_placeholder_saves(tmp_path, monkeypatch, kind):
+    """同一种别名写法下，canonical/alias 两种落盘命名 × 运行/停用插件共用一个面板实例。
+
+    安全断言（响应体不含真实密钥、占位符回写保留原值）逐组合执行，只是不再每个
+    组合各起一个面板服务。
+    """
     model = _model(kind)
     plugin = Plugin("demo", config=model)
     contract = plugin.surface.describe(plugin)
-    defaults = {
-        "nested": _credential(kind, naming, "synthetic-alias-default-private"),
-        "rows": [_credential(kind, naming, "synthetic-alias-list-private")],
-        "accounts": {"main": _credential(kind, naming, "synthetic-alias-dict-private")},
-        "interval": 60,
-    }
-    assert model.model_validate(defaults).nested.value == "synthetic-alias-default-private"
     server, control, base, _ = await _start_panel(tmp_path)
-    monkeypatch.setattr(control, "plugin_config_defaults", lambda name: defaults)
-    monkeypatch.setattr(control, "config_model", lambda name: model if running else None)
-    monkeypatch.setattr(control, "surface", lambda name: {"available": running, "contract": contract}, raising=False)
     path = control.plugin_config_path("demo")
-    stored = {**defaults, "nested": _credential(kind, naming, "synthetic-alias-stored-private")}
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(tomlkit.dumps(stored), encoding="utf-8")
     try:
         token, csrf = await _login(base)
         headers = {"X-Token": token, "X-CSRF-Token": csrf}
         async with httpx.AsyncClient(trust_env=False) as client:
-            read = await client.get(base + "/api/plugins/demo/config", headers=headers)
-            assert read.status_code == 200, read.text
-            assert "synthetic-alias-" not in read.text
-            document = read.json()
-            assert document["source_available"] is False
-            assert document["source"] == ""
-            submitted = document["config"]
-            assert SECRET_PLACEHOLDER in json.dumps(submitted, ensure_ascii=False)
-            submitted["interval"] = 30
-            saved = await client.post(
-                base + "/api/plugins/demo/config",
-                headers=headers,
-                json={"config": submitted, "revision": document["revision"]},
-            )
-            assert saved.status_code == 200, saved.text
-            assert "synthetic-alias-" not in saved.text
-            actual = tomllib.loads(path.read_text(encoding="utf-8"))
-            assert actual == {**stored, "interval": 30}
-            assert model.model_validate(actual).nested.value == "synthetic-alias-stored-private"
+            for naming in ("canonical", "alias"):
+                for running in (True, False):
+                    defaults = {
+                        "nested": _credential(kind, naming, "synthetic-alias-default-private"),
+                        "rows": [_credential(kind, naming, "synthetic-alias-list-private")],
+                        "accounts": {"main": _credential(kind, naming, "synthetic-alias-dict-private")},
+                        "interval": 60,
+                    }
+                    assert model.model_validate(defaults).nested.value == "synthetic-alias-default-private"
+                    monkeypatch.setattr(control, "plugin_config_defaults", lambda name, value=defaults: value)
+                    monkeypatch.setattr(
+                        control, "config_model", lambda name, model=model, up=running: model if up else None
+                    )
+                    monkeypatch.setattr(
+                        control,
+                        "surface",
+                        lambda name, up=running, c=contract: {"available": up, "contract": c},
+                        raising=False,
+                    )
+                    stored = {**defaults, "nested": _credential(kind, naming, "synthetic-alias-stored-private")}
+                    path.write_text(tomlkit.dumps(stored), encoding="utf-8")
+
+                    read = await client.get(base + "/api/plugins/demo/config", headers=headers)
+                    assert read.status_code == 200, (naming, running, read.text)
+                    assert "synthetic-alias-" not in read.text
+                    document = read.json()
+                    assert document["source_available"] is False
+                    assert document["source"] == ""
+                    submitted = document["config"]
+                    assert SECRET_PLACEHOLDER in json.dumps(submitted, ensure_ascii=False)
+                    submitted["interval"] = 30
+                    saved = await client.post(
+                        base + "/api/plugins/demo/config",
+                        headers=headers,
+                        json={"config": submitted, "revision": document["revision"]},
+                    )
+                    assert saved.status_code == 200, (naming, running, saved.text)
+                    assert "synthetic-alias-" not in saved.text
+                    actual = tomllib.loads(path.read_text(encoding="utf-8"))
+                    assert actual == {**stored, "interval": 30}
+                    assert model.model_validate(actual).nested.value == "synthetic-alias-stored-private"
     finally:
         await server.stop()
 

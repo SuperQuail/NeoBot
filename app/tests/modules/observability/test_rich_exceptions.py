@@ -1,28 +1,16 @@
 from __future__ import annotations
 
 import io
-import logging
 import sys
 import threading
 from types import SimpleNamespace
 
 import loguru
-import pytest
 from rich.console import Console
 
 from neobot_app.observability import log_console, log_exceptions
 from neobot_app.observability.log_console import RichConsoleSink
 from neobot_app.observability.logging import configure_loguru
-
-
-@pytest.fixture(autouse=True)
-def isolated_logging():
-    root = logging.getLogger()
-    handlers, level = list(root.handlers), root.level
-    yield
-    loguru.logger.remove()
-    loguru.logger.configure(patcher=None, extra={})
-    root.handlers, root.level = handlers, level
 
 
 def test_logged_exception_uses_rich_call_chain_without_source_or_locals():

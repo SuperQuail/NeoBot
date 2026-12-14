@@ -204,25 +204,6 @@ class SettingsMixin:
             return False
         chat = getattr(self._config, "chat", None)
         return bool(getattr(chat, "inject_member_archives", _chat_default("inject_member_archives")))
-    def _cost_pipeline_enabled(self) -> bool:
-        """成本缓存计算是否启用。
-
-        只管「缓存/成本统计」（ObservabilityMixin 的记账），**不再影响管线寿命**：
-        成本续用（缓存命中后续用管线）已随「按次数销毁」一起废弃。
-        """
-        if self._config is None:
-            return False
-        chat = getattr(self._config, "chat", None)
-        enabled = bool(getattr(chat, "cost_pipeline_enabled", _chat_default("cost_pipeline_enabled")))
-        return enabled and self._cache_calculator is not None
-    def _get_cost_pipeline_threshold(self) -> int:
-        """已废弃：成本续用预算随「按次数销毁」一起废弃，管线寿命不再受它影响。"""
-        if self._config is not None:
-            chat = getattr(self._config, "chat", None)
-            val = getattr(chat, "cost_pipeline_threshold", None)
-            if isinstance(val, int) and val >= 0:
-                return val
-        return _chat_default("cost_pipeline_threshold")
     def _get_long_reply_fallback_template(self) -> str:
         return raw_text("long_reply_fallback", store=self._prompt_store)
     def _get_long_reply_max_length(self) -> int:
@@ -243,16 +224,6 @@ class SettingsMixin:
         chat = getattr(self._config, "chat", None)
         value = getattr(chat, "enable_ai_reply_regenerate_on_length_limit", True)
         return bool(value)
-    def _get_group_chat_reply_lifespan(self) -> int:
-        """已废弃：管线不再按回复次数销毁，只按挂起静默超时重建。
-
-        值仍然读出来（字段保留兼容旧配置），但不再影响管线寿命。
-        """
-        if self._config is not None:
-            val = getattr(self._config.chat, "group_chat_reply_lifespan", None)
-            if isinstance(val, int) and val >= 0:
-                return val
-        return _chat_default("group_chat_reply_lifespan")
     def _get_group_chat_suspend_wait_seconds(self) -> int:
         """群聊挂起静默时长（秒）：静默超过它就销毁管线，下次消息重建。默认 4 小时。"""
         if self._config is not None:

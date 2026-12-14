@@ -63,9 +63,8 @@ class AgentLoopMixin:
             max_iterations,
             is_private,
             is_group,
-            # 兼容另一个代理正在改 `_agent_prepare_loop_state`：管线寿命与成本续用
-            # 预算已废弃，这里用星号吃掉它们（字段增删都不影响解包）。
-            *_retired_lifespan,
+            # 管线寿命与成本续用预算已废弃（配置键也已删除，见 0.11.7 迁移）：
+            # 管线只按挂起静默超时重建，这里不再有寿命相关的返回值。
             rendered_user_ids,
             compressed_tool_call_ids,
             tool_name_by_call_id,

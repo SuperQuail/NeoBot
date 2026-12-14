@@ -11,7 +11,6 @@ from neobot_app.reply.sender import ReplySender
 
 if TYPE_CHECKING:
     from neobot_adapter import OneBotAdapter
-    from neobot_app.cache import CacheCalculator
     from neobot_app.config.schemas.bot import BotConfig
     from neobot_app.core.file_server import FileServer
     from neobot_app.emoji.service import EmojiService
@@ -122,7 +121,6 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         skills_registry: Any = None,
         prompt_store: PromptStore | None = None,
         flow_registry: Any = None,
-        cache_calculator: CacheCalculator | None = None,
         credential_manager: Any = None,
         config_update_callback: Any = None,
         sleep_service: Any = None,
@@ -137,7 +135,6 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         self._prompt_store = prompt_store
         #: 聊天流快照登记处（面板只读视图）；None 时全部记录调用直接跳过
         self._flow_registry = flow_registry
-        self._cache_calculator = cache_calculator
         self._provider = provider
         self._group_queue = group_message_queue
         self._friend_queue = friend_message_queue
