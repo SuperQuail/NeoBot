@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from neobot_app.bot_accounts import bot_account_for_event
 from neobot_app.message.queue import SelfSentToolCall
 from neobot_app.reply.vision_context import labelled_tool_images
-from ._runtime import asyncio
 from .tool_text import (
     _MAX_TOOL_LOG_CHARS,
     _TOOL_FAILURE_HINT_AFTER,
@@ -108,18 +107,8 @@ class AgentToolExecMixin:
         raw_result: object | None = None
         safe_result: str | None = None
         tool_error: str | None = None
-        remaining: float | None = None
         tool_failure_key = self._tool_failure_key(name, args)
         try:
-            remaining = silent_remaining()
-            tool_timeout = (
-                max(0.1, remaining)
-                if remaining is not None
-                else max(
-                    self._get_model_response_timeout_seconds(event),
-                    wait_extra_seconds + self._get_dependency_timeout_seconds(),
-                )
-            )
             if not reply_toolset.executor.is_tool_authorized(name):
                 result = reply_toolset.executor.authorization_error(name)
             else:
@@ -131,7 +120,6 @@ class AgentToolExecMixin:
                     tool_name=name,
                     # 保持可变原始参数供 before 钩子注入/改写工具调用
                     tool_args=args,
-                    timeout_seconds=tool_timeout,
                 )
                 name = str(before_tool.payload.get("tool_name", name))
                 args = _parse_tool_args(before_tool.payload.get("tool_args", args))
@@ -156,25 +144,15 @@ class AgentToolExecMixin:
                         )
                     )
                 reset_silent_deadline(wait_extra_seconds)
-                remaining = silent_remaining()
-                tool_timeout = (
-                    max(0.1, remaining)
-                    if remaining is not None
-                    else max(
-                        self._get_model_response_timeout_seconds(event),
-                        wait_extra_seconds + self._get_dependency_timeout_seconds(),
-                    )
-                )
                 tool_failure_key = self._tool_failure_key(name, args)
                 if not reply_toolset.executor.is_tool_authorized(name):
                     result = reply_toolset.executor.authorization_error(name)
                 elif before_tool.consumed:
                     result = before_tool.result
                 else:
-                    result = await asyncio.wait_for(
-                        reply_toolset.executor.execute(name, args),
-                        timeout=tool_timeout,
-                    )
+                    # 工具不设超时：耗时取决于依赖（模型/图片下载/进程）而不可预知，
+                    # 掐断会把可恢复的等待变成失败。模型调用超时仍在适配层保留。
+                    result = await reply_toolset.executor.execute(name, args)
             after_tool = await self._emit_runtime_event(
                 "tool.call.after",
                 event,
@@ -205,29 +183,6 @@ class AgentToolExecMixin:
             raw_result = result
             safe_result = _redacted_tool_text(result, _MAX_TOOL_LOG_CHARS)
             result = _bounded_tool_text(result)
-        except asyncio.TimeoutError:
-            tool_error = f"工具 {name} 执行超时（已等待 {tool_timeout:.1f} 秒）"
-            self._logger.warning(
-                "工具执行超时",
-                event="tool.failed",
-                chat_flow_id=(
-                    f"{event.conversation_ref.kind}:{queue_key}" if event.conversation_ref else queue_key
-                ),
-                event_id=event.event_id,
-                queue_key=queue_key,
-                tool=name,
-                timeout_seconds=tool_timeout,
-            )
-            await self._emit_runtime_event(
-                "tool.call.after",
-                event,
-                queue_key=queue_key,
-                iteration=iteration + 1,
-                tool_name=name,
-                tool_args=safe_args,
-                tool_error=tool_error,
-                timed_out=True,
-            )
         except SpeechBlocked:
             raise
         except Exception as tool_exc:
@@ -409,7 +364,10 @@ class AgentToolExecMixin:
                 return bool(dirty()) if callable(dirty) else False
 
         executor = _OrchestratorExecutor()
-        executor_bridge = AgnoToolBridge(executor)
+        # 执行器可以声明哪些工具需要人工确认；未声明时保持全部直通。
+        approval = getattr(inner, "approval_required_tools", None)
+        approval_required = frozenset(approval()) if callable(approval) else None
+        executor_bridge = AgnoToolBridge(executor, approval_required=approval_required)
         return executor_bridge
 
     async def _dispatch_unhandled_tool_calls(
@@ -523,6 +481,9 @@ class AgentToolExecMixin:
             image_parts=image_parts,
         )
         messages.extend(message for message in batch if message.get("role") == "tool")
+        commit_reviews = getattr(reply_toolset.executor, "commit_emoji_reviews", None)
+        if callable(commit_reviews):
+            commit_reviews()
         return image_parts
 
     def _record_tool_call_history(

@@ -367,7 +367,6 @@ class _OfficialToolsMixin:
         self._official_markdown_sent = True
         if at_everyone:
             _remember_at_everyone(conversation_id)
-        self._ai_check_pending = False
         payload: dict = {"ok": True, "sent_count": 1, "summary": "已发送 1 条官方 Markdown 消息"}
         if neutralized:
             payload["neutralized"] = neutralized

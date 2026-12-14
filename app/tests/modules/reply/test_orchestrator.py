@@ -1979,15 +1979,17 @@ async def test_silent_heartbeat_is_restored_after_agent_exception():
         await orch.shutdown()
 
 
-async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
+async def test_tool_exception_emits_after_event_with_safe_diagnostics(
     monkeypatch,
 ):
+    """工具不再设超时：异常路径同样必须发出 tool.call.after，且参数脱敏。"""
     import neobot_app.reply.tools as tools_module
     from neobot_contracts.ports.runtime_event import RuntimeEnvelope
 
-    class _TimeoutExecutor:
+    class _FailingExecutor:
         async def execute(self, name, args):
-            await asyncio.Event().wait()
+            # 用密钥形态触发脱敏；异常原文里的凭据不能进入回给模型的文案。
+            raise RuntimeError("boom token=timeout-secret")
 
         async def close(self):
             pass
@@ -2003,15 +2005,15 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
 
     class _Toolset:
         def __init__(self) -> None:
-            self.executor = _TimeoutExecutor()
+            self.executor = _FailingExecutor()
 
         def definitions(self):
             return [
                 {
                     "type": "function",
                     "function": {
-                        "name": "slow_tool",
-                        "description": "slow",
+                        "name": "failing_tool",
+                        "description": "always fails",
                         "parameters": {"type": "object"},
                     },
                 }
@@ -2019,13 +2021,13 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
 
     class _Events:
         def __init__(self) -> None:
-            self.timeouts: list[dict] = []
+            self.failures: list[dict] = []
 
         async def dispatch_envelope(self, envelope: RuntimeEnvelope) -> RuntimeEnvelope:
             if envelope.stage == "tool.call.after" and envelope.payload.get(
-                "timed_out"
+                "tool_error"
             ):
-                self.timeouts.append(dict(envelope.payload))
+                self.failures.append(dict(envelope.payload))
             return envelope
 
     monkeypatch.setattr(
@@ -2042,7 +2044,7 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
                         "id": "slow",
                         "type": "function",
                         "function": {
-                            "name": "slow_tool",
+                            "name": "failing_tool",
                             "arguments": {
                                 "value": "visible",
                                 "apiToken": "timeout-secret",
@@ -2071,12 +2073,17 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
     monkeypatch.setattr(orch, "_suspend_private_chat", _no_suspend)
     event = await _run_agent_turn(orch, MessageQueue(), "123456")
 
-    # 假工具集没有 send_reply；正文收尾按新契约判失败，但超时诊断仍须完整。
+    # 假工具集没有 send_reply；正文收尾按新契约判失败，但失败诊断仍须完整。
     assert event.state.name == "FAILED"
-    assert len(events.timeouts) == 1
-    safe_args = str(events.timeouts[0]["tool_args"])
+    assert len(events.failures) == 1
+    payload = events.failures[0]
+    assert "timed_out" not in payload
+    assert "failing_tool" in str(payload["tool_error"])
+    safe_args = str(payload["tool_args"])
     assert "visible" in safe_args
     assert "timeout-secret" not in safe_args
+    # 异常原文里的密钥同样不得进入回给模型的文案
+    assert "timeout-secret" not in str(payload["tool_error"])
     assert "<redacted>" in safe_args
     await orch.shutdown()
 

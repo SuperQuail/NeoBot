@@ -161,7 +161,7 @@ async def test_review_without_tool_is_cancelled_and_never_sends_draft(monkeypatc
     assert event.generated_text == ""
     assert event.send_response is None
     sent.assert_not_awaited()
-    assert "ai_reply_check_without_tool_call" in stages
+    assert "unsent_prose_detected" in stages
     assert "reply.cancel" in runtime_stages and "reply.complete" not in runtime_stages
     assert not queue.entries("888888")
 
@@ -175,7 +175,7 @@ async def test_structured_review_decisions_still_work(monkeypatch, kind, decisio
     ], kind=kind)
     expected_calls = 3 if decision == "send_reply" else 2
     assert len(provider.calls) == expected_calls
-    assert "ai_reply_check_without_tool_call" not in stages
+    assert stages.count("unsent_prose_detected") <= 1
     if decision == "cancel":
         assert event.state is ReplyState.CANCELLED
         sent.assert_not_awaited()
@@ -220,20 +220,24 @@ async def test_orchestrator_forwards_verified_preview_to_real_sender(monkeypatch
     assert wire == segments
 
 
-async def test_tool_review_pending_clears_only_on_successful_decision():
+async def test_tool_review_is_a_tool_result_without_hidden_state():
+    """审核只体现在工具返回值里；执行器不再持有待审标志。"""
     send = AsyncMock(return_value=False)
     cancel = AsyncMock()
     executor = ReplyToolExecutor(send_reply_handler=send, cancel_handler=cancel, ai_reply_check=True)
-    assert not executor.ai_check_pending
-    result = await executor.execute("send_reply", {"text": "你好"})
-    assert "暂未发送" in result and executor.ai_check_pending
+    assert not hasattr(executor, "ai_check_pending")
+    review = json.loads(await executor.execute("send_reply", {"text": "你好"}))
+    assert review["status"] == "review_required"
+    assert review["original_text"] == "你好"
+    assert review["fallback_used"] is False
+    assert "暂未发送" in review["next"]
     send.assert_not_awaited()
+    # 带 segments 才真正发送；发送失败仍返回错误而不是再次进入审核。
     result = await executor.execute("send_reply", {"text": "你好", "segments": ["你好"]})
-    assert result.startswith("错误：") and executor.ai_check_pending
+    assert result.startswith("错误：")
     send.return_value = True
-    await executor.execute("send_reply", {"text": "你好", "segments": ["你好"]})
-    assert not executor.ai_check_pending
-    await executor.execute("send_reply", {"text": "下一条"})
+    delivered = json.loads(await executor.execute("send_reply", {"text": "你好", "segments": ["你好"]}))
+    assert delivered["ok"] is True
+    # 取消不需要清理任何隐式状态。
     await executor.execute("cancel", {})
-    assert not executor.ai_check_pending
     cancel.assert_awaited_once()

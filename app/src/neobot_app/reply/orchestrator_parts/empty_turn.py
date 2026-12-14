@@ -137,17 +137,13 @@ class EmptyTurnMixin:
         *,
         queue_key: str,
         iteration: int,
-        review_pending: bool,
     ) -> None:
         """没有工具调用的正文不发送：agent 模式下发言只能走 send_reply/cancel。
 
         第一轮已经通过 reminder 把纠正提示发给模型；这里只做最终取消与审计，
         不再把「没调工具」记成错误（错误信息对模型下一次修复没有意义）。
         """
-        if review_pending:
-            stage = "ai_reply_check_without_tool_call"
-        else:
-            stage = "unsent_prose_detected"
+        stage = "unsent_prose_detected"
         # 不把“没调工具”写成事件错误：它已经通过 reminder 发回给模型，
         # 再记 FAILED 只会污染观测，对下一次语言修复没有任何信息价值。
         if text.strip():
@@ -163,7 +159,6 @@ class EmptyTurnMixin:
             event_id=event.event_id,
             queue_key=queue_key,
             iteration=iteration,
-            review_pending=review_pending,
             reply_text=text,
         )
         self._record_debug(
@@ -172,7 +167,6 @@ class EmptyTurnMixin:
             queue_key=queue_key,
             iteration=iteration,
             reply_text=text,
-            review_pending=review_pending,
             finish_reason=_extract_finish_reason(response) or None,
         )
 

@@ -19,11 +19,13 @@ Agno 执行工具时会先做参数校验再调 entrypoint，所以这里不重�
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from agno.agent import Agent
-from agno.tools.function import Function
+from agno.media import Image
+from agno.tools.function import Function, FunctionExecutionResult
 from agno.tools.toolkit import Toolkit
 
 #: FunctionCall 按**参数名**注入框架对象（agent/team/run_context/fc/images/...）。
@@ -37,6 +39,65 @@ _SKIP_INJECTED_PARAMS = frozenset(
 #: 做分组，但 OpenAPI 兼容后端对名字只要求 a-z A-Z 0-9 _ -，因此不做任何改写。
 _EMPTY_PARAMETERS: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
 
+#: 有真实外部副作用的发送类工具：执行后禁止自动重试模型请求。
+SEND_TOOL_NAMES = frozenset(
+    {
+        "send_reply",
+        "send_long_reply",
+        "send_official_markdown",
+        "speak",
+        "poke_user",
+        "react_emoji",
+    }
+)
+
+#: ``data:<mime>;base64,<payload>`` 的最小解析：编排器内联的图片都是这个形态。
+_DATA_URL_PREFIX = "data:"
+
+
+def tool_result_parts(result: Any) -> list[dict]:
+    """工具结果携带的图片块（``ImageContextResult.image_parts``），没有就是空列表。"""
+    if result is None:
+        return []
+    parts = getattr(result, "image_parts", None)
+    return list(parts) if parts else []
+
+
+def agno_images_from_parts(parts: list[dict]) -> list[Image]:
+    """编排器的 ``image_url`` 图片块 → Agno ``Image``。
+
+    data URL 直接解成 bytes（base64 字符串本身永远是合法 URL 形态，Agno 的
+    ``filepath`` 分支会把它当成路径读失败）；http(s) URL 原样交给后端拉取。
+    解析不出内容的块跳过：宁可少一张图，也不要让工具结果整体变成异常。
+    """
+    images: list[Image] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        payload = part.get("image_url")
+        url = payload.get("url") if isinstance(payload, dict) else None
+        if not isinstance(url, str) or not url:
+            continue
+        detail = payload.get("detail") if isinstance(payload, dict) else None
+        image: Image | None = None
+        if url.startswith(_DATA_URL_PREFIX):
+            header, _, encoded = url.partition(",")
+            if not encoded:
+                continue
+            mime = header[len(_DATA_URL_PREFIX):].partition(";")[0] or None
+            try:
+                image = Image(content=base64.b64decode(encoded, validate=False), mime_type=mime)
+            except ValueError:
+                image = None
+        elif url.startswith(("http://", "https://")):
+            image = Image(url=url)
+        if image is None:
+            continue
+        if isinstance(detail, str) and detail:
+            image.detail = detail
+        images.append(image)
+    return images
+
 
 class AgnoToolBridge:
     """持有一次回复的工具执行器，并把每个工具暴露成 Agno Toolkit 成员。"""
@@ -47,8 +108,11 @@ class AgnoToolBridge:
         *,
         definitions: list[dict] | None = None,
         excluded: frozenset[str] | None = None,
+        approval_required: frozenset[str] | None = None,
     ) -> None:
         self._executor = executor
+        #: 需要人工确认的工具名：Agno 会让 run 停在 requires_confirmation。
+        self._approval_required = approval_required or frozenset()
         self._excluded = excluded or frozenset()
         self._raw_definitions = list(definitions) if definitions is not None else list(executor.definitions())
         #: 本轮已执行过的工具名（含失败），供编排器日志/调试使用
@@ -59,6 +123,11 @@ class AgnoToolBridge:
         #: 每次按需加载后 +1，编排器据此判断工具表是否变化
         self.revision = 0
         self._functions: list[Function] = self._build_functions()
+
+    @property
+    def sent_any(self) -> bool:
+        """本轮是否已经有过真实发送（发送后不再自动重试模型请求）。"""
+        return any(name in SEND_TOOL_NAMES for name in self.called_tools)
 
     # ------------------------------------------------------------------
     # 定义 → Function
@@ -86,18 +155,10 @@ class AgnoToolBridge:
                     skip_entrypoint_processing=True,
                     # 一批工具执行完就交还编排器：下一轮要注入新消息/图片/静默提醒
                     stop_after_tool_call=True,
+                    requires_confirmation=name in self._approval_required,
                 )
             )
         return functions
-
-    def _make_entrypoint(self, name: str) -> Callable[..., Any]:
-        bridge = self
-
-        async def _call(**kwargs: Any) -> Any:
-            return await bridge.invoke(name, kwargs)
-
-        _call.__name__ = name
-        return _call
 
     def bind_call_id(self, tool_call_id: str) -> None:
         """由编排器在**执行前**写入当前 tool_call id。"""
@@ -114,6 +175,27 @@ class AgnoToolBridge:
         """
         self.called_tools.append(name)
         return await self._executor.execute(name, dict(arguments))
+
+    def _make_entrypoint(self, name: str) -> Callable[..., Any]:
+        bridge = self
+
+        async def _call(**kwargs: Any) -> Any:
+            result = await bridge.invoke(name, kwargs)
+            parts = tool_result_parts(result)
+            if not parts:
+                # 普通文本结果原样返回：Agno 会自己把它包成 success。
+                return result
+            images = agno_images_from_parts(parts)
+            # 图片本体走 Agno 的媒体通道：models/base.py 在工具结果的 images 非空时
+            # 追加一条带图的 user 消息，紧接着的下一次模型调用就能真正看到它。
+            return FunctionExecutionResult(
+                status="success",
+                result=str(result),
+                images=images or None,
+            )
+
+        _call.__name__ = name
+        return _call
 
     def functions(self) -> list[Function]:
         return list(self._functions)

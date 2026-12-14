@@ -150,6 +150,9 @@ class AgnoNeoBotModel(Model):
             return await super().arun_function_call(function_call)
     #: 最近一次 provider 抛出的原始异常（Agno 可能吞掉，由编排器原样重抛）
     last_error: BaseException | None = None
+    #: 本轮是否已经执行过「发送类」工具（send_reply / speak / ...）。
+    #: 发过消息后再重试会把同一条回复再发一遍，所以重试门禁依赖这个标记。
+    sent_tool_called: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -306,6 +309,9 @@ class AgnoNeoBotModel(Model):
     # ------------------------------------------------------------------
     async def ainvoke(self, *args: Any, **kwargs: Any) -> ModelResponse:
         provider = self.provider_adapter
+        if self.tool_bridge is not None:
+            # 发送类工具一旦执行，后续模型请求失败不得自动重试。
+            self.sent_tool_called = bool(getattr(self.tool_bridge, "sent_any", False))
         # 未知工具没有可执行 Function，Agno 此时会尝试继续。结束这个批次，
         # 让 NeoBot 注入排队消息和视觉附件之后再请求，不重复请求上游。
         if self.single_request and self.raw_response is not None:
@@ -341,7 +347,9 @@ class AgnoNeoBotModel(Model):
             self.last_error = exc
             raw_status = getattr(exc, "status_code", None)
             status = int(raw_status) if raw_status is not None else 0
-            if status not in {429, 500, 502, 503, 504}:
+            # 重试门禁：本轮已经发出过消息（send_reply / speak / ...）时，重试会把
+            # 同一条回复再发一遍。这类 5xx/429 保持原样上抛，由编排器直接收尾。
+            if status not in {429, 500, 502, 503, 504} or self.sent_tool_called:
                 raise
             raise ModelProviderError(
                 message=str(exc) or type(exc).__name__,

@@ -250,10 +250,9 @@ async def test_non_send_tool_failure_is_recorded_without_leaking_content() -> No
     assert _SECRET not in rendered and _SECRET_RESULT not in rendered
 
 
-async def test_non_send_tool_timeout_is_recorded_as_failure() -> None:
-    orch, _sender = _orchestrator(executor=_Executor(delay=5.0))
-    orch._get_model_response_timeout_seconds = lambda event: 0.01
-    orch._get_dependency_timeout_seconds = lambda: 0.01
+async def test_non_send_tool_exception_is_recorded_as_failure() -> None:
+    """工具已无内建超时；异常路径同样记为失败并保留原因。"""
+    orch, _sender = _orchestrator(executor=_Executor(delay=0.0))
     queue = MessageQueue(bot_account=BOT_QQ)
 
     await orch._agent_execute_tool_calls(
@@ -264,7 +263,7 @@ async def test_non_send_tool_timeout_is_recorded_as_failure() -> None:
         iteration=0,
         tool_calls=[_tool_call("web_search", {"query": "x"})],
         messages=[],
-        reply_toolset=_Toolset(_Executor(delay=5.0)),
+        reply_toolset=_Toolset(_Executor(error=RuntimeError("boom"))),
         tool_name_by_call_id={},
         tool_failure_streak={},
         silent_remaining=lambda: None,
@@ -273,7 +272,7 @@ async def test_non_send_tool_timeout_is_recorded_as_failure() -> None:
 
     record = _tool_entries(queue)[0].tool_call
     assert record.ok is False
-    assert "超时" in str(record.result)
+    assert "boom" in str(record.result)
 
 
 async def test_send_tools_are_not_recorded_twice() -> None:

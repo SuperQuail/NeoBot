@@ -70,8 +70,8 @@ class _CoreMixin:
         self._willing = willing_service
         self._numbering = numbering
         self._emoji = emoji_service
-        self._emoji_pending_review: dict[int, str] = {}
         self._emoji_reviewed: set[int] = set()
+        self._emoji_pending_review: set[int] = set()
         self._wait = wait_handler
         self._react_emoji = react_emoji_handler
         self._search_emoji = search_emoji_handler
@@ -99,7 +99,6 @@ class _CoreMixin:
         self._agent_history = agent_history if agent_history is not None else []
         self._ai_reply_check = ai_reply_check
         self._ai_reply_check_lightweight = ai_reply_check_lightweight
-        self._ai_check_pending = False
         self._split_previews: deque[ReplySplitPreview] = deque(maxlen=8)
         self._bot_name = bot_name
         self._long_reply_fallback_template = long_reply_fallback_template
@@ -125,11 +124,6 @@ class _CoreMixin:
         # 惰性构建：允许测试/插件在构造之后替换 skill_manager。
         self._activation_cache: SkillToolActivation | None = None
         self._activation_manager: Any = None
-
-    @property
-    def ai_check_pending(self) -> bool:
-        """A send_reply review still awaits an explicit reply/cancel decision."""
-        return self._ai_check_pending
 
     @property
     def closed(self) -> bool:

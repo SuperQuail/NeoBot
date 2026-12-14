@@ -25,6 +25,53 @@ if TYPE_CHECKING:
     from neobot_app.message.queue import MessageQueue
     from neobot_app.reply.event import ReplyEvent
 
+#: magpie 本地网关的默认地址前缀（``MAGPIE_BASE_URL`` 去掉 ``/v1``）。
+#: 网关自己记账（含缓存命中与计费），NeoBot 再记一遍就是双份。
+_MAGPIE_BASE_URL_PREFIX = "http://127.0.0.1:9983"
+#: magpie 网关的供应商名 / 注册名（``provider=magpie``）
+_MAGPIE_PROVIDER_NAME = "magpie"
+
+
+def _provider_wrappers(provider: Any) -> list[Any]:
+    """展开 provider 包装层（原生视觉回退包装器），内层才是真正发请求的 provider。"""
+    chain: list[Any] = []
+    current = provider
+    for _ in range(4):
+        if current is None or any(current is item for item in chain):
+            break
+        chain.append(current)
+        inner = getattr(current, "_primary", None)
+        if inner is None:
+            break
+        current = inner
+    return chain
+
+
+def is_magpie_provider(provider: Any) -> bool:
+    """provider 是否指向 magpie 本地网关。
+
+    命中即表示「计费与缓存都归网关」，NeoBot 不再自己记账。三条判据任一成立即可：
+
+    1. ``base_url`` 以 ``http://127.0.0.1:9983`` 开头（网关默认地址）；
+    2. ``registered_key`` 或 ``provider_name`` 等于 ``magpie``；
+    3. ``platform`` 字段就是 ``magpie``。
+
+    provider 可能是原生视觉回退包装器，所以逐个展开包装层判断——外层未必代理
+    ``base_url``，但真正发请求的是内层实例。
+    """
+    for candidate in _provider_wrappers(provider):
+        base_url = getattr(candidate, "base_url", None)
+        if isinstance(base_url, str) and base_url.strip().casefold().startswith(_MAGPIE_BASE_URL_PREFIX):
+            return True
+        registered = getattr(candidate, "registered_key", None)
+        if isinstance(registered, str) and registered.strip().casefold() == _MAGPIE_PROVIDER_NAME:
+            return True
+        for attribute in ("platform", "provider_name"):
+            value = getattr(candidate, attribute, None)
+            if isinstance(value, str) and value.strip().casefold() == _MAGPIE_PROVIDER_NAME:
+                return True
+    return False
+
 
 class AgentAgnoTurnMixin:
     async def _run_agno_agent_turn(
@@ -97,13 +144,17 @@ class AgentAgnoTurnMixin:
             request[:] = outgoing
             return after.payload.get("response", response)
 
+        # magpie 网关自己记账（含缓存命中），NeoBot 从这里起不再重复记录。
+        magpie_provider = is_magpie_provider(self._provider)
+
         async def observe(request: list[dict], response: dict) -> None:
             # 续聊估价使用编排器消息序列；不要混入 Agno 临时生成的消息。
-            self._record_cache_request(request_messages, {**response, "role": "assistant"})
+            # 视觉职责只在本文件里：构建 vision_context + 切换 native_vision_active，
+            # 请求里的图片不再做扫描式表情确认（确认归 emoji 工具自身）。
+            if not magpie_provider:
+                self._record_cache_request(request_messages, {**response, "role": "assistant"})
             await self._record_context(event, request, iteration=iteration + 1,
                                        stage="agent_model_call", response=response)
-            if native_vision_active and getattr(self._provider, "native_vision", False) is True:
-                reply_toolset.executor.confirm_emoji_images_in_request(request)
 
         try:
             result = await run_agno_turn(
@@ -118,6 +169,8 @@ class AgentAgnoTurnMixin:
                 cancel_requested=lambda: bool(state.cancelled),
                 response_observer=observe,
                 model_caller=call_model,
+                # 稳定会话标识：后续 continue_run / 审批持久化的挂载点。
+                session_id=f"neobot:{queue_key}",
             )
         except AgnoTurnTimeout:
             if remaining is not None:
@@ -139,7 +192,7 @@ class AgentAgnoTurnMixin:
 
         # ── 调试 / 计费：与内建循环写入同一批记录 ──
         usage = result.usage
-        if isinstance(usage, dict) and hasattr(self._provider, "model"):
+        if isinstance(usage, dict) and hasattr(self._provider, "model") and not magpie_provider:
             try:
                 from neobot_app.statistics.tracker import get_usage_tracker
 
@@ -175,6 +228,7 @@ class AgentAgnoTurnMixin:
                 engine="agno",
                 model_calls=result.model_calls,
                 tools=result.tool_names,
+                **({"billing": "magpie"} if magpie_provider else {}),
             )
 
         # ── 把 Agno 新增的消息接回编排器消息列表 ──
@@ -193,6 +247,11 @@ class AgentAgnoTurnMixin:
         extensions = result.raw_response.get("extensions")
         if assistant is not None and isinstance(extensions, dict):
             assistant["extensions"] = extensions
+        # 图片在本批工具结果里，Agno 会在下一次模型调用前交给模型；
+        # 因此到这里才允许后续 send_reply 使用这些编号。
+        commit_reviews = getattr(reply_toolset.executor, "commit_emoji_reviews", None)
+        if callable(commit_reviews):
+            commit_reviews()
         messages.extend(new_messages)
         if batch_image_parts or result.image_parts:
             vision_context.manual_parts.extend(batch_image_parts)

@@ -141,6 +141,7 @@ async def run_agno_turn(
     cancel_requested: Any = None,
     model_caller: Any = None,
     response_observer: Any = None,
+    session_id: str | None = None,
 ) -> AgnoTurnResult:
     """跑一轮 Agno 工具循环。
 
@@ -182,6 +183,7 @@ async def run_agno_turn(
     run = agent.arun(
         input=[to_agno_message(message) for message in messages],
         stream=False,
+        **({"session_id": session_id} if session_id else {}),
     )
     try:
         run_output = await run

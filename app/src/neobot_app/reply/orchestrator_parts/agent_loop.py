@@ -244,7 +244,6 @@ class AgentLoopMixin:
                 )
                 if agno_outcome == "silenced":
                     return
-                review_pending = bool(getattr(reply_toolset.executor, "ai_check_pending", False))
                 if agno_outcome == "cancelled":
                     break
                 if agno_outcome == "vision_lost" and not agno_tool_names:
@@ -275,7 +274,13 @@ class AgentLoopMixin:
                                 draft_preview=agno_last_text[:200],
                             )
                             continue
-                    if agno_last_text or review_pending:
+                    # 审核是否仍未决，直接读工具返回的历史记录，不依赖隐式状态。
+                    review_requested = any(
+                        message.get("role") == "tool"
+                        and '"review_required"' in str(message.get("content") or "")
+                        for message in messages[-8:]
+                    )
+                    if agno_last_text or review_requested:
                         # 没有工具调用的正文是内部草稿，不能外发；留审计后结束。
                         self._handle_unsent_prose(
                             event,
@@ -283,7 +288,6 @@ class AgentLoopMixin:
                             agno_response,
                             queue_key=queue_key,
                             iteration=iteration + 1,
-                            review_pending=review_pending,
                         )
                     else:
                         self._handle_empty_turn(

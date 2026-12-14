@@ -24,7 +24,6 @@ class _ReplyToolsMixin:
             return "错误：cancel 处理器未配置"
         reason = str(args.get("reason") or "").strip()
         await self._cancel(reason=reason if reason else None)
-        self._ai_check_pending = False
         return "回复已取消" if not reason else f"回复已取消：{reason}"
 
     def _execute_split_reply(self, args: dict) -> str:
@@ -205,7 +204,6 @@ class _ReplyToolsMixin:
                 "请查看后台 info 日志中的发送错误；修正参数后重试，或告知用户当前无法发送。"
                 "不要把消息编号、发送者名字、[msg_id=...] 这类系统标注写进正文。"
             )
-        self._ai_check_pending = False
         # 回执按「实际发出去的样子」给：segments 逐条（含自动切分展开），
         # 其余是自动切分结果——与 sender._build_reply_messages 同一套口径。
         preview: ReplyPostProcessResult | None = None
@@ -295,8 +293,12 @@ class _ReplyToolsMixin:
         return segments or None
 
     def _build_ai_check_prompt(self, result: ReplyPostProcessResult) -> str:
+        """审核结论作为工具返回值给出。
+
+        不再在执行器上留「待审」隐式状态：模型看到 ``status=review_required``
+        后必须显式再调 send_reply 并带上 segments 才会真正发送。
+        """
         self.remember_split_preview(result)
-        self._ai_check_pending = True
         lines = [
             "AI回复检查已开启，暂未发送。",
             "请检查切分后的分条回复是否存在严重问题或明显歧义。",
@@ -330,7 +332,19 @@ class _ReplyToolsMixin:
                 "如果希望某条保持完整不被切分，把它写成 {\"text\": \"...\", \"raw\": true} 对象；"
                 "如果不应发送，请调用 cancel。"
             )
-        return "\n".join(lines)
+        return json.dumps(
+            {
+                "ok": False,
+                "status": "review_required",
+                "reason": result.reason
+                or ("over_limit_fallback" if result.fallback_used else "auto_split"),
+                "original_text": result.original_text,
+                "messages": list(result.messages),
+                "fallback_used": bool(result.fallback_used),
+                "next": "\n".join(lines),
+            },
+            ensure_ascii=False,
+        )
 
     def _sender_names(self) -> list[str]:
         """发送前清洗用的「本会话出现过的发送者名字」集合。

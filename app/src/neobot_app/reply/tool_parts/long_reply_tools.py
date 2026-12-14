@@ -115,7 +115,6 @@ class _LongReplyToolsMixin:
                     {"ok": False, "error": f"发送失败：{message or '未知错误'}"},
                     ensure_ascii=False,
                 )
-            self._ai_check_pending = False
         return json.dumps(
             {
                 "ok": True,

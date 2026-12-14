@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -251,7 +250,7 @@ async def test_only_postprocess_created_emphasis_shell_is_rejected(raw):
     assert result.startswith("错误：") and "未发送" in result
     preview = json.loads(await executor.execute("split_reply", {"text": raw}))
     assert preview["ok"] is False and preview["messages"] == []
-    assert not executor.ai_check_pending  # nothing to review
+    assert not hasattr(executor, "ai_check_pending")  # 审核不落隐式状态
 
 
 @pytest.mark.parametrize("raw", ["**", "****", "__", "~~~~", "~~~", "```", "** （note）", "~~~(note)~~~", "`*(note)*`"])
@@ -276,7 +275,7 @@ async def test_exposed_preview_approved_round_trip_preserves_literal_word(text, 
     sender, event, adapter = make_sender()
     executor = tool_for(sender, event, ai_reply_check=True)
     exposed = await executor.execute(preview_tool, {"text": text})
-    segments = json.loads(exposed)["messages"] if preview_tool == "split_reply" else re.findall(r"^\d+\. (.*)$", exposed, re.MULTILINE)
+    segments = json.loads(exposed)["messages"] if preview_tool == "split_reply" else json.loads(exposed)["messages"]
     assert segments == expected
     assert not adapter.sent
     result = await executor.execute("send_reply", {
