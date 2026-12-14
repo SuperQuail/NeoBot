@@ -201,6 +201,40 @@ def test_resolve_credentials_requires_matching_loopback(monkeypatch) -> None:
         )
 
 
+@pytest.mark.parametrize("model_type", ["chat", "reasoning", "vision", "other"])
+def test_magpie_takes_over_every_chat_like_type(model_type) -> None:
+    """除生图/TTS 外，magpie 供应商与原生供应商走同一套参数解析。"""
+    from types import SimpleNamespace
+
+    from neobot_app.config.loader.manager import _resolve_model_reasoning_effort
+
+    effort, _format = _resolve_model_reasoning_effort(
+        SimpleNamespace(reasoning_effort="high"),
+        key="gw-model",
+        provider_name="magpie",
+        model_type=model_type,
+    )
+
+    assert effort == "high"
+
+
+@pytest.mark.parametrize("model_type", ["image", "tts"])
+def test_magpie_leaves_image_and_tts_to_native_providers(model_type) -> None:
+    """生图/TTS 仍走原生供应商：推理强度对它们无意义。"""
+    from types import SimpleNamespace
+
+    from neobot_app.config.loader.manager import _resolve_model_reasoning_effort
+
+    effort, _format = _resolve_model_reasoning_effort(
+        SimpleNamespace(reasoning_effort="high"),
+        key="native-media",
+        provider_name="magpie",
+        model_type=model_type,
+    )
+
+    assert effort is None
+
+
 def test_non_magpie_providers_unchanged(monkeypatch) -> None:
     monkeypatch.setenv("DeepSeek_URL", "https://api.deepseek.com")
     monkeypatch.setenv("DeepSeek_APIKey", "sk-test")

@@ -203,11 +203,16 @@ async def run_agno_turn(
     # ── 审批：Agno 让 run 停在 requires_confirmation，这里消费 RunRequirement ──
     resolver = getattr(bridge, "approval_resolver", None)
     pauses = 0
+    #: 已经问过的 tool_call：Agno 续跑后会为同一个调用再挂一条新 requirement，
+    #: 只看 needs_confirmation 会把它当作「另一个待审工具」重复审批并重复执行。
+    decided: set[str] = set()
+    rejected = False
     while getattr(run_output, "is_paused", False) and pauses < 3:
         pending = [
             item
             for item in (getattr(run_output, "requirements", None) or [])
             if getattr(item, "needs_confirmation", False)
+            and str(getattr(getattr(item, "tool_execution", None), "tool_call_id", "") or "") not in decided
         ]
         if not pending:
             break
@@ -215,20 +220,36 @@ async def run_agno_turn(
             execution = getattr(requirement, "tool_execution", None)
             name = str(getattr(execution, "tool_name", "") or "")
             args = getattr(execution, "tool_args", None) or {}
+            call_id = str(getattr(execution, "tool_call_id", "") or "")
+            if call_id:
+                decided.add(call_id)
             if resolver is None:
                 requirement.reject(note=f"工具 {name} 需要人工确认，但未配置审批回调")
+                rejected = True
                 continue
-            approved, reason = await resolver(name, dict(args) if isinstance(args, dict) else {})
+            try:
+                approved, reason = await resolver(name, dict(args) if isinstance(args, dict) else {})
+            except Exception as exc:
+                # 审批回调本身出错（人工确认超时/通道断线）必须按「拒绝」收场：
+                # 让异常穿透会中断整轮 run，模型拿不到任何回执，也无法改走别的路。
+                approved, reason = False, (
+                    f"工具 {name} 的审批未能完成（{type(exc).__name__}: {exc}），已按拒绝处理"
+                )
             if approved:
                 requirement.confirm()
             else:
                 requirement.reject(note=reason or f"工具 {name} 未获批准")
+                rejected = True
         run_output = await agent.acontinue_run(
             run_response=run_output, requirements=pending, stream=False
         )
         pauses += 1
         if getattr(bridge, "fatal_error", None) is not None:
             raise bridge.fatal_error
+        if rejected:
+            # 有一条被拒就算这批的结论：继续续跑只会让 Agno 为下一个调用再挂一条
+            # 待审 requirement（不加 await 地反复请求模型），拒绝的理由也到不了模型。
+            break
     agno_messages = list(getattr(run_output, "messages", None) or [])
     return AgnoTurnResult(
         messages=agno_messages,
