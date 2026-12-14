@@ -143,14 +143,6 @@ def _orchestrator(*, executor: _Executor | None = None) -> tuple[ReplyOrchestrat
     return orch, sender
 
 
-def _tool_call(name: str, arguments: dict, *, call_id: str = "call_1") -> dict:
-    return {
-        "id": call_id,
-        "type": "function",
-        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
-    }
-
-
 def _tool_entries(queue: MessageQueue) -> list:
     return [entry for entry in queue.entries(GROUP_KEY) if entry.kind == QueueEntryType.TOOL_CALL]
 
@@ -187,17 +179,23 @@ async def _run_tool(
     call_id: str = "call_1",
     executor: _Executor | None = None,
 ) -> tuple[MessageQueue, MessageQueue, ReplyOrchestrator, _CapturingSender]:
+    """驱动唯一执行入口 :meth:`execute_reply_tool`，返回 (队列, 快照, 编排器, sender)。
+
+    生产链路上原本还有第二套（只服务测试的）工具执行路径，已随死代码一并删除；
+    这里直接调用 Agno 桥最终收敛到的单点入口，所以断言始终贴着活代码。
+    """
     orch, sender = _orchestrator(executor=executor)
     queue = MessageQueue(bot_account=BOT_QQ)
     queue_copy = queue.clone(GROUP_KEY)
-    await orch._agent_execute_tool_calls(
+    await orch.execute_reply_tool(
+        name,
+        arguments,
         event=_event(),
         queue=queue,
         queue_copy=queue_copy,
         queue_key=GROUP_KEY,
         iteration=0,
-        tool_calls=[_tool_call(name, arguments, call_id=call_id)],
-        messages=[],
+        tool_call_id=call_id,
         reply_toolset=_Toolset(executor or _Executor(result="ok")),
         tool_name_by_call_id={},
         tool_failure_streak={},
@@ -207,7 +205,7 @@ async def _run_tool(
     return queue, queue_copy, orch, sender
 
 
-# ── 非发送工具：成功/失败/超时 compact 入队 ────────────────────────
+# ── 非发送工具：成功/失败 compact 入队（异常路径含在内）────────────
 
 
 async def test_non_send_tool_success_is_recorded_compact() -> None:
@@ -248,31 +246,6 @@ async def test_non_send_tool_failure_is_recorded_without_leaking_content() -> No
     assert _tool_results(messages) == [{"ok": False}]
     rendered = json.dumps(messages, ensure_ascii=False)
     assert _SECRET not in rendered and _SECRET_RESULT not in rendered
-
-
-async def test_non_send_tool_exception_is_recorded_as_failure() -> None:
-    """工具已无内建超时；异常路径同样记为失败并保留原因。"""
-    orch, _sender = _orchestrator(executor=_Executor(delay=0.0))
-    queue = MessageQueue(bot_account=BOT_QQ)
-
-    await orch._agent_execute_tool_calls(
-        event=_event(),
-        queue=queue,
-        queue_copy=queue.clone(GROUP_KEY),
-        queue_key=GROUP_KEY,
-        iteration=0,
-        tool_calls=[_tool_call("web_search", {"query": "x"})],
-        messages=[],
-        reply_toolset=_Toolset(_Executor(error=RuntimeError("boom"))),
-        tool_name_by_call_id={},
-        tool_failure_streak={},
-        silent_remaining=lambda: None,
-        reset_silent_deadline=lambda extra: None,
-    )
-
-    record = _tool_entries(queue)[0].tool_call
-    assert record.ok is False
-    assert "boom" in str(record.result)
 
 
 async def test_send_tools_are_not_recorded_twice() -> None:

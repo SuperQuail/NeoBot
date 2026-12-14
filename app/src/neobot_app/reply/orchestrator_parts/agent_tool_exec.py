@@ -1,4 +1,11 @@
-"""agent 工具调用的执行、超时处理与结果回填。"""
+"""agent 工具调用的执行、超时处理与结果回填。
+
+**唯一执行入口是 :meth:`AgentToolExecMixin.execute_reply_tool`。** 所有调用方
+（``agent_loop.py`` 的 Agno 轮次、``agent_agno_turn.py``，以及它们的
+``AgnoToolBridge``）最终都只经过它：权限判定、运行期钩子、超时/``wait`` 额度、
+脱敏、失败软提示、图片附件与 compact 历史写入都在这一个方法里，不存在第二条
+"事后补执行 tool_call" 的路径。新增工具执行逻辑请改这里，不要再复制一套循环。
+"""
 
 from __future__ import annotations
 
@@ -68,7 +75,7 @@ class AgentToolExecMixin:
         silent_remaining,
         reset_silent_deadline,
     ) -> tuple[object | None, str | None, str | None, list[dict]]:
-        """执行单条工具调用（Agno 循环与旧内建循环共用的唯一执行入口）。
+        """执行单条工具调用——本模块**唯一**的执行入口。
 
         权限判定、运行期钩子（tool.call.before/after）、超时、脱敏、失败软提示、
         图片附件与 compact 历史写入都在这里，只执行一次——不存在"Agno 执行完再被
@@ -306,7 +313,7 @@ class AgentToolExecMixin:
 
         Agno 只负责「决定调哪个工具、传什么参数、把结果回填给模型」；真正的执行
         仍然走 :meth:`execute_reply_tool`，所以权限、钩子、超时、脱敏、失败软提示、
-        图片附件、compact 历史与旧循环完全同一条路径，也不会被执行两次。
+        图片附件与 compact 历史始终是同一条路径，也不会被执行两次。
         """
         from neobot_app.reply.agno_adapter import AgnoToolBridge
 
@@ -383,122 +390,6 @@ class AgentToolExecMixin:
             approval_resolver=executor.resolve_tool_approval,
         )
         return executor_bridge
-
-    async def _dispatch_unhandled_tool_calls(
-        self,
-        new_messages: list[dict],
-        *,
-        event: Any,
-        queue: Any,
-        queue_copy: Any,
-        queue_key: str,
-        iteration: int,
-        reply_toolset: Any,
-        tool_name_by_call_id: dict[str, str],
-        tool_failure_streak: dict[str, int],
-        silent_remaining: Any,
-        reset_silent_deadline: Any,
-        image_parts: list[dict],
-    ) -> list[str]:
-        """执行 Agno 没有认领的 tool_call，返回实际执行的工具名。"""
-        # Agno 对不在工具表里的调用会回一条英文占位；它不是真正的执行结果，
-        # 必须改由 NeoBot 执行器按权限拒绝，保证越权调用走同一条路径。
-        placeholder = "The requested tool does not exist or is not available."
-        handled = {
-            str(message.get("tool_call_id") or "")
-            for message in new_messages
-            if message.get("role") == "tool" and placeholder not in str(message.get("content") or "")
-        }
-        dispatched: list[str] = []
-        new_messages[:] = [
-            message
-            for message in new_messages
-            if not (
-                message.get("role") == "tool"
-                and placeholder in str(message.get("content") or "")
-            )
-        ]
-        for message in list(new_messages):
-            if message.get("role") != "assistant":
-                continue
-            for call in message.get("tool_calls") or []:
-                if not isinstance(call, dict):
-                    continue
-                call_id = str(call.get("id") or "")
-                if call_id and call_id in handled:
-                    continue
-                function = call.get("function") or {}
-                name = str(function.get("name") or "")
-                if not name:
-                    continue
-                args = _parse_tool_args(function.get("arguments"))
-                result, tool_error, _safe_result, parts = await self.execute_reply_tool(
-                    name,
-                    args,
-                    event=event,
-                    queue=queue,
-                    queue_copy=queue_copy,
-                    queue_key=queue_key,
-                    iteration=iteration,
-                    tool_call_id=call_id,
-                    reply_toolset=reply_toolset,
-                    tool_name_by_call_id=tool_name_by_call_id,
-                    tool_failure_streak=tool_failure_streak,
-                    silent_remaining=silent_remaining,
-                    reset_silent_deadline=reset_silent_deadline,
-                )
-                image_parts.extend(parts)
-                if tool_error is not None:
-                    failures = tool_failure_streak.get(self._tool_failure_key(name, args), 0)
-                    hint = ""
-                    if failures >= _TOOL_FAILURE_HINT_AFTER:
-                        hint = "\n" + self._tool_repeat_failure_hint(name, failures)
-                    content = f"工具调用失败：{tool_error}{hint}"
-                else:
-                    content = str(result)
-                new_messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
-                handled.add(call_id)
-                dispatched.append(name)
-        return dispatched
-
-    async def _agent_execute_tool_calls(
-        self,
-        *,
-        event: Any,
-        queue: Any,
-        queue_copy: Any,
-        queue_key: str,
-        iteration: int,
-        tool_calls: list,
-        messages: list[dict],
-        reply_toolset: Any,
-        tool_name_by_call_id: dict[str, str],
-        tool_failure_streak: dict[str, int],
-        silent_remaining: Any,
-        reset_silent_deadline: Any,
-    ) -> list[dict]:
-        """逐条执行 tool_calls 并把结果写回 ``messages``（与 Agno 桥共用实现）。"""
-        image_parts: list[dict] = []
-        batch: list[dict] = [{"role": "assistant", "content": "", "tool_calls": list(tool_calls)}]
-        await self._dispatch_unhandled_tool_calls(
-            batch,
-            event=event,
-            queue=queue,
-            queue_copy=queue_copy,
-            queue_key=queue_key,
-            iteration=iteration,
-            reply_toolset=reply_toolset,
-            tool_name_by_call_id=tool_name_by_call_id,
-            tool_failure_streak=tool_failure_streak,
-            silent_remaining=silent_remaining,
-            reset_silent_deadline=reset_silent_deadline,
-            image_parts=image_parts,
-        )
-        messages.extend(message for message in batch if message.get("role") == "tool")
-        commit_reviews = getattr(reply_toolset.executor, "commit_emoji_reviews", None)
-        if callable(commit_reviews):
-            commit_reviews()
-        return image_parts
 
     def _record_tool_call_history(
         self,

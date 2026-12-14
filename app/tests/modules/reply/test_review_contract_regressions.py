@@ -379,20 +379,38 @@ async def test_speech_blocked_pierces_approval_continue():
         )
 
 
-async def test_executor_rejects_approval_when_no_handler_configured():
-    """执行器层：未配置审批回调时直接拒绝，并给出可读说明。"""
-    executor = ReplyToolExecutor(approval_required={"send_reply"})
+async def test_executor_denies_with_credential_guidance_when_reviewer_missing():
+    """执行器层：审查器不可用时拒绝，但把申请凭据的下一步交给模型。"""
+    executor = ReplyToolExecutor(approval_required={"send_reply"}, auto_review=False)
     approved, reason = await executor.resolve_tool_approval("send_reply", {})
     assert approved is False
-    assert "未配置审批回调" in reason
+    assert "credential__request" in reason
 
 
-async def test_executor_approval_handler_awaits_async_decision():
-    async def _handler(name: str, args: dict) -> bool:
-        return name == "send_reply"
+async def test_executor_auto_review_allows_or_guides_credential():
+    class _Reviewer:
+        def __init__(self, decision: str) -> None:
+            self.decision = decision
 
-    executor = ReplyToolExecutor(approval_required={"send_reply"}, approval_handler=_handler)
-    assert executor.approval_required_tools() == {"send_reply"}
-    assert await executor.resolve_tool_approval("send_reply", {}) == (True, "")
-    approved, reason = await executor.resolve_tool_approval("speak", {})
-    assert approved is False and "未获批准" in reason
+        async def chat(self, messages):
+            return {
+                "role": "assistant",
+                "content": '{"decision": "%s", "reason": "测试判定"}' % self.decision,
+            }
+
+    allow = ReplyToolExecutor(
+        approval_required={"send_reply"},
+        reviewer=_Reviewer("allow"),
+        auto_review=True,
+    )
+    assert await allow.resolve_tool_approval("send_reply", {}) == (True, "")
+
+    deny = ReplyToolExecutor(
+        approval_required={"send_reply"},
+        reviewer=_Reviewer("deny"),
+        auto_review=True,
+    )
+    approved, reason = await deny.resolve_tool_approval("send_reply", {})
+    assert approved is False
+    assert "自动审查拒绝" in reason
+    assert "credential__request" in reason

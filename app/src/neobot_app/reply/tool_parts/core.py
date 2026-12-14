@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections import deque
 from typing import Any
 
@@ -169,16 +168,47 @@ class _CoreMixin:
         return {name for name in self._approval_required if self.is_tool_authorized(name)}
 
     async def resolve_tool_approval(self, name: str, args: dict) -> tuple[bool, str]:
-        """审批回调：返回 (是否放行, 拒绝时给模型的说明)。"""
-        handler = self._approval_handler
-        if handler is None:
-            return False, f"工具 {name} 需要人工确认，当前未配置审批回调，已拒绝执行"
-        decision = handler(name, dict(args))
-        if inspect.isawaitable(decision):
-            decision = await decision
-        if decision:
+        """敏感工具审批：管理员凭据优先，其次自动安全审查；拒绝时引导申请凭据。
+
+        复用 ``agent_tools`` 的审查器：它只看动作名、工具名与参数，不读聊天正文。
+        审查不可用或拒绝都不放行，但给模型一条可执行的下一步（``credential__request``），
+        而不是让工具静默消失。
+        """
+        chat_flow = self._credential_chat_flow()
+        if self._credential_manager is not None and chat_flow:
+            if (
+                self._credential_manager.consume(
+                    chat_flow=chat_flow, action=name, commit=True
+                )
+                is not None
+            ):
+                return True, ""
+        if not self._auto_review or self._reviewer is None:
+            return False, (
+                f"工具 {name} 需要安全审查，但审查器不可用；如确需执行，请先调用 "
+                f"credential__request(action='{name}') 申请管理员凭据后重试"
+            )
+        from neobot_app.agent_tools.review import review_action
+
+        allowed, reason, code = await review_action(
+            self._reviewer,
+            action=name,
+            tool_name=name,
+            params=dict(args) if isinstance(args, dict) else {},
+            timeout=self._review_timeout,
+            domain="QQ bot reply tool",
+        )
+        if allowed:
             return True, ""
-        return False, f"工具 {name} 未获批准，已拒绝执行"
+        if code == "AUTO_REVIEW_UNAVAILABLE":
+            return False, (
+                f"工具 {name} 的自动审查不可用（{reason}），已拒绝；如确需执行，请先调用 "
+                f"credential__request(action='{name}') 申请管理员凭据后重试"
+            )
+        return False, (
+            f"工具 {name} 被自动审查拒绝：{reason}。若认为审查误判，可调用 "
+            f"credential__request(action='{name}') 申请管理员凭据覆盖后重试"
+        )
 
     def definitions(self) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
