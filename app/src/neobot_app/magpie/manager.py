@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import secrets
 import socket
@@ -14,6 +15,19 @@ import httpx
 
 from . import releases
 from .credentials import MAGPIE_BASE_URL
+
+#: 网关的调用方钥匙文件名（magpie ``internal/access``：``<配置目录>/caller-keys.json``）
+CALLER_KEYS_FILE = "caller-keys.json"
+
+
+def _debug(message: str, **fields: Any) -> None:
+    """DEBUG 留痕（日志模块不可用时静默降级，读钥匙不得因此失败）。"""
+    try:
+        from neobot_app.utils.logger import get_module_logger
+
+        get_module_logger("magpie").debug(message, **fields)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class MagpieManager:
@@ -38,6 +52,75 @@ class MagpieManager:
     def gateway_key(self) -> str:
         # Magpie 的回环接口用 magpie-<app> 标记调用方；它不是访问密钥。
         return "magpie-neobot" if self.running else ""
+
+    def caller_keys_paths(self) -> list[Path]:
+        """``caller-keys.json`` 的候选位置（子进程被隔离了 HOME/XDG，见 ``_environment``）。
+
+        magpie 的配置目录是 ``$XDG_CONFIG_HOME/magpie``（未设时 ``~/.config/magpie``），
+        便携模式则是可执行文件旁的 ``data/``。子进程拿到的是本类的隔离环境变量，所以
+        真实位置是 ``<root>/config/magpie/``；另外两个候选只为容忍环境变量没生效的情况。
+        """
+        return [
+            self.root / "config" / "magpie" / CALLER_KEYS_FILE,
+            self.root / "home" / ".config" / "magpie" / CALLER_KEYS_FILE,
+            self.root / "data" / CALLER_KEYS_FILE,
+        ]
+
+    def caller_keys(self) -> list[dict[str, Any]]:
+        """读取 ``caller-keys.json``（顶层是数组，每项有 id / name / off / secret）。
+
+        读不到、解析不了一律当「没有钥匙」返回空表，绝不抛错也绝不写文件。
+        """
+        for path in self.caller_keys_paths():
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            try:
+                payload = json.loads(raw)
+            except ValueError as exc:
+                _debug(
+                    "Magpie caller-keys.json 解析失败，视作没有 caller key",
+                    path=str(path),
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                return []
+            if not isinstance(payload, list):
+                _debug("Magpie caller-keys.json 不是数组，视作没有 caller key", path=str(path))
+                return []
+            return [item for item in payload if isinstance(item, dict)]
+        return []
+
+    def caller_key(self, name: str) -> str:
+        """按名字取一把 enabled 的 caller key 密钥；取不到返回空串。
+
+        只读：找不到同名钥匙不会替用户签发（读配置不得产生副作用），调用方应回退
+        默认网关 Key。
+        """
+        wanted = str(name or "").strip()
+        if not wanted:
+            return ""
+        keys = self.caller_keys()
+        if not keys:
+            _debug("Magpie 没有可用的 caller-keys.json", caller=wanted)
+            return ""
+        matched = False
+        for item in keys:
+            item_name = str(item.get("name") or "").strip()
+            if item_name.casefold() != wanted.casefold():
+                continue
+            matched = True
+            if bool(item.get("off")):
+                continue
+            secret = str(item.get("secret") or "").strip()
+            if secret:
+                return secret
+        _debug(
+            "Magpie caller key 停用或没有密钥，回退默认网关 Key",
+            caller=wanted,
+            matched=matched,
+        )
+        return ""
 
     def web_url(self) -> str:
         if not self.running:

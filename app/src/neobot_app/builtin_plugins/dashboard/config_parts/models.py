@@ -14,6 +14,7 @@ from neobot_app.config.schemas.bot import (
     ModelDefinition,
 )
 from neobot_app.config.schemas.env import EnvConfig
+from neobot_app.magpie.entry import is_magpie_entry
 from neobot_chat.models import _normalize_provider_kind
 
 from .describe import describe_dataclass
@@ -115,10 +116,17 @@ def models_view(config: Any = None) -> dict[str, Any]:
             # label 带上「实际下发 / 不生效」原因，避免面板显示一个根本没发出去的值。
             reasoning_effort = str(getattr(definition, "reasoning_effort", "") or "")
             model_type_value = str(getattr(definition, "model_type", "chat") or "chat")
+            # 是否 Magpie 条目：后端单一真相源判定，前端只读结果不再自行推断
+            entry_is_magpie = is_magpie_entry(
+                definition,
+                base_url=str(platform.get("url") or ""),
+            )
             library.append(
                 {
                     # model_ref = 本机引用名（不发供应商）；model_name 才是发出去的模型名。
                     "model_ref": model_ref,
+                    "is_magpie": entry_is_magpie,
+                    "source": "magpie" if entry_is_magpie else "native",
                     "display_name": str(
                         getattr(definition, "display_name", "") or ""
                     ),
@@ -195,9 +203,12 @@ def models_view(config: Any = None) -> dict[str, Any]:
     registered: list[dict[str, Any]] = []
     for model_ref, item in registry.items():
         platform = platform_payload(str(getattr(item, "provider_name", "") or ""))
+        registered_is_magpie = is_magpie_entry(item, base_url=str(platform.get("url") or ""))
         registered.append(
             {
                 "model_ref": model_ref,
+                "is_magpie": registered_is_magpie,
+                "source": "magpie" if registered_is_magpie else "native",
                 "display_name": str(getattr(item, "display_name", "") or ""),
                 "provider": str(getattr(item, "provider_name", "") or ""),
                 "model_name": str(getattr(item, "model_name", "") or ""),

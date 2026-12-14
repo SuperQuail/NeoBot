@@ -37,7 +37,7 @@ def disable_agno_telemetry() -> None:
 
 
 
-def _content_to_text(content: Any) -> str:
+def content_to_text(content: Any) -> str:
     """把 neobot 消息里的富内容（多模态数组 / 字典）折成纯文本。
 
     Agno 的 Message.content 支持列表，但原生视觉的图像块由编排器自己拼在消息数组里，
@@ -78,7 +78,7 @@ def to_agno_message(message: dict) -> AgnoMessage:
     role = str(message.get("role") or "user")
     raw_content = message.get("content")
     # 原生视觉的 image_url 段必须原样交给 provider，压成文本等于让模型看不到图。
-    content = raw_content if isinstance(raw_content, list) else _content_to_text(raw_content)
+    content = raw_content if isinstance(raw_content, list) else content_to_text(raw_content)
     tool_calls = message.get("tool_calls")
     tool_call_id = message.get("tool_call_id")
     if role == "tool":
@@ -177,7 +177,7 @@ class AgnoNeoBotModel(Model):
             if getattr(message, "temporary", False):
                 continue
             role = str(message.role or "user")
-            content = message.content if isinstance(message.content, list) else _content_to_text(message.content)
+            content = message.content if isinstance(message.content, list) else content_to_text(message.content)
             if role == "assistant" and message.tool_calls:
                 tool_calls: list[NeoBotToolCall] = []
                 for raw_call in message.tool_calls:

@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from neobot_app.magpie.credentials import MAGPIE_BASE_URL, is_loopback_url
+from neobot_app.magpie.entry import MAGPIE_BASE_URL, is_loopback_url
 
 #: magpie 网关的默认地址（含 /v1）
 DEFAULT_GATEWAY_URL = MAGPIE_BASE_URL
@@ -41,6 +41,14 @@ def resolve_gateway(manager: Any = None) -> Tuple[str, Optional[str]]:
     url = _read_attr(source, "gateway_url") or DEFAULT_GATEWAY_URL
     key = _read_attr(source, "gateway_key")
     return (url, key)
+
+
+def resolve_manager(manager: Any = None) -> Any:
+    """返回登记在册的 magpie 管理器（没有登记时为 None）。
+
+    供凭据解析按名字取 caller key 用：管理器知道网关数据目录在哪。
+    """
+    return manager if manager is not None else _manager
 
 
 def _read_attr(source: Any, name: str) -> Optional[str]:

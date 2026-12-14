@@ -269,7 +269,7 @@ Agno 侧证据均取自 `.venv/Lib/site-packages/agno/`（3.3.3 实测安装版�
 - **风险**：**低**。删的是死代码；风险在测试改写时误判 `_tool_call_ok` 语义——建议把该函数保留为新测试的断言工具。
 - **顺序**：2。**越晚做，两套语义漂移得越远**，而且会有人照着旧路径写新功能。
 
-#### P0-3 把「历史归属」和「session_id 语义」固化成契约 + 回归测试
+#### P0-3 把「历史归属」和「session_id 语义」固化成契约 + 回归测试 —— ✅ 已完成（决策已翻面：历史归 Agno session）
 
 - **现状**：`db=None`、`add_history_to_context=False`、`store_history_messages=False`（`tools.py:297/307/310`）是**注释里的约定**，没有测试守住；`session_id=f"neobot:{queue_key}"`（`agent_agno_turn.py:173`）实际不承载状态（每轮新建 Agent，`turn.py:175`）。`_consumed_prefix_length`（`turn.py:81`）用内容多重集合贪心匹配反推「消费了多少历史」，是脆弱启发式。
 - **目标形态**：
@@ -280,6 +280,7 @@ Agno 侧证据均取自 `.venv/Lib/site-packages/agno/`（3.3.3 实测安装版�
 - **影响面**：`app/tests/modules/reply/`（新增 1 个文件）、`agno_adapter/tools.py`（仅加断言/常量）、文档 1 处。
 - **风险**：**极低**（不改行为）。
 - **顺序**：3。它是 §3.1/§3.2 的**防回归闸门**：没有它，P1 的任何历史类改造都可能悄悄把 token 翻倍。
+- **落地结果（已完成）**：决策改为「历史消息以 Agno run messages 为主，NeoBot 的队列只用于构造提示词/动态上下文」。`build_agno_agent` 现在接 `db=AsyncSqliteDb`（`<DATA_DIR>/agno/sessions.db`，`NEOBOT_AGNO_SESSIONS`/`NEOBOT_AGNO_SESSION_DB` 可关可改）、`add_history_to_context=True`、`store_history_messages=True`、`store_tool_messages=True`、`num_history_messages`（`NEOBOT_AGNO_HISTORY_MESSAGES`，默认 500）；`session_id=neobot:<会话键>` 真正承载历史；每轮只发增量（`agent_agno_turn.py` 的水位线 + `session.known_prefix`），system 提示词走 `system_message(add_to_agent_memory=False)` 不落历史。契约断言由 `agent_history_policy(agent)` 暴露，回归测试见 `app/tests/modules/reply/test_agno_session_history.py`。
 
 ---
 
@@ -294,7 +295,7 @@ Agno 侧证据均取自 `.venv/Lib/site-packages/agno/`（3.3.3 实测安装版�
 - **风险**：**中**。`StateTools` 的草稿/plan 语义比 Agno 的 `requires_user_input` 富（多问题、部分回答、`record_plan_decision`），直接映射会丢信息。建议**只迁 `ask_user_question` 单问题形态**，多问题与 plan 保留自研，并在 `question_status` 返回里标注来源。
 - **顺序**：4（P0-1 之后第一件事）。
 
-#### P1-2 把 `_consumed_prefix_length` 换成基于 `tool_call_id` 的显式对齐
+#### P1-2 把 `_consumed_prefix_length` 换成基于 `tool_call_id` 的显式对齐 —— ✅ 已完成（改为按 run_output.messages 的标记对齐）
 
 - **现状**：`turn.py:81-120`，按内容多重集合贪心匹配；`:123` `_new_entries` 依赖它切出新消息。
 - **目标形态**：bridge 在 `invoke` 前记录 `(tool_call_id, tool_name)` 序列与 `assistant` 消息数；run 结束后按 `tool_call_id` 集合对齐，`messages` 尾部即新增，无需内容猜测。
@@ -302,6 +303,7 @@ Agno 侧证据均取自 `.venv/Lib/site-packages/agno/`（3.3.3 实测安装版�
 - **影响面**：`agno_adapter/{turn,tools}.py`，仅 2 文件。
 - **风险**：**中低**。`_consumed_prefix_length` 现在承担「丢弃空 assistant 占位」的副作用（`turn.py:126-129`），替换时要保留等价过滤。
 - **顺序**：5。
+- **落地结果（已完成）**：`_consumed_prefix_length` 已删除。新增消息改为由 `run_output.messages` 自己区分：`from_history` 标记的是 session 回放的历史，与本次下发输入同一对象的是本轮增量，剩下的才是本轮产出（`collect_new_messages(result)`）。不再有内容多重集合贪心匹配。
 
 #### P1-3 把「审核」的 JSON 契约改为 `output_schema`
 

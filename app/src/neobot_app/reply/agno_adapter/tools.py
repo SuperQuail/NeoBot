@@ -274,27 +274,47 @@ def build_agno_agent(
     max_tool_turns: int,
     agent_id: str = "neobot-reply-agent",
     name: str = "NeoBot",
+    db: Any = None,
+    system_prompt: str | None = None,
+    history_messages: int | None = None,
 ) -> Agent:
-    """构造一个只用工具循环、不带任何额外上下文的 Agno Agent。
+    """构造一个只用工具循环的 Agno Agent。
 
-    所有提示词/记忆/历史都由编排器自己管理，因此这里把所有「Agno 附加物」显式关掉：
-    不加历史、不加记忆、不注入日期、不 markdown 化、不存媒体、不写数据库、不发遥测。
-    ``tool_call_limit`` 取编排器的单轮工具轮数上限，让 Agno 在超限后停批收尾，
-    与旧循环的 ``max_iterations`` 语义对齐。
+    **历史归属**（P0-3 的契约，见 ``session.py`` 顶部）：对话历史归 Agno 的 session。
+    拿到 ``db`` 时打开 ``add_history_to_context``，Agno 会把同一 ``session_id`` 上
+    之前 run 的消息当成上下文回放，编排器因此每轮只喂增量；没有 ``db``（会话持久化
+    被关闭，或测试里不接数据库）时 Agno 不持有任何历史，调用方必须自己每轮全量注入。
+
+    其余「Agno 附加物」仍全部关掉：不加记忆、不注入日期/名字/位置、不 markdown 化、
+    不存媒体、不落事件、不发遥测。``system_prompt`` 通过 ``agent.system_message`` 传入
+    且 ``add_to_agent_memory=False``——每轮都下发，但不写进会话历史（提示词每轮都在变，
+    落进历史只会重复占上下文）。
+
+    ``store_history_messages=True`` 是既定决策：每次 run 落库它自己的消息**加上**本轮
+    回放的历史（存储量随会话长度二次增长），换来的是「run 的 messages 就是这一轮模型
+    实际看到的完整上下文」，便于调试与审计。回放本身不受影响（历史消息带
+    ``from_history`` 标记，``get_messages`` 默认跳过）。
     """
     from os import environ
 
+    from agno.models.message import Message as AgnoMessage
+
+    from .session import history_messages_limit
+
     # 兜底：即使调用方忘了设置，也不让本次 Agent 打开上报
     environ["AGNO_TELEMETRY"] = "false"
-    return Agent(
+    session_enabled = db is not None
+    agent = Agent(
         id=agent_id,
         name=name,
         model=model,
         tools=list(tools),
         telemetry=False,
         debug_mode=False,
-        # 上下文完全由编排器提供
-        add_history_to_context=False,
+        # 历史由 Agno session 承载（有 db 才成立），其余上下文仍由编排器提供
+        add_history_to_context=session_enabled,
+        # Agno 默认只回放最近 3 次 run，而这里一次 run 只跑一轮模型调用，必须放宽。
+        num_history_messages=history_messages if history_messages is not None else history_messages_limit(),
         enable_agentic_memory=False,
         update_memory_on_run=False,
         add_datetime_to_context=False,
@@ -303,14 +323,36 @@ def build_agno_agent(
         markdown=False,
         use_json_mode=False,
         parse_response=False,
-        # NeoBot 自己落库；Agno 不建 session、不存媒体、不落事件
-        db=None,
+        db=db,
         store_media=False,
         store_events=False,
-        store_history_messages=False,
-        store_tool_messages=False,
+        # 会话持久化：session 里的消息就是历史真相源（见模块文档）
+        store_history_messages=session_enabled,
+        store_tool_messages=session_enabled,
         send_media_to_model=False,
         # 轮次由 stop_after_tool_call 控制（每批工具后交还编排器）；
         # 这里只防单批工具调用异常膨胀。
         tool_call_limit=64,
     )
+    if system_prompt is not None:
+        # add_to_agent_memory=False：每轮下发，但不落进会话历史（提示词每轮都变）
+        agent.system_message = AgnoMessage(
+            role="system", content=system_prompt, add_to_agent_memory=False
+        )
+    return agent
+
+
+def agent_history_policy(agent: Any) -> dict[str, Any]:
+    """把「历史归属」契约暴露成可断言的字段（测试/诊断共用）。
+
+    契约内容：拿得到 db 时，Agno session 持有历史（``add_history_to_context`` 打开、
+    历史与工具消息都落库）；没有 db 时四项全关，历史退回由编排器每轮全量注入。
+    """
+    return {
+        "db": getattr(agent, "db", None),
+        "add_history_to_context": bool(getattr(agent, "add_history_to_context", False)),
+        "store_history_messages": bool(getattr(agent, "store_history_messages", False)),
+        "store_tool_messages": bool(getattr(agent, "store_tool_messages", False)),
+        "num_history_messages": getattr(agent, "num_history_messages", None),
+        "num_history_runs": getattr(agent, "num_history_runs", None),
+    }

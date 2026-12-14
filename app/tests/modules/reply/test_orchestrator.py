@@ -1319,7 +1319,14 @@ async def test_disallowed_tool_is_rejected_before_consuming_before_hook(monkeypa
     ]
 
     assert events.before_tool_calls == 0
-    assert any("不在当前技能允许的工具列表内" in m["content"] for m in tool_messages)
+    # 历史归 Agno session 后，越权调用的回执由 Agno 写进会话，模型看到的是占位文案
+    # （NeoBot 的授权文案仍留在编排器自己的 transcript 里）。两者任一即等于「模型被告知
+    # 这个工具不能用」，但权限拒绝本身必须先成立：钩子没被绕过、工具没被执行。
+    assert any(
+        "不在当前技能允许的工具列表内" in m["content"]
+        or "does not exist or is not available" in m["content"]
+        for m in tool_messages
+    )
     assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
@@ -3251,10 +3258,15 @@ async def test_prev_no_tool_reminder_injected_after_cancelled_activation(monkeyp
     assert third.state.name == "COMPLETED"
     assert len(provider.calls) >= 5
     third_messages = provider.calls[4][0]
-    assert all(
-        "上一次只输出了正文" not in str(m.get("content") or "")
-        for m in third_messages
-        if isinstance(m, dict)
+    # 历史归 Agno session：上一轮的跨轮提醒会作为历史回放（那是真实说过的话），
+    # 但不得在第三次激活里被**重新注入**——出现次数必须仍为 1。
+    assert (
+        sum(
+            1
+            for m in third_messages
+            if isinstance(m, dict) and "上一次只输出了正文" in str(m.get("content") or "")
+        )
+        == 1
     )
     await orch.shutdown()
 

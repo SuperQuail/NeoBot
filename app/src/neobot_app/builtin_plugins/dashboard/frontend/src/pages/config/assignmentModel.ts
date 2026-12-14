@@ -78,12 +78,15 @@ export function typeLabel(meta: RoleMeta, data: ModelsPayload | null): string {
   return meta.model_type_label || data?.model_type_labels?.[expected] || expected;
 }
 
-/** 现有配置里已有的网关模型：provider=magpie 的条目，或标记为 @magpie 的条目 */
+/**
+ * 现有配置里已有的网关模型：只认后端模型视图给的判定结果。
+ *
+ * 判据（provider / api_key 标记 / 回环网关地址）统一在后端
+ * `magpie/entry.py:is_magpie_entry`，前端不再自己推断，避免两套判据错位。
+ */
 export function isMagpieModel(model: ModelItem): boolean {
-  const entry = (model.entry || {}) as Record<string, unknown>;
-  const provider = String(model.provider ?? entry.provider ?? '').trim().toLowerCase();
-  const apiKey = String(entry.api_key ?? entry.apiKey ?? '').trim();
-  return provider === MAGPIE_PROVIDER || apiKey === MAGPIE_API_KEY_MARK;
+  if (typeof model.is_magpie === 'boolean') return model.is_magpie;
+  return model.source === 'magpie' || model.source === 'magpie-group';
 }
 
 /** 模型库条目里声明的供应商模型名（真正发给供应商的 model 字段） */

@@ -137,17 +137,29 @@ class EnvConfig:
         return cls.PLATFORM_NAME_ALIASES.get(stripped.casefold(), stripped)
 
     @classmethod
-    def get_api_platform_config(cls, platform_name: str) -> ApiPlatformConfig:
+    def get_api_platform_config(
+        cls,
+        platform_name: str,
+        *,
+        api_key_mark: str | None = None,
+    ) -> ApiPlatformConfig:
         """根据平台名读取 `<平台名>_URL` 与 `<平台名>_APIKey`。
 
         ``provider=magpie`` 是本地网关的特殊供应商：凭据不来自环境变量，而由
         :mod:`neobot_app.magpie.credentials` 在**校验回环地址**后从网关管理器取。
         校验不通过时 URL 与 Key 都留空（视作未配置），网关 Key 绝不会发给别的地址。
+
+        模型条目自己带 ``api_key`` 标记（``@magpie`` / ``@magpie:<caller>``）时，
+        通过 ``api_key_mark`` 传进来：标记里的调用方名字解析到网关的同名 caller key，
+        让网关按调用方分组统计。判据与 ``magpie.entry.is_magpie_entry`` 同一套。
         """
         normalized_name = cls._normalize_platform_name(platform_name)
+        mark = str(api_key_mark or "").strip()
 
-        if normalized_name.casefold() == "magpie":
-            return cls._magpie_platform_config(normalized_name)
+        from neobot_app.magpie.entry import is_magpie_marker, is_magpie_provider_name
+
+        if is_magpie_provider_name(normalized_name) or is_magpie_marker(mark):
+            return cls._magpie_platform_config(normalized_name, mark or "@magpie")
 
         return ApiPlatformConfig(
             name=normalized_name,
@@ -156,9 +168,9 @@ class EnvConfig:
         )
 
     @staticmethod
-    def _magpie_platform_config(name: str) -> ApiPlatformConfig:
-        """``@magpie`` 标记 -> (网关地址, 网关 Key)；不可信时返回空凭据。"""
-        from neobot_app.magpie.catalog import resolve_gateway
+    def _magpie_platform_config(name: str, api_key_mark: str = "@magpie") -> ApiPlatformConfig:
+        """``@magpie`` / ``@magpie:<caller>`` 标记 -> (网关地址, 网关 Key)；不可信时返回空凭据。"""
+        from neobot_app.magpie.catalog import resolve_gateway, resolve_manager
         from neobot_app.magpie.credentials import (
             MAGPIE_API_KEY_MARK,
             MagpieCredentialError,
@@ -166,12 +178,15 @@ class EnvConfig:
         )
 
         gateway_url, gateway_key = resolve_gateway()
+        manager = resolve_manager()
+        caller_lookup = getattr(manager, "caller_key", None)
         try:
             base_url, api_key = resolve_gateway_credentials(
-                api_key=MAGPIE_API_KEY_MARK,
+                api_key=api_key_mark or MAGPIE_API_KEY_MARK,
                 base_url=gateway_url,
                 gateway_url=gateway_url,
                 gateway_key=gateway_key or "",
+                caller_key_lookup=caller_lookup if callable(caller_lookup) else None,
             )
         except MagpieCredentialError:
             return ApiPlatformConfig(name=name)

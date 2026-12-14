@@ -14,6 +14,7 @@ from neobot_app.config.availability import (
 )
 from neobot_app.config.loader.backup import backup_config
 from neobot_app.config.loader.converter import dataclass_to_toml, dict_to_dataclass
+from neobot_app.magpie.entry import is_magpie_entry
 from neobot_app.utils.atomic import atomic_write_text
 from neobot_app.utils.logger import get_module_logger
 
@@ -350,7 +351,14 @@ class Config:
 
             platform_config = None
             if provider_name:
-                platform_config = EnvConfig.get_api_platform_config(provider_name)
+                # 条目自带 ``@magpie`` / ``@magpie:<caller>`` 标记时才多传一个参数：
+                # 没标记的普通条目调用形式与历史一致（外部/测试的桩函数照旧可用）。
+                entry_mark = str(getattr(model_config, "api_key", "") or "").strip()
+                platform_config = (
+                    EnvConfig.get_api_platform_config(provider_name, api_key_mark=entry_mark)
+                    if entry_mark
+                    else EnvConfig.get_api_platform_config(provider_name)
+                )
                 if not platform_config.url:
                     missing.append(f"平台 {provider_name}_URL 配置")
                 if not platform_config.api_key:
@@ -414,7 +422,10 @@ class Config:
                     pricing,
                     settings,
                     bool(getattr(model_config, "native_vision", False)),
-                    provider_name.casefold() != "magpie"
+                    not is_magpie_entry(
+                        model_config,
+                        base_url=getattr(platform_config, "url", "") or "",
+                    )
                     and bool(getattr(model_config, "use_system_proxy", False)),
                     model_type_value,
                     str(getattr(model_config, "billing_script", "") or "").strip(),

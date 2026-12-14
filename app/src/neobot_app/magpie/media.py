@@ -17,6 +17,9 @@ from urllib.parse import quote
 
 import httpx
 
+from neobot_app.magpie.entry import is_magpie_entry
+
+#: 网关回环地址前缀（只用于日志/展示；判据统一走 :func:`is_magpie_entry`）
 GATEWAY_PREFIX = "http://127.0.0.1:9983"
 _PROVIDER_TTL_SECONDS = 300.0
 #: (网关地址, 模型 id) -> (过期时间, 上游供应商)
@@ -24,10 +27,8 @@ _provider_cache: dict[tuple[str, str], tuple[float, str]] = {}
 
 
 def is_magpie_model(model: Any) -> bool:
-    """注册模型是否指向本机 Magpie 网关。"""
-    base_url = str(getattr(model, "base_url", "") or "").casefold()
-    provider = str(getattr(model, "provider_name", "") or "").casefold()
-    return base_url.startswith(GATEWAY_PREFIX) or provider == "magpie"
+    """注册模型是否指向本机 Magpie 网关（判据统一在 ``magpie.entry``）。"""
+    return is_magpie_entry(model)
 
 
 async def upstream_provider(client: httpx.AsyncClient, model_name: str) -> str:

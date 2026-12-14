@@ -3,7 +3,8 @@
 分工很清楚：
 
 - **Agno 负责**：模型调用 → 解析 tool_calls → 执行工具 → 回填工具结果 → 再调用模型，
-  直到模型不再要工具或命中工具轮数上限。
+  直到模型不再要工具或命中工具轮数上限；还有**会话历史**——同一 ``session_id`` 上
+  之前 run 的消息由 session（SQLite）承载，本轮只需要把新增的那几条喂进去。
 - **编排器负责**：提示词、动态上下文、挂起/新消息、静默提醒、权限、发送副作用、
   取消语义、计费与调试记录——这些都在调用本模块之前或之后完成。
 
@@ -13,7 +14,6 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
 from typing import Any
 
 from .events import AgnoTurnResult, AgnoTurnTimeout
@@ -75,52 +75,29 @@ def _agno_result_to_dict(message: Any) -> dict:
     return result
 
 
-def _consumed_prefix_length(original: list[dict], messages: list[Any]) -> int:
-    """算出编排器消息列表里有多少条历史已经被这次 Agno 调用「消费」掉。
+def _new_entries(result: AgnoTurnResult, sent: list[Any] | None = None) -> list[dict]:
+    """这次 run **新产出**的消息（assistant 正文 / tool_calls / 工具结果）。
 
-    Agno 会基于传入的消息累积生成自己的 assistant/tool 消息，最终列表 = 前缀 +
-    新增。系统提示与上下文块会被 Agno 拆进 system / user，所以这里按「内容序列
-    在 Agno 侧消息里的最长匹配前缀」来算，而不是按角色数量硬套。
+    判据全部来自 ``run_output.messages`` 本身，不再按内容去猜「消费了多少历史」：
+
+    * ``from_history`` 为真 —— Agno 从 session 回放的历史，编排器早就有；
+    * 与本次下发的输入是同一个对象 —— 那是我们喂进去的增量，不是新产出。
+
+    于是「新增」= 这次 run 自己生成的那几条，与历史长短、内容重复与否都无关。
     """
-    if not original:
-        return 0
-    agno_texts: list[str] = []
-    for message in messages:
-        content = getattr(message, "content", None)
-        if isinstance(content, str):
-            agno_texts.append(content)
-        elif content is not None:
-            agno_texts.append(json.dumps(content, ensure_ascii=False))
-    # 两条消息内容可能相同（连续的空正文），按多重集合贪心匹配即可
-    remaining = Counter(agno_texts)
-    consumed = 0
-    for message in original:
-        content = message.get("content")
-        if isinstance(content, str):
-            probe = content
-        elif content is None:
-            probe = ""
-        else:
-            probe = json.dumps(content, ensure_ascii=False)
-        if not remaining.get(probe):
-            break
-        remaining[probe] -= 1
-        consumed += 1
-    return consumed
-
-
-def _new_entries(original: list[dict], messages: list[Any]) -> list[dict]:
-    """这次 run 新增的消息（assistant 正文 / tool_calls / 工具结果）。"""
-    consumed = _consumed_prefix_length(original, messages)
-    tail = list(messages[consumed:])
-    result: list[dict] = []
-    for message in tail:
+    sent_ids = {id(message) for message in (sent or ())}
+    entries: list[dict] = []
+    for message in result.messages:
+        if getattr(message, "from_history", False):
+            continue
+        if id(message) in sent_ids:
+            continue
         converted = _agno_result_to_dict(message)
         if converted["role"] == "assistant" and not converted.get("content") and not converted.get("tool_calls"):
             # Agno 有时会塞一条空 assistant 占位；编排器不需要它，留着只会污染历史
             continue
-        result.append(converted)
-    return result
+        entries.append(converted)
+    return entries
 
 
 def _failure_hint(name: str, failures: int) -> str:
@@ -142,22 +119,82 @@ async def run_agno_turn(
     model_caller: Any = None,
     response_observer: Any = None,
     session_id: str | None = None,
+    session_store: Any = None,
+    system_prompt: str | None = None,
 ) -> AgnoTurnResult:
     """跑一轮 Agno 工具循环。
 
     参数：
 
-    - ``messages``：本轮完整入参（system + 动态上下文 + 历史 + 提醒块），不会被修改；
+    - ``messages``：**本轮新增**的消息（新用户消息、静默提醒、图片附录…），不含历史
+      与 system 提示词，不会被修改。历史由 Agno 从 ``session_id`` 的 session 里读；
     - ``bridge``：已经把执行器包好的工具桥；
     - ``max_tool_turns``：单轮工具轮数上限（映射到 Agno 的 ``tool_call_limit``）；
     - ``model_timeout``：整轮超时（静默预算 / 单次回复上限），命中时抛
       :class:`AgnoTurnTimeout`；
     - ``cancel_requested``：无参回调，返回 True 时在本批工具结束后停止循环
       （工具里的 ``cancel`` 已经通过 ``event.state`` 生效，这里只是兜底不再继续花钱）；
-    - ``model_caller``：可选的宿主模型调用钩子。
+    - ``model_caller``：可选的宿主模型调用钩子；
+    - ``session_id`` / ``session_store``：会话标识与存储（见 ``session.py``）。store 能
+      给出 db 时开启会话持久化：历史归 Agno，同一会话的 run 按 session 串行化；
+    - ``system_prompt``：本轮 system 提示词（每轮都变，作为 Agent 的 system_message
+      下发，不写进会话历史）。
 
-    返回值里的 ``messages`` 是 Agno 的原始消息列表，供调用方做前缀比对。
+    返回值里的 ``messages`` 是 Agno 的原始消息列表，``sent_messages`` 是本次下发的那几条，
+    两者相减（并剔除 ``from_history``）就是本轮新产出的消息。
     """
+    store = session_store
+    if session_id and store is None:
+        from .session import get_session_store
+
+        store = get_session_store()
+    db = store.db if (session_id and store is not None) else None
+    if db is None:
+        return await _run_turn(
+            provider=provider,
+            messages=messages,
+            bridge=bridge,
+            max_tool_turns=max_tool_turns,
+            model_timeout=model_timeout,
+            cancel_requested=cancel_requested,
+            model_caller=model_caller,
+            response_observer=response_observer,
+            session_id=session_id,
+            db=None,
+            system_prompt=system_prompt,
+        )
+    # 同一会话的 run 串行化：两个并发 run 各自写一份 session 会互相覆盖（丢消息）。
+    async with store.lock(session_id):
+        return await _run_turn(
+            provider=provider,
+            messages=messages,
+            bridge=bridge,
+            max_tool_turns=max_tool_turns,
+            model_timeout=model_timeout,
+            cancel_requested=cancel_requested,
+            model_caller=model_caller,
+            response_observer=response_observer,
+            session_id=session_id,
+            db=db,
+            system_prompt=system_prompt,
+        )
+
+
+async def _run_turn(
+    *,
+    provider: Any,
+    messages: list[dict],
+    bridge: AgnoToolBridge,
+    max_tool_turns: int,
+    model_timeout: float | None,
+    cancel_requested: Any,
+    model_caller: Any,
+    response_observer: Any,
+    session_id: str | None,
+    db: Any,
+    system_prompt: str | None,
+) -> AgnoTurnResult:
+    """真正跑一次 run（调用方已按需持有会话锁）。"""
     import asyncio
 
     disable_agno_telemetry()
@@ -176,12 +213,16 @@ async def run_agno_turn(
         tools=[toolkit],
         max_tool_turns=max_tool_turns,
         agent_id=f"neobot-{_model_id(provider)}",
+        db=db,
+        system_prompt=system_prompt,
     )
     model.call_timeout = max(0.1, float(model_timeout)) if model_timeout is not None else None
+    # 本轮下发的增量（不含历史）：run 结束后用它把「新产出」从 run_output.messages 里分出来
+    sent_messages = [to_agno_message(message) for message in messages]
     # 超时只约束模型调用（在适配层内完成）：工具执行有自己的依赖超时与后置事件，
     # 不能被模型超时连带掐断。
     run = agent.arun(
-        input=[to_agno_message(message) for message in messages],
+        input=sent_messages,
         stream=False,
         **({"session_id": session_id} if session_id else {}),
     )
@@ -251,22 +292,30 @@ async def run_agno_turn(
             # 待审 requirement（不加 await 地反复请求模型），拒绝的理由也到不了模型。
             break
     agno_messages = list(getattr(run_output, "messages", None) or [])
+    # 只统计本轮自己产出的消息：历史（from_history）与本轮输入（sent）都不算。
+    sent_ids = {id(message) for message in sent_messages}
+    own_messages = [
+        message
+        for message in agno_messages
+        if not getattr(message, "from_history", False) and id(message) not in sent_ids
+    ]
     return AgnoTurnResult(
         messages=agno_messages,
+        sent_messages=sent_messages,
         raw_response=model.raw_response or {},
         tool_names=list(bridge.called_tools),
-        tool_failures=_count_failures(agno_messages),
+        tool_failures=_count_failures(own_messages),
         image_parts=[],
         usage=_last_usage(agno_messages),
         finish_reason=_last_finish_reason(agno_messages),
         cancelled=bool(cancel_requested()) if callable(cancel_requested) else False,
-        model_calls=max(1, len([m for m in agno_messages if getattr(m, "role", "") == "assistant"])),
+        model_calls=max(1, len([m for m in own_messages if getattr(m, "role", "") == "assistant"])),
     )
 
 
-def collect_new_messages(result: AgnoTurnResult, original: list[dict]) -> list[dict]:
-    """把这次 run 新增的消息取出来（已转换成编排器 dict）。"""
-    return _new_entries(original, result.messages)
+def collect_new_messages(result: AgnoTurnResult) -> list[dict]:
+    """本轮新产出的消息（已转换成编排器 dict）；历史与本轮输入都不在里面。"""
+    return _new_entries(result, getattr(result, "sent_messages", ()))
 
 
 def collect_images(result: AgnoTurnResult) -> list[dict]:

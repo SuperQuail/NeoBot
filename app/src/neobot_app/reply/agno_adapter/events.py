@@ -27,8 +27,10 @@ class AgnoTurnResult:
     图片与用量要交给原生视觉与计费链路，取消标记决定外层循环是否终止。
     """
 
-    #: Agno 原生消息（转回编排器 dict 之前），用于统计被消费掉的历史前缀
+    #: Agno 原生消息（转回编排器 dict 之前）：历史 + 本轮输入 + 本轮产出
     messages: list[Any] = field(default_factory=list)
+    #: 本轮下发给 Agno 的那几条（与 messages 里的同一个对象）：用于把「输入」和「产出」分开
+    sent_messages: list[Any] = field(default_factory=list)
     #: 本轮内执行的工具名（按执行顺序，含失败）
     tool_names: list[str] = field(default_factory=list)
     #: 本轮内工具失败次数

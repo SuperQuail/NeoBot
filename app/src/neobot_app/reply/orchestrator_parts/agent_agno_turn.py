@@ -2,11 +2,16 @@
 
 这里只负责把编排器已经准备好的东西交给 Agno，再把 Agno 的结果回填到编排器状态上：
 
-* 入参：本轮完整 ``messages``（system + 动态上下文 + 历史 + 提醒块）、本轮工具表；
+* 入参：**本轮新增**的消息切片（新用户消息、静默提醒、图片附录…）与本轮 system 提示词；
 * 交给 Agno：模型调用、tool_calls 解析、工具执行（经 :meth:`execute_reply_tool`）、
-  结果回填、再调用模型——直到模型不再要工具或命中工具轮数上限；
+  结果回填、再调用模型——直到模型不再要工具或命中工具轮数上限；**对话历史由 Agno 的
+  session 承载**（同一 ``neobot:<会话键>`` 的多次 run 共享一份历史）；
 * 留在编排器：提示词、动态上下文、挂起/新消息、静默提醒、权限、发送副作用、
   取消语义、计费与调试记录。
+
+编排器自己的 ``messages`` 列表仍然是 NeoBot 侧的完整 transcript（队列渲染 + 注入块 +
+Agno 产出），用来做 token 估算、压缩、审核判定与观测；但它**不再整段喂给 Agno**——
+每轮只发水位线之后的那几条，避免同一段历史在 NeoBot 与 session 里各存一份。
 
 循环在调完一次模型、执行完一批工具后**交还**给外层 ``_run_agent_mode_inner``：
 外层继续做增量注入（``wait`` 新消息、后台通知、挂起恢复、新成员档案）与视觉降级判断，
@@ -25,52 +30,56 @@ if TYPE_CHECKING:
     from neobot_app.message.queue import MessageQueue
     from neobot_app.reply.event import ReplyEvent
 
-#: magpie 本地网关的默认地址前缀（``MAGPIE_BASE_URL`` 去掉 ``/v1``）。
-#: 网关自己记账（含缓存命中与计费），NeoBot 再记一遍就是双份。
-_MAGPIE_BASE_URL_PREFIX = "http://127.0.0.1:9983"
-#: magpie 网关的供应商名 / 注册名（``provider=magpie``）
-_MAGPIE_PROVIDER_NAME = "magpie"
+#: ``AgentLoopState`` 上记录「已经喂到第几条」的属性名。
+#:
+#: 每条管线一份（``state`` 每次激活新建）：管线内 ``messages`` 只增不改，水位线之后就是
+#: 本轮要发的新增部分；管线之间靠 Agno session 自己带着历史走，不靠这个数。
+_SENT_THROUGH_ATTR = "agno_sent_through"
 
 
-def _provider_wrappers(provider: Any) -> list[Any]:
-    """展开 provider 包装层（原生视觉回退包装器），内层才是真正发请求的 provider。"""
-    chain: list[Any] = []
-    current = provider
-    for _ in range(4):
-        if current is None or any(current is item for item in chain):
-            break
-        chain.append(current)
-        inner = getattr(current, "_primary", None)
-        if inner is None:
-            break
-        current = inner
-    return chain
+def split_system_prompt(messages: list[dict]) -> tuple[str | None, int]:
+    """取出开头的 system 提示词并返回 ``(文本, 跳过的条数)``。
 
-
-def is_magpie_provider(provider: Any) -> bool:
-    """provider 是否指向 magpie 本地网关。
-
-    命中即表示「计费与缓存都归网关」，NeoBot 不再自己记账。三条判据任一成立即可：
-
-    1. ``base_url`` 以 ``http://127.0.0.1:9983`` 开头（网关默认地址）；
-    2. ``registered_key`` 或 ``provider_name`` 等于 ``magpie``；
-    3. ``platform`` 字段就是 ``magpie``。
-
-    provider 可能是原生视觉回退包装器，所以逐个展开包装层判断——外层未必代理
-    ``base_url``，但真正发请求的是内层实例。
+    提示词每轮都在变（技能索引、允许工具、群档案…），不能当成会话历史的一部分落进
+    session：它作为 Agent 的 ``system_message``（``add_to_agent_memory=False``）每轮下发。
     """
-    for candidate in _provider_wrappers(provider):
-        base_url = getattr(candidate, "base_url", None)
-        if isinstance(base_url, str) and base_url.strip().casefold().startswith(_MAGPIE_BASE_URL_PREFIX):
-            return True
-        registered = getattr(candidate, "registered_key", None)
-        if isinstance(registered, str) and registered.strip().casefold() == _MAGPIE_PROVIDER_NAME:
-            return True
-        for attribute in ("platform", "provider_name"):
-            value = getattr(candidate, attribute, None)
-            if isinstance(value, str) and value.strip().casefold() == _MAGPIE_PROVIDER_NAME:
-                return True
-    return False
+    from neobot_app.reply.agno_adapter.model import content_to_text
+
+    index = 0
+    parts: list[str] = []
+    while index < len(messages) and str(messages[index].get("role") or "") == "system":
+        parts.append(content_to_text(messages[index].get("content")))
+        index += 1
+    if index == 0:
+        return None, 0
+    return "\n\n".join(part for part in parts if part), index
+
+
+def _turn_delta(
+    messages: list[dict], skip: int, *, sent_through: int | None
+) -> tuple[list[dict], bool]:
+    """算出本轮要发给 Agno 的那一段，以及要不要推进水位线。
+
+    ``sent_through`` 是本管线内已经喂到第几条的位置（``None`` 表示没有会话历史，
+    退回「每轮全量注入」的旧行为）。返回的第二项为真时，本轮结束后把水位线推到
+    ``messages`` 的末尾——本轮发过的与 Agno 刚产出的都已经在 session 里了。
+    """
+    if sent_through is None:
+        return list(messages[skip:]), False
+    delta = list(messages[max(skip, sent_through):])
+    if not delta:
+        # 极端兜底：没有任何新增可发时，至少把最后一条消息重发一次，
+        # 不让 Agno 收到空输入（按设计每轮都会注入时间块，正常走不到这里）。
+        delta = list(messages[-1:])
+    return delta, True
+
+#: magpie 本地网关的判据统一由 :mod:`neobot_app.magpie.entry` 提供；
+#: 命中即表示「计费与缓存都归网关」，NeoBot 不再自己记账。
+def is_magpie_provider(provider: Any) -> bool:
+    """provider（含原生视觉回退包装层）是否指向 Magpie 本地网关。"""
+    from neobot_app.magpie.entry import is_magpie_provider as _entry_is_magpie_provider
+
+    return _entry_is_magpie_provider(provider)
 
 
 class AgentAgnoTurnMixin:
@@ -106,6 +115,10 @@ class AgentAgnoTurnMixin:
         """
         from neobot_app.reply.agno_adapter import run_agno_turn
         from neobot_app.reply.agno_adapter.events import AgnoTurnTimeout
+        from neobot_app.reply.agno_adapter.session import (
+            get_session_store,
+            session_id_for,
+        )
         from neobot_app.reply.agno_adapter.turn import collect_new_messages
 
         batch_image_parts: list[dict] = []
@@ -127,6 +140,23 @@ class AgentAgnoTurnMixin:
         model_timeout = (
             max(0.1, remaining) if remaining is not None else self._get_model_response_timeout_seconds(event)
         )
+        # ── 历史归属：Agno session 存历史，本轮只发新增 ──
+        # system 提示词单独作为 Agent 的 system_message 每轮下发；其余历史由 session 回放，
+        # 编排器的 messages 只用于构造提示词/动态上下文与本地观测。
+        store = get_session_store()
+        session_id = session_id_for(queue_key)
+        system_prompt, skip = split_system_prompt(messages)
+        sent_through = getattr(state, _SENT_THROUGH_ATTR, None)
+        if sent_through is None and store.enabled:
+            # 管线第一轮：会话里已经带过的部分不再重发（冷启动时等于全量注入一次，
+            # 之后每次只发这个会话没见过的新增）。
+            sent_through = skip + await store.known_prefix(session_id, messages[skip:])
+        delta_messages, track_watermark = _turn_delta(messages, skip, sent_through=sent_through)
+        # 原生视觉的图片附录拼在本轮增量末尾，因此历史仍然是纯文本。
+        outgoing_messages = (
+            vision_context.request_messages(delta_messages) if native_vision_active else delta_messages
+        )
+
         async def call_model(request: list[dict], tools: list[dict] | None) -> dict:
             before = await self._emit_runtime_event(
                 "model.call.before", event, queue_key=queue_key, iteration=iteration + 1,
@@ -159,7 +189,9 @@ class AgentAgnoTurnMixin:
         try:
             result = await run_agno_turn(
                 provider=self._provider,
-                messages=request_messages,
+                # 只发本轮新增；历史由 session 回放（见 session.py）
+                messages=outgoing_messages,
+                system_prompt=system_prompt,
                 bridge=bridge,
                 # 外层 for 循环本身就是「一次模型调用」的粒度；Agno 之后会接管
                 # 工具轮。这里传 1 表示：本次 run 只跑这一轮模型调用 + 本轮工具，
@@ -169,8 +201,10 @@ class AgentAgnoTurnMixin:
                 cancel_requested=lambda: bool(state.cancelled),
                 response_observer=observe,
                 model_caller=call_model,
-                # 稳定会话标识：后续 continue_run / 审批持久化的挂载点。
-                session_id=f"neobot:{queue_key}",
+                # 稳定会话键（不是事件 id）：同一聊天的多次 run 共享一份会话历史，
+                # 进程重启后也接着上一段对话；store 给出 db 时历史归 Agno。
+                session_id=session_id,
+                session_store=store,
             )
         except AgnoTurnTimeout:
             if remaining is not None:
@@ -232,7 +266,9 @@ class AgentAgnoTurnMixin:
             )
 
         # ── 把 Agno 新增的消息接回编排器消息列表 ──
-        new_messages = collect_new_messages(result, request_messages)
+        # 判据是 run_output.messages 自己的标记（历史 / 本轮输入 / 本轮产出），
+        # 不再按内容反推「消费了多少历史」。
+        new_messages = collect_new_messages(result)
         # 不重放未被 Agno 执行的工具；未知/禁用工具只产生拒绝回执。
         for message in new_messages:
             if message.get("role") == "tool" and message.get("content") == (
@@ -253,6 +289,9 @@ class AgentAgnoTurnMixin:
         if callable(commit_reviews):
             commit_reviews()
         messages.extend(new_messages)
+        # 水位线推进到「本轮发过的 + Agno 刚产出的」末尾：这些都已经在 session 里，
+        # 下一轮只发之后新增的部分（提醒块、新消息、图片附录…）。
+        setattr(state, _SENT_THROUGH_ATTR, len(messages) if track_watermark else None)
         if batch_image_parts or result.image_parts:
             vision_context.manual_parts.extend(batch_image_parts)
             vision_context.manual_parts.extend(result.image_parts)
