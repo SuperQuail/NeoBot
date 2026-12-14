@@ -109,10 +109,15 @@ class AgnoToolBridge:
         definitions: list[dict] | None = None,
         excluded: frozenset[str] | None = None,
         approval_required: frozenset[str] | None = None,
+        approval_resolver: Any = None,
     ) -> None:
         self._executor = executor
         #: 需要人工确认的工具名：Agno 会让 run 停在 requires_confirmation。
         self._approval_required = approval_required or frozenset()
+        #: 消费 RunRequirement 的宿主回调：async (name, args) -> (bool, reason)
+        self.approval_resolver = approval_resolver
+        #: 必须穿透 Agno 的致命异常（语音拦截等）：不能被当成普通工具失败回填。
+        self.fatal_error: BaseException | None = None
         self._excluded = excluded or frozenset()
         self._raw_definitions = list(definitions) if definitions is not None else list(executor.definitions())
         #: 本轮已执行过的工具名（含失败），供编排器日志/调试使用
@@ -173,8 +178,14 @@ class AgnoToolBridge:
         异常交给 Agno 的 ``function_call_error`` 处理，与旧循环一样会把失败原因回填给
         模型，但不会重复执行。
         """
+        from neobot_contracts.ports.speaking import SpeechBlocked
+
         self.called_tools.append(name)
-        return await self._executor.execute(name, dict(arguments))
+        try:
+            return await self._executor.execute(name, dict(arguments))
+        except SpeechBlocked as exc:
+            self.fatal_error = exc
+            raise
 
     def _make_entrypoint(self, name: str) -> Callable[..., Any]:
         bridge = self
@@ -252,6 +263,7 @@ class AgnoToolBridge:
                 entrypoint=self._make_entrypoint(name),
                 skip_entrypoint_processing=True,
                 stop_after_tool_call=True,
+                requires_confirmation=name in self._approval_required,
             )
 
 

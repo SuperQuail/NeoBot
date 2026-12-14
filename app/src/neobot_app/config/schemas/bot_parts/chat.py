@@ -191,6 +191,10 @@ class EnhancedChat(Chat):
             "当 ai_reply_check 全量检查开启后，此开关被忽略"
         },
     )
+    tool_approval_required: Optional[list[str]] = field(
+        default_factory=list,
+        metadata={"description": "需要人工确认后才执行的工具名；命中时本轮在 Agno 里暂停并等待审批回调"},
+    )
     long_reply_max_length: Optional[int] = field(
         default=300,
         metadata={"description": "回复最大字符数，超过此长度将触发 fallback 回复"},

@@ -190,11 +190,45 @@ async def run_agno_turn(
     except asyncio.TimeoutError as exc:  # 由编排器决定是沉默取消还是普通超时
         raise AgnoTurnTimeout("model", "agno run timed out") from exc
 
+    # 工具层要求中断本轮（例如语音策略拦截）时，Agno 会把异常当工具失败，这里原样上抛。
+    if getattr(bridge, "fatal_error", None) is not None:
+        raise bridge.fatal_error
+
     if isinstance(model.last_error, TimeoutError):
         raise AgnoTurnTimeout("model", "provider timed out") from model.last_error
     if model.last_error is not None:
         # Agno 可能把 provider 异常吞成空结果；编排器依赖它做错误收尾。
         raise model.last_error
+
+    # ── 审批：Agno 让 run 停在 requires_confirmation，这里消费 RunRequirement ──
+    resolver = getattr(bridge, "approval_resolver", None)
+    pauses = 0
+    while getattr(run_output, "is_paused", False) and pauses < 3:
+        pending = [
+            item
+            for item in (getattr(run_output, "requirements", None) or [])
+            if getattr(item, "needs_confirmation", False)
+        ]
+        if not pending:
+            break
+        for requirement in pending:
+            execution = getattr(requirement, "tool_execution", None)
+            name = str(getattr(execution, "tool_name", "") or "")
+            args = getattr(execution, "tool_args", None) or {}
+            if resolver is None:
+                requirement.reject(note=f"工具 {name} 需要人工确认，但未配置审批回调")
+                continue
+            approved, reason = await resolver(name, dict(args) if isinstance(args, dict) else {})
+            if approved:
+                requirement.confirm()
+            else:
+                requirement.reject(note=reason or f"工具 {name} 未获批准")
+        run_output = await agent.acontinue_run(
+            run_response=run_output, requirements=pending, stream=False
+        )
+        pauses += 1
+        if getattr(bridge, "fatal_error", None) is not None:
+            raise bridge.fatal_error
     agno_messages = list(getattr(run_output, "messages", None) or [])
     return AgnoTurnResult(
         messages=agno_messages,

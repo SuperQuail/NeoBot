@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections import deque
 from typing import Any
 
@@ -59,6 +60,8 @@ class _CoreMixin:
         config_update_callback: Any = None,
         native_vision_provider: Any = None,
         reviewer: Any = None,
+        approval_required: set[str] | None = None,
+        approval_handler: Any = None,
         auto_review: bool = True,
         review_timeout_seconds: float = 30.0,
     ) -> None:
@@ -71,6 +74,9 @@ class _CoreMixin:
         self._numbering = numbering
         self._emoji = emoji_service
         self._emoji_reviewed: set[int] = set()
+        #: 需要人工确认的工具（Agno 会暂停本轮，交由审批回调决定）
+        self._approval_required = set(approval_required or ())
+        self._approval_handler = approval_handler
         self._emoji_pending_review: set[int] = set()
         self._wait = wait_handler
         self._react_emoji = react_emoji_handler
@@ -157,6 +163,22 @@ class _CoreMixin:
             return []
         activation.load({"skills": requested})
         return activation.activated_names()
+
+    def approval_required_tools(self) -> set[str]:
+        """本轮需要人工确认的工具名（只含已授权、确实可用的）。"""
+        return {name for name in self._approval_required if self.is_tool_authorized(name)}
+
+    async def resolve_tool_approval(self, name: str, args: dict) -> tuple[bool, str]:
+        """审批回调：返回 (是否放行, 拒绝时给模型的说明)。"""
+        handler = self._approval_handler
+        if handler is None:
+            return False, f"工具 {name} 需要人工确认，当前未配置审批回调，已拒绝执行"
+        decision = handler(name, dict(args))
+        if inspect.isawaitable(decision):
+            decision = await decision
+        if decision:
+            return True, ""
+        return False, f"工具 {name} 未获批准，已拒绝执行"
 
     def definitions(self) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []

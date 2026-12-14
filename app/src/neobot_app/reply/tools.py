@@ -100,6 +100,8 @@ def build_reply_toolset(
     reviewer: Any = None,
     auto_review: bool = True,
     review_timeout_seconds: float = 30.0,
+    tool_approval_required: list[str] | None = None,
+    tool_approval_handler: Any = None,
 ) -> Toolset:
     executor = ReplyToolExecutor(
         send_reply_handler=send_reply_handler,
@@ -147,6 +149,8 @@ def build_reply_toolset(
         reviewer=reviewer,
         auto_review=auto_review,
         review_timeout_seconds=review_timeout_seconds,
+        approval_required=tool_approval_required,
+        approval_handler=tool_approval_handler,
     )
     definitions = executor.definitions()
     specs = [

@@ -350,6 +350,16 @@ class AgentToolExecMixin:
                     return f"工具调用失败：{_tool_error}\n{hint}".rstrip()
                 return str(result)
 
+            def approval_required_tools(self) -> set[str]:
+                source = getattr(inner, "approval_required_tools", None)
+                return set(source()) if callable(source) else set()
+
+            async def resolve_tool_approval(self, name: str, args: dict) -> tuple[bool, str]:
+                source = getattr(inner, "resolve_tool_approval", None)
+                if callable(source):
+                    return await source(name, args)
+                return False, f"工具 {name} 需要人工确认，但执行器不支持审批"
+
             def definitions(self) -> list[dict]:
                 # 真执行器自己带 definitions；测试用的简化执行器把工具表放在
                 # toolset 上，两种形态都要能取到，避免工具表为空导致整轮失败。
@@ -367,7 +377,11 @@ class AgentToolExecMixin:
         # 执行器可以声明哪些工具需要人工确认；未声明时保持全部直通。
         approval = getattr(inner, "approval_required_tools", None)
         approval_required = frozenset(approval()) if callable(approval) else None
-        executor_bridge = AgnoToolBridge(executor, approval_required=approval_required)
+        executor_bridge = AgnoToolBridge(
+            executor,
+            approval_required=approval_required,
+            approval_resolver=executor.resolve_tool_approval,
+        )
         return executor_bridge
 
     async def _dispatch_unhandled_tool_calls(

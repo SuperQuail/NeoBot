@@ -133,6 +133,10 @@ class AgentToolsetMixin:
             agent_history=messages,
             skills_registry=self._markdown_skills,
             allowed_tools=allowed_tools,
+            tool_approval_required=list(
+                getattr(getattr(self._config, "chat", None), "tool_approval_required", None) or []
+            ),
+            tool_approval_handler=getattr(self, "_tool_approval_handler", None),
             official_platform=self._is_official_platform(event),
             wait_cooldown_seconds=self._get_wait_cooldown_seconds(),
             ai_reply_check=self._get_ai_reply_check(),            ai_reply_check_lightweight=self._get_ai_reply_check_lightweight(),

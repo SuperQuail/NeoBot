@@ -128,6 +128,7 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         sleep_service: Any = None,
         standby_service: Any = None,
         bot_profile: Any = None,
+        tool_approval_handler: Any = None,
     ) -> None:
         self._adapter = adapter
         self._sleep_service = sleep_service
@@ -162,6 +163,8 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         self._markdown_skills = skills_registry
         self._balance_checker = balance_checker
         self._runtime_events = runtime_events
+        #: 需要人工确认的工具回调：async (name, args) -> bool；None 时一律拒绝
+        self._tool_approval_handler = tool_approval_handler
         self._file_server = file_server
         self._credential_manager = credential_manager
         self._config_update_callback = config_update_callback
