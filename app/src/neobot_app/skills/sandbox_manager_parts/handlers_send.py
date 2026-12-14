@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .common import _json
 
@@ -50,9 +50,39 @@ async def _handle_send_file(self: SandboxManagerSkill, args: dict) -> str:
             if r_status == "failed" or (r_retcode is not None and r_retcode != 0):
                 msg = resp.get("message") or resp.get("wording") or str(r_retcode)
                 return _json({"ok": False, "error": f"发送失败(retcode={r_retcode}): {msg}"})
-        return _json({"ok": True, "path": str(path)})
+        return _json(_with_sent_note(self, args, conv_ref, tool="sandbox_manager__send_file",
+                                     action="send_file", text=f"[文件:{path}]", path=path))
     except Exception as e:
         return _json({"ok": False, "error": f"发送失败: {e}"})
+
+
+def _with_sent_note(
+    skill: Any,
+    args: dict,
+    conv_ref: Any,
+    *,
+    tool: str,
+    action: str,
+    text: str,
+    path: Any,
+) -> dict:
+    """发送成功的回执：附带「你通过 X（目标）发送了：Y」注记并写回会话历史。"""
+    from neobot_app.skills.outbound import record_skill_send
+
+    payload: dict = {"ok": True, "path": str(path)}
+    note = record_skill_send(
+        tool=tool,
+        action=action,
+        args=args,
+        text=text,
+        artifacts=(str(path),),
+        origin=f"skill:{tool.split('__', 1)[0]}",
+        recorder=getattr(skill, "_outbound", None),
+        conversation=conv_ref,
+    )
+    if note:
+        payload["sent"] = note
+    return payload
 
 
 async def _handle_send_chat_file(self: SandboxManagerSkill, args: dict) -> str:
@@ -95,7 +125,8 @@ async def _handle_send_chat_file(self: SandboxManagerSkill, args: dict) -> str:
             if r_status == "failed" or (r_retcode is not None and r_retcode != 0):
                 msg = resp.get("message") or resp.get("wording") or str(r_retcode)
                 return _json({"ok": False, "error": f"发送失败(retcode={r_retcode}): {msg}"})
-        return _json({"ok": True, "path": str(path)})
+        return _json(_with_sent_note(self, args, conv_ref, tool="sandbox_manager__send_chat_file",
+                                     action="send_chat_file", text=f"[文件:{path}]", path=path))
     except Exception as e:
         return _json({"ok": False, "error": f"发送失败: {e}"})
 

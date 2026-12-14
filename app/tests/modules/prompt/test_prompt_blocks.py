@@ -80,6 +80,9 @@ def _run_stage(block: Block, composer: PromptComposer, ctx) -> tuple[bool, list[
     if block.stage is Stage.CONTEXT:
         build = composer.build_context(ctx)
         return block.id in build.rendered, [message["content"] for message in build.messages]
+    if block.stage is Stage.TAIL_DATA:
+        texts = [message["content"] for message in composer.build_tail_messages(ctx)]
+        return composer.render_block(block, ctx) in texts, texts
     if block.stage in (Stage.RUNTIME_DATA, Stage.REMINDER, Stage.TIME):
         messages = composer.inject([], ctx, RuntimeState())
         texts = [message["content"] for message in messages]

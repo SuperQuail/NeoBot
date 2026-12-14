@@ -97,6 +97,33 @@ def refresh_balance_query_skill(
             logger.warning(f"刷新余额查询技能失败: {exc}")
 
 
+def _build_outbound_recorder(
+    *,
+    config: Any,
+    group_message_queue: Any,
+    friend_message_queue: Any,
+    uow_factory: Any,
+) -> Any:
+    """技能直发用的外发记录器（统一记录入口的宿主；队列缺失时返回 None）。"""
+    if group_message_queue is None and friend_message_queue is None:
+        return None
+    try:
+        from neobot_app.message.history_recorder import SentHistoryRecorder
+
+        return SentHistoryRecorder(
+            config=config,
+            group_queue=group_message_queue,
+            friend_queue=friend_message_queue,
+            uow_factory=uow_factory,
+            logger=logger,
+            bot_name=str(
+                getattr(getattr(config, "bot", None), "nick_name", "") or "Bot"
+            ),
+        )
+    except Exception:  # pragma: no cover - 构建失败只影响自见性，不影响技能可用
+        return None
+
+
 def build_all_skills(
     *,
     disabled_skills: list[str] | None = None,
@@ -151,6 +178,16 @@ def build_all_skills(
             reviewer_provider = resolve_reviewer_provider(config, agent_provider, logger=logger)
             reviewer_resolved = True
         return reviewer_provider
+
+    # 所有会真正外发的技能共用同一个「外发记录入口」宿主：技能直发的内容
+    # （onebot__call / image_send / 沙箱发文件 / 表情包 / 群管理 / 好友管理）
+    # 都写回会话历史，模型下一轮看得到自己发过什么。
+    outbound = _build_outbound_recorder(
+        config=config,
+        group_message_queue=group_message_queue,
+        friend_message_queue=friend_message_queue,
+        uow_factory=uow_factory,
+    )
 
     mgr = SkillManager(
         eager_tool_skills=(
@@ -249,6 +286,7 @@ def build_all_skills(
             GroupManagementSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
+                outbound=outbound,
                 reviewer=_reviewer(),
                 auto_review=bool(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
@@ -267,6 +305,7 @@ def build_all_skills(
             OneBotSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
+                outbound=outbound,
                 reviewer=_reviewer(),
                 auto_review=bool(getattr(onebot_cfg, "auto_review", True)),
                 review_timeout_seconds=float(
@@ -277,7 +316,9 @@ def build_all_skills(
         )
 
     if "friend_management" not in disabled:
-        skills_to_register.append(FriendManagementSkill(adapter=adapter))
+        skills_to_register.append(
+            FriendManagementSkill(adapter=adapter, outbound=outbound)
+        )
 
     if "forward_message" not in disabled:
         skills_to_register.append(
@@ -336,7 +377,12 @@ def build_all_skills(
 
     if "image_send" not in disabled:
         skills_to_register.append(
-            ImageSendSkill(adapter=adapter, file_server=file_server, image_pool=image_pool)
+            ImageSendSkill(
+                adapter=adapter,
+                file_server=file_server,
+                image_pool=image_pool,
+                outbound=outbound,
+            )
         )
 
     # Always registered independently of vision_provider; reply filters this
@@ -450,6 +496,7 @@ def build_all_skills(
                 ),
                 adapter=adapter,
                 file_server=file_server,
+                outbound=outbound,
                 hold_max_minutes=(
                     config.agent.sandbox.temp_hold_max_minutes
                     if config and hasattr(config.agent, "sandbox")

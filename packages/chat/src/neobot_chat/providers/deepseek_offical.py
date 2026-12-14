@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from neobot_chat.reasoning import deepseek_effective_effort
+from neobot_chat.reasoning_replay import REPLAY_WHEN_TOOLS, extract_reasoning, replay_switch
 from neobot_chat.providers.base import (
     BaseHTTPProvider,
     apply_reasoning_effort,
@@ -14,6 +15,7 @@ from neobot_chat.providers.base import (
     set_finish_reason,
 )
 from neobot_chat.schema.exceptions import NativeVisionUnsupportedError, ProviderError
+from neobot_chat.providers.usage import openai_usage_fields
 from neobot_chat.providers.vision import contains_images, raise_if_image_unsupported, to_openai_content
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
 
@@ -21,6 +23,9 @@ from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinitio
 class DeepSeekOfficalProvider(BaseHTTPProvider):
     """DeepSeek 官方 Chat Completions API"""
 
+    #: 思考模式文档要求：**带 ``tools`` 的请求**必须把历史 ``reasoning_content`` 完整回传，
+    #: 否则从第二次请求起 400；不带 tools 时官方说会被忽略，那就不发（更保守）。
+    reasoning_replay_policy = REPLAY_WHEN_TOOLS
 
     def __init__(
         self,
@@ -103,18 +108,13 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
 
     @staticmethod
     def _get_reasoning_content(message: Message) -> str | None:
-        extensions = message.get("extensions")
-        if not isinstance(extensions, dict):
-            return None
-        deepseek = extensions.get("deepseek")
-        if not isinstance(deepseek, dict):
-            return None
-        reasoning_content = deepseek.get("reasoning_content")
-        return (
-            reasoning_content
-            if isinstance(reasoning_content, str) and reasoning_content
-            else None
-        )
+        """历史消息上的思考文本：DeepSeek 命名空间优先，其次中立载体/顶层兼容键。
+
+        统一走 :func:`extract_reasoning`，键路径只有一处实现 —— 之前「生产方写
+        ``extensions.deepseek``、消费方读顶层」的错位就是各写一套读法造成的。
+        """
+        text, _ = extract_reasoning(message.get("extensions"))
+        return text
 
     @staticmethod
     def _set_reasoning_content(message: Message, reasoning_content: str) -> None:
@@ -128,7 +128,14 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
             extensions["deepseek"] = deepseek
         deepseek["reasoning_content"] = reasoning_content
 
-    def _serialize_messages(self, messages: list[Message]) -> list[dict[str, Any]]:
+    def _serialize_messages(
+        self, messages: list[Message], *, allow_reasoning: bool = True
+    ) -> list[dict[str, Any]]:
+        """neobot 消息 → DeepSeek 请求体消息。
+
+        ``allow_reasoning`` 决定要不要回传历史 ``reasoning_content``：思考模式 + 带
+        ``tools`` 的请求必须回传（否则 API 400），不带 tools 时官方会忽略它，那就不发。
+        """
         serialized: list[dict[str, Any]] = []
         for message in messages:
             payload: dict[str, Any] = {"role": message["role"]}
@@ -150,13 +157,18 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
                     else tool_calls
                 )
 
-            reasoning_content = self._get_reasoning_content(message)
-            if reasoning_content:
-                payload["reasoning_content"] = reasoning_content
+            if allow_reasoning:
+                reasoning_content = self._get_reasoning_content(message)
+                if reasoning_content:
+                    payload["reasoning_content"] = reasoning_content
 
             serialized.append(payload)
 
         return serialized
+
+    def _allow_reasoning_replay(self, tools: list[ToolDefinition] | None) -> bool:
+        """本次请求是否回传历史思考：能力是 ``when_tools`` + 排查开关没被关掉。"""
+        return bool(tools) and replay_switch() is not False
 
     async def _raise_for_status_with_body(self, response: httpx.Response) -> None:
         if not response.is_error:
@@ -180,7 +192,9 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": self._serialize_messages(messages),
+            "messages": self._serialize_messages(
+                messages, allow_reasoning=self._allow_reasoning_replay(tools)
+            ),
             "stream": stream,
         }
         if tools:
@@ -259,15 +273,9 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
         usage = data.get("usage")
         if isinstance(usage, dict):
             extensions = dict(result.get("extensions") or {})
-            extensions["usage"] = {
-                "input_tokens": usage.get("prompt_tokens", 0),
-                "output_tokens": usage.get("completion_tokens", 0),
-                "cache_hit_tokens": usage.get("prompt_cache_hit_tokens", 0),
-                "cache_miss_tokens": usage.get("prompt_cache_miss_tokens", 0),
-            }
-            completion_tokens_details = usage.get("completion_tokens_details")
-            if isinstance(completion_tokens_details, dict):
-                extensions["usage"]["completion_tokens_details"] = completion_tokens_details
+            # prompt_cache_hit_tokens / prompt_cache_miss_tokens 是 DeepSeek 的原生字段，
+            # 归一化顺带兜住「DeepSeek 兼容网关改用 prompt_tokens_details」的写法。
+            extensions["usage"] = openai_usage_fields(usage)
             result["extensions"] = extensions
 
         return result
@@ -301,15 +309,7 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
             choices = data.get("choices", [])
             usage_data = data.get("usage")
             if isinstance(usage_data, dict):
-                stream_usage = {
-                    "input_tokens": usage_data.get("prompt_tokens", 0),
-                    "output_tokens": usage_data.get("completion_tokens", 0),
-                    "cache_hit_tokens": usage_data.get("prompt_cache_hit_tokens", 0),
-                    "cache_miss_tokens": usage_data.get("prompt_cache_miss_tokens", 0),
-                }
-                completion_tokens_details = usage_data.get("completion_tokens_details")
-                if isinstance(completion_tokens_details, dict):
-                    stream_usage["completion_tokens_details"] = completion_tokens_details
+                stream_usage = openai_usage_fields(usage_data)
             if not choices:
                 continue
             chunk_finish_reason = choices[0].get("finish_reason")

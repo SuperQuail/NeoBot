@@ -14,7 +14,9 @@ from neobot_contracts.ports.speaking import SpeechBlocked
 from typing import TYPE_CHECKING, Any
 
 from neobot_app.bot_accounts import bot_account_for_event
+from neobot_app.message.history_recorder import CURRENT_SENT_ACTION_SCOPE, SentActionScope
 from neobot_app.message.queue import SelfSentToolCall
+from neobot_app.reply.tool_parts.common import self_records_send_history
 from neobot_app.reply.vision_context import labelled_tool_images
 from .tool_text import (
     _MAX_TOOL_LOG_CHARS,
@@ -29,10 +31,6 @@ from .tool_text import (
 if TYPE_CHECKING:
     from neobot_app.message.queue import MessageQueue
     from neobot_app.reply.event import ReplyEvent
-
-
-#: 会自行写回 full self-sent 历史（含产物参数/索引）的发送工具，这里不再重复记录。
-_SEND_TOOLS = frozenset({"send_reply", "speak", "send_long_reply", "send_official_markdown"})
 
 
 def _tool_call_ok(result: object, error: str | None) -> bool:
@@ -115,6 +113,20 @@ class AgentToolExecMixin:
         safe_result: str | None = None
         tool_error: str | None = None
         tool_failure_key = self._tool_failure_key(name, args)
+        # 本次工具调用的上下文：真实 call_id（写进 self-sent 记录，重建历史里的
+        # tool_call_id 才能与 Agno session 一致）+ 外发记录器（源队列 + 管线快照）。
+        # 发送类 handler 拿到 call_id 后写回带真实参数的记录；其余外发动作
+        # （onebot__call / 技能直发 / 戳一戳 / 群管理…）走同一个记录入口，
+        # 因此「bot 看得到自己发过什么」不再依赖任何工具名白名单。
+        self._bind_executor_call_id(reply_toolset, tool_call_id)
+        scope = SentActionScope(
+            recorder=self._sent_action_recorder(
+                event=event, queue=queue, queue_copy=queue_copy, queue_key=queue_key
+            ),
+            call_id=str(tool_call_id or ""),
+            conversation=event.conversation_ref,
+        )
+        scope_token = CURRENT_SENT_ACTION_SCOPE.set(scope)
         try:
             if not reply_toolset.executor.is_tool_authorized(name):
                 result = reply_toolset.executor.authorization_error(name)
@@ -218,6 +230,8 @@ class AgentToolExecMixin:
                 tool_args=safe_args,
                 tool_error=tool_error,
             )
+        finally:
+            CURRENT_SENT_ACTION_SCOPE.reset(scope_token)
         if tool_call_id:
             tool_name_by_call_id[tool_call_id] = name
         if tool_error is not None:
@@ -274,11 +288,14 @@ class AgentToolExecMixin:
                 tool_result=safe_result,
             )
         # 非发送工具也留痕：低权重入队（重置后 compact 重建）+ 异步落库。
-        # 发送工具已由 sender 写回 full self-sent 记录，跳过避免重复。
+        # 发送/外发类工具在本次调用里已经自己写过 full self-sent 记录
+        # （`scope.recorded`），再补一条 compact 只会重复且丢掉正文。
         call_ok = _tool_call_ok(raw_result if raw_result is not None else result, tool_error)
-        # 发送工具成功时已有 full self-sent 记录；失败时没有正文记录，补一条
-        # compact 失败历史，避免重置后模型以为「从没试过」。
-        if name not in _SEND_TOOLS or not call_ok:
+        sent_recorded = scope.recorded > 0
+        # 声明式发送工具（send_reply / speak / send_long_reply / send_official_markdown）
+        # 成功时自带 full 记录；失败时没有正文记录，补一条 compact 失败历史，
+        # 避免重置后模型以为「从没试过」。
+        if not sent_recorded and (not self_records_send_history(name) or not call_ok):
             self._record_tool_call_history(
                 event=event,
                 queue=queue,
@@ -293,6 +310,35 @@ class AgentToolExecMixin:
                 compact=True,
             )
         return result, tool_error, safe_result, image_parts
+
+    @staticmethod
+    def _bind_executor_call_id(reply_toolset: Any, tool_call_id: str) -> None:
+        """把当前 call_id 交给工具执行器：发送类 handler 才能把它写进历史。"""
+        setter = getattr(getattr(reply_toolset, "executor", None), "set_current_tool_call_id", None)
+        if callable(setter):
+            setter(str(tool_call_id or ""))
+
+    def _sent_action_recorder(
+        self,
+        *,
+        event: ReplyEvent,
+        queue: MessageQueue,
+        queue_copy: MessageQueue,
+        queue_key: str,
+    ) -> Any:
+        """本次工具调用的外发记录器（源队列 + 管线快照，与 send_reply 同一条通道）。
+
+        `record_sent_action` 会优先用它：技能/动作类工具（onebot__call、
+        image_send、群管理…）因此获得与 `send_reply` 完全相同的自见性。
+        """
+        factory = getattr(getattr(self, "_sender", None), "action_recorder", None)
+        if not callable(factory):
+            return None
+        try:
+            sink = self._self_sent_sink(queue, queue_copy, queue_key)
+            return factory(sink, bot_account=bot_account_for_event(event, self._config))
+        except Exception:
+            return None
 
     def _agno_tool_bridge(
         self,

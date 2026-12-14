@@ -91,8 +91,11 @@ class SandboxManagerSkillBase:
         admin_self_authorize: bool = False,
         admin_self_authorize_chats: Any = None,
         config: Any = None,
+        outbound: Any = None,
     ) -> None:
         self._sandbox = sandbox_service
+        #: 外发记录器（统一记录入口的宿主）：send_file / send_chat_file 必须留痕。
+        self._outbound = outbound
         from neobot_app.runtime.agent_file_tools import AgentFileTools
         self._file_tools = AgentFileTools(sandbox_service) if sandbox_service is not None else None
         self._file_owner = f"legacy-sandbox-skill:{id(self)}"

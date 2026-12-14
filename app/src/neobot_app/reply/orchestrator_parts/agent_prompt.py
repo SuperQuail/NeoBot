@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from neobot_app.bot_accounts import bot_account_for_event
+from neobot_app.prompt.assembly import assemble_initial_messages
+from neobot_app.prompt.context import Scope
 from neobot_app.reply.event import ReplyEvent, ReplyState
+from .prompt_blocks import tail_round_messages
 from .tool_text import _official_hidden_skill_names, _render_tool_package_index
 
 if TYPE_CHECKING:
@@ -15,29 +18,55 @@ if TYPE_CHECKING:
 
 class AgentPromptMixin:
 
+    #: 编号寄存器挂在这个属性上（按会话键持久，见 prompt/session_numbering.py）
+    _SESSION_NUMBERING_ATTR = "_session_numbering_registry"
+
+    def _session_numbering(self):
+        """惰性取得会话编号寄存器（跨事件复用，编号只增不改）。"""
+        from neobot_app.prompt.session_numbering import SessionNumberingRegistry
+
+        registry = getattr(self, self._SESSION_NUMBERING_ATTR, None)
+        if registry is None:
+            registry = SessionNumberingRegistry()
+            setattr(self, self._SESSION_NUMBERING_ATTR, registry)
+        return registry
+
     async def _prepare_agent_messages(
         self, event: ReplyEvent, queue: MessageQueue, queue_key: str
     ) -> tuple[MessageNumbering, MessageQueue, list[dict], str, set[str] | None, bool]:
-        """构建本轮 agent 的提示词与初始消息，返回后续步骤共用的上下文。"""
-        from neobot_app.message.numbering import MessageNumbering
+        """构建本轮 agent 的提示词与初始消息，返回后续步骤共用的上下文。
+
+        **这是 agent 模式的管线重建点**：只有在这里才重新取一份
+        「system + 聊天记录 + 尾部上下文」快照；同一管线挂起恢复/多轮工具调用
+        期间只在末尾追加新消息，旧前缀逐字节不变。
+        """
+        from neobot_app.prompt.session_numbering import window_message_ids
 
         # 带上本次事件的机器人账号：wait/增量注入等文本渲染路径需要判断
         # 「这条是不是我自己发的」，以免把自己的历史发言渲染成
         # 「编号: 发送者: 正文」再次示范脏格式。双通道下每个通道号不同，
         # 取事件级账号，不能读 config.bot.account 的单值。
-        numbering = MessageNumbering(
+        #
+        # 编号按会话持久：每次新建会从 1 重排，队列窗口一滑动（上限 200 条，
+        # 活跃群几分钟就滚一次）历史里所有行的编号整体平移，旧历史行的文本全变。
+        numbering = self._session_numbering().numbering_for(
+            queue_key,
             bot_account=bot_account_for_event(event, self._config) or None,
             queue=queue,
-            queue_key=queue_key,
         )
 
         # 1. 克隆消息队列
         queue_copy = queue.clone(queue_key)
+        # 编号映射只保留窗口内的消息：窗口外的消息已经不在聊天记录里了，裁掉可避免
+        # 长跑进程无限涨；``_next_number`` 不回退，窗口内消息的编号保持不变。
+        self._session_numbering().retain(
+            queue_key, window_message_ids(queue_copy, queue_key)
+        )
 
         # 2. 构建角色消息(聊天记录拆分为真实 user/assistant 消息,先于 system
         #    构建以填充消息编号映射)与 system 提示词(不含聊天记录)。
-        #    每轮会变的上下文(群友信息/对方档案/印象)由 builder 渲染成 user 块,
-        #    追加在 system 之后、聊天记录之前,而不是塞进 system。
+        #    每轮会变的上下文(群档案/群友信息/印象)由 builder 渲染成 user 块,
+        #    作为**尾部上下文**追加在聊天记录之后 —— 不是 system 之后、历史之前。
         last_reply_message_id, all_new = self._resolve_last_reply(queue, queue_key)
         role_messages = await self._build_role_messages(
             event,
@@ -126,11 +155,34 @@ class AgentPromptMixin:
         self._record_flow_prompt(event, queue_key, prompt)
         self._record_debug("prompt_built", event, queue_key=queue_key, prompt=prompt)
 
-        # 3. 准备消息列表(system + 上下文块 + 角色消息 + 后台通知)
+        # 3. 准备消息列表：system → 聊天记录 → 尾部上下文 → 后台通知。
+        #    本轮变化的动态块（@ 提示 / 技能索引 / 允许工具）作为尾部追加，
+        #    绝不进 system：system 是第 0 条，变一个字节整条前缀缓存就没了。
         event.transition(ReplyState.GENERATING)
-        messages: list[dict] = [{"role": "system", "content": prompt}]
-        messages.extend(context_messages)
-        messages.extend(role_messages)
+        tail_context: list[dict[str, str]] = list(context_messages)
+        tail_context.extend(tail_round_messages(
+            self,
+            scope=Scope.GROUP
+            if event.conversation_ref is not None
+            and event.conversation_ref.kind == "group"
+            else Scope.PRIVATE,
+            dynamic={
+                **round_dynamic,
+                # 与 _build_prompt 同一判定：只有被 @ 的那一轮出现优先级提示
+                "at_mention": bool(round_dynamic.get("at_mention"))
+                or self._is_at_mentioned_event(event),
+            },
+            features={
+                "agent_mode": True,
+                "native_vision": native_vision_active,
+                "official_platform": self._is_official_platform(event),
+            },
+        ))
+        messages: list[dict] = assemble_initial_messages(
+            system=prompt,
+            history=role_messages,
+            tail_context=tail_context,
+        )
         if self._take_unsent_marker(event):
             appended = self._append_block(
                 messages,
@@ -150,12 +202,12 @@ class AgentPromptMixin:
                     event_id=event.event_id,
                     queue_key=queue_key,
                 )
-        if context_messages:
+        if tail_context:
             self._record_debug(
                 "chat_context_injected",
                 event,
                 queue_key=queue_key,
-                injected_count=len(context_messages),
+                injected_count=len(tail_context),
             )
         if event.background_content:
             messages.append({"role": "user", "content": event.background_content})

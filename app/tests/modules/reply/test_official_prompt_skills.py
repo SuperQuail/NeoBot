@@ -215,6 +215,9 @@ class _Prompt(AgentPromptMixin):
         self._official = official
         self.dynamic: dict | None = None
 
+    def _is_at_mentioned_event(self, event) -> bool:
+        return False
+
     def _is_official_platform(self, event: ReplyEvent) -> bool:
         return self._official
 

@@ -81,6 +81,12 @@ class _PromptStub(AgentPromptMixin):
         self._prompt_store = None
         self.captured_numbering = None
 
+    def _is_official_platform(self, event) -> bool:
+        return False
+
+    def _is_at_mentioned_event(self, event) -> bool:
+        return False
+
     def _resolve_last_reply(self, queue, queue_key):
         return None, False
 

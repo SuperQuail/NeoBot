@@ -1032,9 +1032,8 @@ async def test_agent_mode_all_skills_declare_allowed_tools_passes_union(monkeypa
 
     monkeypatch.setattr(tools_module, "build_reply_toolset", fake_build_reply_toolset)
 
-    orch = _make_orchestrator(
-        provider=_ScriptedProvider([_send_reply_response("收到")])
-    )
+    provider = _ScriptedProvider([_send_reply_response("收到")])
+    orch = _make_orchestrator(provider=provider)
     orch._markdown_skills = _FakeMarkdownSkills([_AllowedSkill(), _AllowedSkill2()])
     queue = MessageQueue()
 
@@ -1051,8 +1050,14 @@ async def test_agent_mode_all_skills_declare_allowed_tools_passes_union(monkeypa
         "demo__ping",
     }
     chat_context = captured["chat_context"]
-    assert "限制了可用工具" in chat_context
-    assert "仅允许：agents__delegate, demo__ping, skills__read_manifest" in chat_context
+    # 允许工具说明属于每轮变化的尾部动态块：不进 system（第 0 条必须逐字节稳定），
+    # 而是追加在聊天记录之后 —— 断言模型实际收到的请求里仍然有它。
+    assert "限制了可用工具" not in chat_context
+    sent = "\n".join(
+        str(message.get("content") or "") for message in provider.calls[-1][0][1:]
+    )
+    assert "限制了可用工具" in sent
+    assert "仅允许：agents__delegate, demo__ping, skills__read_manifest" in sent
     assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
@@ -1210,9 +1215,8 @@ def _capture_toolset_build(monkeypatch) -> dict:
 async def test_agent_mode_allowed_tools_keeps_emoji_out_of_prompt(monkeypatch):
     """限制激活时：工具集受限、提示词带限制说明，且表情包清单不进入提示词。"""
     captured = _capture_toolset_build(monkeypatch)
-    orch = _make_orchestrator(
-        provider=_ScriptedProvider([_send_reply_response("收到")])
-    )
+    provider = _ScriptedProvider([_send_reply_response("收到")])
+    orch = _make_orchestrator(provider=provider)
     orch._markdown_skills = _FakeMarkdownSkills([_AllowedSkill()])
     orch._config.chat.emoji_page_size = 50  # 假配置缺失属性返回 None，需显式给定
     orch._emoji_service = _FakeEmojiService(count=200)
@@ -1227,7 +1231,12 @@ async def test_agent_mode_allowed_tools_keeps_emoji_out_of_prompt(monkeypatch):
 
     chat_context = captured["chat_context"]
     assert captured.get("allowed_tools") is not None
-    assert "限制了可用工具" in chat_context
+    # 允许工具说明是尾部动态块：不进 system，但模型实际收到的请求里必须能看到。
+    assert "限制了可用工具" not in chat_context
+    sent = "\n".join(
+        str(message.get("content") or "") for message in provider.calls[-1][0][1:]
+    )
+    assert "限制了可用工具" in sent
     # 表情包清单已改为按需工具，任何情况下都不再注入 system 提示词
     assert "<可用的表情包>" not in chat_context
     assert "#1" not in chat_context

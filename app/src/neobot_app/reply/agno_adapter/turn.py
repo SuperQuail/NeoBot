@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from neobot_chat.reasoning_replay import with_reasoning
+
 from .events import AgnoTurnResult, AgnoTurnTimeout
 from .model import AgnoNeoBotModel, disable_agno_telemetry, to_agno_message
 from .tools import AgnoToolBridge, build_agno_agent
@@ -33,6 +35,11 @@ def _agno_result_to_dict(message: Any) -> dict:
     编排器的消息列表同时是下一次 provider 请求的入参，所以这里必须还原成
     OpenAI 兼容形态：assistant 带 tool_calls（arguments 为字符串），tool 带
     tool_call_id。工具名一并带上，便于调试与历史重建。
+
+    思考也要带回来（Agno 把它放在 ``message.reasoning_content``）：写进
+    ``extensions["reasoning"]`` 这个**中立载体**，不改消息顶层的协议字段 ——
+    内容里多一个 ``reasoning_content`` 键，OpenAI 兼容端点会直接判非法请求。
+    下一轮 replays 不回放由 provider 能力声明决定（见 ``neobot_chat.reasoning_replay``）。
     """
     role = str(getattr(message, "role", "") or "assistant")
     content = getattr(message, "content", None)
@@ -72,7 +79,23 @@ def _agno_result_to_dict(message: Any) -> dict:
             )
         if normalized:
             result["tool_calls"] = normalized
+    extensions = _reasoning_extensions(message)
+    if extensions:
+        result["extensions"] = extensions
     return result
+
+
+def _reasoning_extensions(message: Any) -> dict[str, Any]:
+    """Agno 消息上的思考 → 编排器消息的中立载体（没有思考就没有 ``extensions``）。"""
+    reasoning = getattr(message, "reasoning_content", None)
+    redacted = getattr(message, "redacted_reasoning_content", None)
+    if not isinstance(reasoning, str) or not reasoning:
+        reasoning = None
+    if not isinstance(redacted, str) or not redacted:
+        redacted = None
+    if reasoning is None and redacted is None:
+        return {}
+    return with_reasoning(None, text=reasoning, redacted=redacted)
 
 
 def _new_entries(result: AgnoTurnResult, sent: list[Any] | None = None) -> list[dict]:

@@ -282,7 +282,12 @@ class AgentAgnoTurnMixin:
         assistant = next((item for item in new_messages if item.get("role") == "assistant"), None)
         extensions = result.raw_response.get("extensions")
         if assistant is not None and isinstance(extensions, dict):
-            assistant["extensions"] = extensions
+            # 合并而不是覆盖：``_agno_result_to_dict`` 已经从 Agno 消息带回了思考
+            # （extensions.reasoning），整段替换会把它冲掉。
+            existing = assistant.get("extensions")
+            assistant["extensions"] = (
+                {**existing, **extensions} if isinstance(existing, dict) else extensions
+            )
         # 图片在本批工具结果里，Agno 会在下一次模型调用前交给模型；
         # 因此到这里才允许后续 send_reply 使用这些编号。
         commit_reviews = getattr(reply_toolset.executor, "commit_emoji_reviews", None)

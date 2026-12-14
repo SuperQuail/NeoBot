@@ -124,7 +124,9 @@ class _EmojiToolsMixin:
             return f"错误：message_number 无效，收到 {message_number}"
         if emoji_id < 0:
             return f"错误：qq_emoji_id 无效，收到 {emoji_id}"
-        return await self._react_emoji(message_number=message_number, emoji_id=emoji_id)
+        return await self._react_emoji(
+            message_number=message_number, emoji_id=emoji_id, **self._tool_call_id_kwargs()
+        )
 
     def _execute_search_qq_emoji(self, args: dict) -> str:
         if self._search_emoji is None:

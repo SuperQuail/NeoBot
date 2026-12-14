@@ -375,8 +375,8 @@ async def test_current_time_block_is_appended_per_model_call(monkeypatch):
     await orch.shutdown()
 
 
-async def test_context_block_is_injected_right_after_system(monkeypatch):
-    """上下文 user 块必须紧跟在 system 之后、聊天记录之前。"""
+async def test_context_block_is_appended_after_history(monkeypatch):
+    """上下文 user 块追加在聊天记录之后（只追加，不改前缀缓存）。"""
     provider = _ScriptedProvider([_send_reply_response("回复")])
     orch = _make_orchestrator(provider=provider)
 
@@ -394,9 +394,13 @@ async def test_context_block_is_injected_right_after_system(monkeypatch):
 
     request = provider.calls[0][0]
     assert request[0]["role"] == "system"
-    assert request[1]["role"] == "user"
-    assert "<聊天对象>" in request[1]["content"]
-    assert request[2]["content"] == "1: 小明: 你好"
+    history_index = next(
+        i for i, m in enumerate(request) if str(m.get("content") or "") == "1: 小明: 你好"
+    )
+    context_index = next(
+        i for i, m in enumerate(request) if "<聊天对象>" in str(m.get("content") or "")
+    )
+    assert history_index < context_index
     await orch.shutdown()
 
 

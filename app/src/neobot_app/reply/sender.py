@@ -19,6 +19,14 @@ from neobot_contracts.ports.runtime_event import RuntimeEnvelope
 from neobot_contracts.time_context import now_utc
 
 from neobot_app.message.queue import SelfSentToolCall
+from neobot_app.message.history_recorder import (
+    SentAction,
+    SentActionLog,
+    conversation_target_label,
+    current_sent_action_call_id,
+    mark_sent_action_recorded,
+    sent_action_note,
+)
 from neobot_app.message.self_sent import (
     build_self_sent_message,
     next_self_sent_message_id,
@@ -44,6 +52,16 @@ def send_response_ok(result: Any) -> bool:
         status = result.get("status")
     return status != "failed"
 
+
+def _target_label(conv_ref: ConversationRef | None) -> str:
+    """会话的短标签（写进历史注记的「（目标）」）。"""
+    return conversation_target_label(conv_ref)
+
+
+def _resolve_call_id(call_id: str) -> str:
+    """真实 tool_call id：显式传入优先，其次当前工具调用上下文。"""
+    return str(call_id or "") or current_sent_action_call_id()
+
 #: 模型常在正文里再写一遍「@昵称」；已经通过 mention_qqs 发真实 @ 时需要去掉，
 #: 否则客户端会出现「@唐天 @ 唐天 喵」这种重复假 @。
 _LEADING_MENTION_TEXT = re.compile(
@@ -63,12 +81,17 @@ class SelfSentSink:
     `ReplySender` 的所有真实发送点都用它把「刚才真发出去的东西」写回队列，
     这样回复管线因寿命耗尽 / 挂起恢复 / 软重启而重新组装提示词时，
     assistant 块不会凭空消失（fix(2) 的统一入队通道）。
+
+    `call_id` 是本轮 Agno 的真实 tool_call id：写进 self-sent 记录后，重建历史
+    里的 `tool_call_id` 与会话里那条 tool_call 完全一致，`known_prefix` 才不会
+    从第一条自身发言起失配（失配会让整段历史被当成新消息重复投喂）。
     """
 
     queue: Any = None
     snapshot: Any = None
     queue_key: str = ""
     on_delivered: Callable[[], None] | None = None
+    call_id: str = ""
 
     @property
     def usable(self) -> bool:
@@ -482,6 +505,7 @@ class ReplySender:
                     entry.file_path,
                     bot_account=bot_account,
                     tool_arguments={"emoji_numbers": [image_number]},
+                    call_id=self_sent.call_id if self_sent is not None else "",
                 )
                 await self._emoji_service.record_usage(image_number)
 
@@ -574,7 +598,13 @@ class ReplySender:
                 return False
             record_delivery(text_result)
             # 逐条按「真正发到 QQ 的那句文本」入队：重建后模型知道自己分几句说了什么
-            self._emit_self_sent_text(self_sent, conv_ref, message_text, bot_account=bot_account)
+            self._emit_self_sent_text(
+                self_sent,
+                conv_ref,
+                message_text,
+                bot_account=bot_account,
+                call_id=self_sent.call_id if self_sent is not None else "",
+            )
             self._last_sentence_time[pipeline_key] = monotonic_seconds()
 
         event.send_response = send_results[0] if len(send_results) == 1 else send_results
@@ -627,17 +657,34 @@ class ReplySender:
         bot_account: int = 0,
         tool_name: str = "send_reply",
         tool_arguments: dict[str, Any] | None = None,
+        call_id: str = "",
     ) -> asyncio.Task[None] | None:
         """把一段真实发出的文本入队并落盘（供工具 handler 复用统一通道）。
 
         tool_name/tool_arguments 描述这次发言对应的工具调用（如
         send_official_markdown、send_long_reply 的 caption），重置后历史才能
         还原成真实工具调用而不是一段裸文本。
+
+        call_id 是本轮 Agno 的真实 tool_call id（缺省时取当前工具调用上下文）：
+        重建历史里的 tool_call_id 必须与 session 里的那条一致，否则 `known_prefix`
+        在第一条自身发言处失配，后面整段历史会被当成新消息重复投喂。回执里同时带
+        「你通过 X（目标）发送了：内容」的注记，下一轮一眼就能读到。
         """
         tool_call = SelfSentToolCall(
             name=tool_name,
             arguments=dict(tool_arguments or {"text": text}),
-            result={"ok": True},
+            result={
+                "ok": True,
+                "sent": sent_action_note(
+                    SentAction(
+                        tool=tool_name,
+                        action="",
+                        target=_target_label(conv_ref),
+                        text=text,
+                    )
+                ),
+            },
+            call_id=_resolve_call_id(call_id),
         )
         return self._emit_self_sent(sink, conv_ref, text, bot_account=bot_account, tool_call=tool_call)
 
@@ -652,6 +699,7 @@ class ReplySender:
         bot_account: int = 0,
         tool_name: str = "send_reply",
         tool_arguments: dict[str, Any] | None = None,
+        call_id: str = "",
     ) -> asyncio.Task[None] | None:
         """把一张真实发出的图片按「索引」入队（产物进 temp 图库，队列只留引用）。
 
@@ -667,7 +715,19 @@ class ReplySender:
         tool_call = SelfSentToolCall(
             name=tool_name,
             arguments=dict(tool_arguments or {"image_path": str(file_path)}),
-            result={"ok": True, "image_index": index_text},
+            result={
+                "ok": True,
+                "image_index": index_text,
+                "sent": sent_action_note(
+                    SentAction(
+                        tool=tool_name,
+                        target=_target_label(conv_ref),
+                        text=index_text,
+                        artifacts=(index_text,),
+                    )
+                ),
+            },
+            call_id=_resolve_call_id(call_id),
         )
         return self._emit_self_sent(sink, conv_ref, index_text, bot_account=bot_account, tool_call=tool_call)
 
@@ -681,6 +741,7 @@ class ReplySender:
         bot_account: int = 0,
         tool_name: str = "speak",
         tool_arguments: dict[str, Any] | None = None,
+        call_id: str = "",
     ) -> asyncio.Task[None] | None:
         """把一条真实发出的语音入队：暂无解析能力 ⇒ 原始文本 + 音频文件索引。"""
         if sink is None or not sink.usable:
@@ -693,11 +754,55 @@ class ReplySender:
         tool_call = SelfSentToolCall(
             name=tool_name,
             arguments=dict(tool_arguments or {"text": spoken}),
-            result={"ok": True, "file_index": head},
+            result={
+                "ok": True,
+                "file_index": head,
+                "sent": sent_action_note(
+                    SentAction(
+                        tool=tool_name,
+                        target=_target_label(conv_ref),
+                        text=f"{head} {spoken}" if spoken else head,
+                        artifacts=(head,),
+                    )
+                ),
+            },
+            call_id=_resolve_call_id(call_id),
         )
         return self._emit_self_sent(
             sink, conv_ref, f"{head} {spoken}" if spoken else head, bot_account=bot_account, tool_call=tool_call
         )
+
+    def action_recorder(
+        self, sink: SelfSentSink | None, *, bot_account: int = 0
+    ) -> SentActionLog | None:
+        """绑定该 sink 的外发记录宿主（统一记录入口；技能/动作类工具用）。
+
+        与 `record_self_sent_*` 共用同一个入队通道（源队列 + 管线快照）与同一个
+        落盘入口，因此「通过 onebot__call / poke_user / 群管理发出的东西」和
+        `send_reply` 说的内容拥有同样的自见性。
+        """
+        if sink is None or not sink.usable:
+            return None
+        kind = str(sink.queue_key or "").split(":", 1)[0]
+        return SentActionLog(
+            queue=sink.queue,
+            queue_key=sink.queue_key,
+            kind=kind if kind in {"group", "private"} else "",
+            snapshot=sink.snapshot,
+            bot_name=self._bot_name,
+            bot_account=self._resolve_bot_account(bot_account),
+            persist=lambda conv, text, message_id, tool_call: self._schedule_self_sent_persist(
+                conv, text, message_id, bot_account=bot_account, tool_call=tool_call
+            ),
+            logger=self._logger,
+        )
+
+    def record_sent_action(self, sink: SelfSentSink | None, action: SentAction) -> bool:
+        """把一次外发动作写回会话历史（统一记录入口的 `ReplySender` 宿主）。"""
+        recorder = self.action_recorder(sink, bot_account=action.bot_account)
+        if recorder is None:
+            return False
+        return recorder.record_action(action)
 
     def _next_self_sent_message_id(self) -> int:
         """生成严格递减的负数合成消息 id（与后端真实 id 不同源，天然不撞号）。"""
@@ -748,6 +853,9 @@ class ReplySender:
                 error=str(exc),
             )
             return None
+        # 本次工具调用已经写过属于自己的发言记录：工具执行层据此跳过 compact 补记
+        # （替代过去按工具名硬编码的发送白名单）。
+        mark_sent_action_recorded()
         return self._schedule_self_sent_persist(
             conv_ref, text, synthetic_msg_id, bot_account=bot_account, tool_call=tool_call
         )
@@ -761,6 +869,7 @@ class ReplySender:
         bot_account: int = 0,
         tool_name: str = "send_reply",
         tool_arguments: dict[str, Any] | None = None,
+        call_id: str = "",
     ) -> asyncio.Task[None] | None:
         return self.record_self_sent_text(
             sink,
@@ -769,6 +878,7 @@ class ReplySender:
             bot_account=bot_account,
             tool_name=tool_name,
             tool_arguments=tool_arguments,
+            call_id=call_id,
         )
 
     async def _emit_self_sent_image(
@@ -782,6 +892,7 @@ class ReplySender:
         bot_account: int = 0,
         tool_name: str = "send_reply",
         tool_arguments: dict[str, Any] | None = None,
+        call_id: str = "",
     ) -> asyncio.Task[None] | None:
         return await self.record_self_sent_image(
             sink,
@@ -792,6 +903,7 @@ class ReplySender:
             bot_account=bot_account,
             tool_name=tool_name,
             tool_arguments=tool_arguments,
+            call_id=call_id,
         )
 
     async def _build_image_index_text(self, file_path: Any, *, kind: str, source_note: str) -> str:

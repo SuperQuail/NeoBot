@@ -4,11 +4,14 @@
 ``prompt/blocks.py``，拼装由 ``prompt/composer.py`` 完成。新增提示词块不需要
 改本模块，除非块需要新的占位符取值。
 
-架构(贴近 agent 的消息形态):
-- system 提示词只承载稳定内容:人设 + 回复规则 + 群/好友元信息 + 编号格式;
+架构(贴近 agent 的消息形态,**前缀只追加**):
+- system 提示词只承载跨轮逐字节稳定的内容:人设 + 回复规则 + 群名/群号/群描述 +
+  编号格式说明（群档案 / 群主 / 群管理状态 / 群友信息 / 印象**不在** system 里，
+  它们每轮都可能被记忆系统改写，进 system 等于每轮丢弃整条前缀缓存）;
 - 聊天记录按发送者拆分为真实的 user/assistant 消息(bot 自己的发言是 assistant);
-- 每轮会变的上下文(群友信息、对方档案、印象)渲染成独立的 user 块追加在 system 之后;
-- 调用模型前再追加一个独立的 <当前时间> user 块。
+- 每轮会变的上下文作为**尾部上下文**追加在聊天记录之后（``context_blocks``）,
+  只在管线重建时取一次快照;
+- 调用模型前再追加一个独立的 <当前时间> user 块（terminal）。
 """
 
 from __future__ import annotations
@@ -241,10 +244,11 @@ class PromptBuilder:
     ) -> str:
         """构建群聊 system 提示词。
 
-        context_blocks 非 None 时,把本轮上下文(群友信息/印象等)渲染成 user 块
-        追加进该列表,由调用方插到 system 之后、聊天记录之前。
-        每轮变化的 system 块（@ 提示 / agent 技能说明 / 原生视觉）由编排器另行
-        append；本方法只构建稳定 system。
+        context_blocks 非 None 时,把本轮尾部上下文(群档案/群友信息/印象等)渲染成
+        user 块追加进该列表,由调用方插到**聊天记录之后**（前缀只追加）。
+        调用方只在管线重建时调用本方法一次 —— 那就是尾部上下文快照的重取点。
+        每轮变化的块（@ 提示 / agent 技能说明）走 Stage.TAIL_DATA，由编排器追加在
+        聊天记录之后；本方法只构建跨轮逐字节稳定的 system。
         """
         values = await self._group_context_values(
             group_id,
@@ -320,7 +324,7 @@ class PromptBuilder:
         context_blocks: list[dict[str, str]] | None = None,
         bot_account: int | None = None,
     ) -> str:
-        """构建私聊 system 提示词;context_blocks 语义同群聊。"""
+        """构建私聊 system 提示词；context_blocks 语义同群聊（尾部上下文，追加在聊天记录之后）。"""
         values = await self._friend_context_values(
             user_id,
             message_queue,

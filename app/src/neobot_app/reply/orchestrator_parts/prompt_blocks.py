@@ -31,6 +31,39 @@ def _xml_escape(value: str) -> str:
     )
 
 
+def tail_round_messages(
+    owner: Any,
+    *,
+    dynamic: dict[str, Any] | None = None,
+    features: dict[str, bool] | None = None,
+    scope: Scope = Scope.GROUP,
+) -> list[dict[str, str]]:
+    """渲染本轮变化的尾部动态块（@ 提示 / 技能索引 / 允许工具）。
+
+    模块级函数而不是只挂在 mixin 上：只带 ``AgentPromptMixin`` 的最小桩（测试替身、
+    部分调用点）没有组合器薄封装，同样要能把尾部动态块渲染出来。
+    """
+    getter = getattr(owner, "_prompt_composer_service", None)
+    composer = (
+        getter()
+        if callable(getter)
+        else PromptComposer(
+            getattr(owner, "_prompt_store", None),
+            getattr(owner, "_logger", None),
+        )
+    )
+    ctx = make_context(
+        config=getattr(owner, "_config", None),
+        store=getattr(owner, "_prompt_store", None),
+        scope=scope,
+        values=dict(get_current_time_values()),
+        dynamic=dict(dynamic or {}),
+        logger=getattr(owner, "_logger", None),
+    )
+    ctx.features.update(features or {})
+    return composer.build_tail_messages(ctx)
+
+
 class PromptBlocksMixin:
     # ── 组合器接入 ──
 
@@ -83,6 +116,25 @@ class PromptBlocksMixin:
         ctx = self._runtime_ctx(dynamic=dynamic)
         self._prompt_composer_service().inject(messages, ctx, state)
         return tuple(getattr(state, "last_rendered", ())) if state is not None else ()
+
+    # ── 尾部动态块（每轮变化，追加在聊天记录之后） ──
+
+    def _tail_round_messages(
+        self,
+        *,
+        dynamic: dict[str, Any] | None = None,
+        features: dict[str, bool] | None = None,
+        scope: Scope = Scope.GROUP,
+    ) -> list[dict[str, str]]:
+        """渲染本轮变化的尾部动态块（@ 提示 / 技能索引 / 允许工具）。
+
+        这些块每轮都可能变，拼进 system 会让消息序列第 0 条逐字节不同、整条请求
+        的前缀缓存归零。它们改由这里渲染成 user 消息，由调用方追加在**聊天记录
+        之后** —— 旧前缀不动，只有尾部变。
+        """
+        return tail_round_messages(
+            self, dynamic=dynamic, features=features, scope=scope
+        )
 
     def _append_block(
         self,

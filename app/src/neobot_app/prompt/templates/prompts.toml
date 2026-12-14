@@ -126,20 +126,25 @@ template = '''<有价值的回复>在实际发送回复前,你必须思考:你�
 template = '''</cot>'''
 
 # ── 主对话 system 提示词(群聊) ────────────────────────────────────────────────
-# 只放"稳定不变"的内容:人设、回复规则、群档案、编号格式说明。
-# 聊天记录、群友信息、当前时间都不在这里,而是作为真实的消息追加在 system 之后:
-#   system(本模板) -> user(群聊上下文,见 [group_context])
-#   -> user/assistant(按发送者拆分的聊天记录)
+# 只放"跨轮逐字节稳定"的内容:人设、回复规则、群名/群号/群描述、编号格式说明。
+# **每轮会变的一律不进 system**（system 是消息序列第 0 条，变一个字节整条请求的
+# 前缀缓存就没了）。群档案 / 群主 / 群管理状态 / 群友信息 / 印象 / 记忆 / 技能索引 /
+# 允许工具 / @ 提示都由 [group_context] 与 TAIL_DATA 块追加在**聊天记录之后**。
+# 请求顺序:
+#   system(本模板) -> user/assistant(按发送者拆分的聊天记录)
+#   -> user(尾部上下文,见 [group_context]) -> user(技能索引 / @ 提示…)
 #   -> user(<当前时间>,见 [current_time],每次调用模型前刷新)
 # 占位符:
 #   {bot_name} {bot_account} {other_name} {bot_data}
-#   {group_name} {group_id} {group_description} {group_admin} {group_info}
-#   {bot_group_admin_status} {group_info} {numbering_guide}
+#   {group_name} {group_id} {group_description} {numbering_guide}
+#   {group_admin} {group_info} {bot_group_admin_status}（**不建议**写进本模板：
+#       它们会随时间/窗口变化，写进来等于每轮丢弃前缀缓存）
 #   {current_time} {current_datetime} {current_date} {current_weekday}
-#   {lunar_date} {timezone}
-#   {member_list} {key_word_reaction_list} {memory_list}
-# 说明:把 {member_list} / {key_word_reaction_list} / {memory_list} 写进本模板,
-# 它们就会留在 system 里,并且不再重复出现在 [group_context] 中。
+#   {lunar_date} {timezone}（同理：写进 system 会让 system 每秒变化）
+#   {member_list} {key_word_reaction_list} {memory_list}（同上，建议留给 [group_context]）
+# 说明:把 {member_list} / {key_word_reaction_list} / {memory_list} / {group_info} /
+# {group_admin} / {bot_group_admin_status} 写进本模板,它们就会回到 system 里,
+# 并且不再重复出现在 [group_context] 中（兼容老的自定义模板）。
 
 # 共享段用占位符引用；场景专属内容留在本模板。
 [group_chat]
@@ -154,21 +159,20 @@ template = '''{qq_chat}
 5. 你的思考、草稿、计划、内心话一律留在思考里,**绝不允许写进 send_reply 的 text**,也不要用 "<think>" 之类的标签把它们包起来发出去.
 </思维模式要求>
 {qq_chat_examples}
-<群聊>{group_name}[群号:{group_id}]{group_description}{group_admin}{bot_group_admin_status}
-<群聊档案>
-{group_info}
-</群聊档案>
-</群聊>
+<群聊>{group_name}[群号:{group_id}]{group_description}</群聊>
 <消息编号说明>
 {numbering_guide}
 </消息编号说明>
 '''
 
-# ── 群聊上下文(追加在 system 之后的 user 块) ─────────────────────────────────
-# 群友信息与"你的印象"属于每轮都在变、又不适合塞进 system 的内容,
-# 默认渲染成一条 user 消息追加在 system 之后、聊天记录之前。
+# ── 群聊尾部上下文(追加在聊天记录之后的 user 块) ─────────────────────────────
+# 群档案、群主、群管理状态、群友信息与"你的印象"都属于每轮都在变、又绝不能
+# 塞进 system 的内容,默认渲染成 user 消息追加在**聊天记录之后**（前缀只追加，
+# 这些块怎么变都不会动到已经发出去的历史）。它们只在**管线重建**时取快照：
+# 同一个管线挂起恢复/多轮工具调用期间不重取，前缀因此保持逐字节不变。
 # 占位符:{group_name} {group_id} {member_list} {key_word_reaction_list}
-#   {memory_list} {group_info} {current_time} {bot_name}
+#   {memory_list} {group_info} {group_admin} {bot_group_admin_status}
+#   {current_time} {bot_name}
 # 若 [group_chat] 里已经用了 member_list / key_word_reaction_list / memory_list /
 # group_info / group_admin / bot_group_admin_status 这六个占位符之一,这里对应的
 # 内容会自动置空,不会重复渲染。
@@ -209,7 +213,9 @@ template = '''{qq_chat}
 </消息编号说明>
 '''
 
-# ── 私聊上下文(追加在 system 之后的 user 块) ─────────────────────────────────
+# ── 私聊尾部上下文(追加在聊天记录之后的 user 块) ─────────────────────────────
+# 聊天对象 / 对方信息 / 印象都可能在对话之间被记忆系统改写，因此落在聊天记录
+# **之后**（前缀只追加），并且只在管线重建时取快照，不会重写旧历史行。
 # 占位符:{friend_name} {remark} {profile} {friend_info} {bot_name} {current_time}
 #   {key_word_reaction_list} {memory_list}
 # 若 [friend_chat] 里已经用了 profile / friend_info / key_word_reaction_list /
@@ -367,10 +373,13 @@ template = '''[已压缩] 工具 {tool_name} 调用成功。结果摘要:
 [long_reply_fallback]
 template = '''{bot_name}懒得和你说道理，你不配听'''
 
-# ── 编排器运行时注入的稳定块 ────────────────────────────────────────────────
+# ── 编排器运行时注入的动态块 ────────────────────────────────────────────────
 # 以下分区由编排器按注册表顺序渲染，注入时机在代码里（见 prompt/blocks.py：
-# SYSTEM_APPEND / RUNTIME_DATA / REMINDER / STATUS 阶段）。分区 id 即块 id。
+# TAIL_DATA / RUNTIME_DATA / REMINDER / STATUS 阶段）。分区 id 即块 id。
 # 无占位符的分区可用 enabled = false 关闭。
+# at_mention_priority / skill_index / tool_packages / available_skills /
+# tool_restriction 属于 **TAIL_DATA**：每轮内容都可能变，所以一律作为 user 块
+# 追加在聊天记录**之后**，绝不拼进 system（拼进 system = 每轮丢弃整条前缀缓存）。
 
 # 被 @ 触发那一轮的优先级提示（群聊、仅该轮注入一次）。无占位符。
 [at_mention_priority]
@@ -721,12 +730,13 @@ template = '''<直播间>
 
 
 [label_message_meta]
+# 历史行的 {age} / {time} 都是「这条消息自己的绝对时间戳」（等价占位符）：
+# 它只依赖该消息的 occurred_at，同一 message_id 在任何一轮渲染出的字节都相同，
+# 新消息到达不会改写旧行（相对年龄做不到，会让整段历史的前缀缓存每轮失效）。
+# 模型想知道「多久之前」，用行首时间与末尾 <当前时间> 相减即可。
 line = "[msg_id={msg_id}] {prefix}{marker}{age}{sender}: {content}"
 image_marker = "[image-context:{message_id}:{image_index}]"
-age_just_now = "刚刚"
-age_minutes = "{minutes}分钟前"
-age_hours = "{hours}小时前"
-age_days = "{days}天前"
+time_stamp = "{stamp}"
 replied_prefix = "[被回复消息] "
 all_new = "<当前均为新消息，没有上次回复过的内容>"
 new_content_open = "<这是新的可能要回答的内容>"

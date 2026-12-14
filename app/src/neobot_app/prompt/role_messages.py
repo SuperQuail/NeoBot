@@ -20,9 +20,13 @@ assistant.tool_calls + tool 成功回执，模型能看到「自己发过哪张�
 assistant.tool_calls(send_reply) + 同 id 的 tool 回执，正文仍在 arguments 里。
 （软重启后从数据库补回的自身发言只有文本，走这条兜底。）
 
-**每条 user 消息带粗粒度年龄**(fix(14)):旧消息不再「永远不会过期」。年龄由
-occurred_at 相对**本次快照里最新一条消息**计算,不读墙钟——同一队列快照在任意
-时刻渲染都逐字节一致,稳定前缀缓存不受影响。assistant 行仍然不加任何标注。
+**每条 user 消息带绝对时间戳**(前缀缓存稳定版):行首标注的是该消息自己发生的
+时间（``[11-15 06:13]``，格式由 ``[label_message_meta].time_stamp`` 决定），由
+occurred_at 直接格式化，**不读墙钟、也不看别的消息**。同一 message_id 在任何一轮
+渲染出的字节都相同 —— 旧的相对年龄（``[刚刚]`` / ``[3分钟前]``）是以「本快照最新
+一条消息」为参考点算的，每来一条新消息，所有旧行的年龄串都会变，等于每轮自毁
+整段历史的前缀缓存，因此已移除。模型想知道「多久之前」，拿行首时间与末尾
+``<当前时间>`` 自行相减即可。assistant 行仍然不加任何标注。
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from neobot_app.message.queue import QueueEntryType, is_bot_message
 from neobot_app.prompt.assets import text
+from neobot_app.time_context import from_epoch_seconds
 
 if TYPE_CHECKING:
     from neobot_app.message.numbering import MessageNumbering
@@ -80,30 +85,22 @@ def _role_for_message(message: Any, bot_accounts: set[int]) -> str:
     return "user"
 
 
-def _latest_message_epoch(entries: list) -> int | None:
-    """本次快照里最新一条消息的时间：消息年龄的唯一参考点（不读墙钟）。"""
-    times = [
-        entry.occurred_at
-        for entry in entries
-        if entry.kind == QueueEntryType.MESSAGE and entry.occurred_at is not None
-    ]
-    return max(times) if times else None
-
-
-def _format_message_age(
-    occurred_at: int | None, reference: int | None, *, prompt_store: Any = None
+def _format_message_time(
+    occurred_at: int | None, *, prompt_store: Any = None
 ) -> str:
-    """粗粒度年龄（刚刚 / N分钟前 / N小时前 / N天前）；无时间信息时返回空串。"""
-    if occurred_at is None or reference is None:
+    """消息的绝对时间戳（``MM-DD HH:MM``，本地时区）；无时间信息时返回空串。
+
+    只依赖这条消息自己的 occurred_at：同一 message_id 在任何一轮渲染出的字节都
+    相同，因此新消息到达不会改写任何旧历史行（相对年龄做不到这一点）。
+    """
+    if occurred_at is None:
         return ""
-    age = max(0, int(reference) - int(occurred_at))
-    if age < 60:
-        return _label("age_just_now", prompt_store=prompt_store)
-    if age < 3600:
-        return _label("age_minutes", prompt_store=prompt_store, minutes=age // 60)
-    if age < 86400:
-        return _label("age_hours", prompt_store=prompt_store, hours=age // 3600)
-    return _label("age_days", prompt_store=prompt_store, days=age // 86400)
+    stamp = from_epoch_seconds(int(occurred_at)).strftime(_MESSAGE_TIME_FORMAT)
+    return _label("time_stamp", prompt_store=prompt_store, stamp=stamp) or stamp
+
+
+#: 历史行时间戳格式：不含年份与时区后缀，够短且跨轮稳定（时区固定为 LOCAL_TIMEZONE）
+_MESSAGE_TIME_FORMAT = "%m-%d %H:%M"
 
 
 def _render_role_message(
@@ -114,7 +111,7 @@ def _render_role_message(
     sender: str,
     content: str,
     replied: bool = False,
-    age: str = "",
+    stamp: str = "",
     prompt_store: Any = None,
 ) -> dict[str, Any]:
     """按角色渲染一条聊天记录。
@@ -140,7 +137,7 @@ def _render_role_message(
         return {"role": role, "content": body, "_history_msg_id": msg_id}
     prefix = f"{number}: " if number is not None else ""
     marker = _replied_prefix(prompt_store) if replied else ""
-    age_label = f"[{age}] " if age else ""
+    time_label = f"[{stamp}] " if stamp else ""
     return {
         "role": role,
         "content": _label(
@@ -149,7 +146,10 @@ def _render_role_message(
             msg_id=msg_id,
             prefix=prefix,
             marker=marker,
-            age=age_label,
+            # {age} 是历史占位符名（自定义模板可能仍在用），值与 {time} 相同：
+            # 消息自己的绝对时间戳。两者都只依赖这条消息，跨轮逐字节稳定。
+            age=time_label,
+            time=time_label,
             sender=sender,
             content=content,
         ),
@@ -354,9 +354,6 @@ def _build_from_entries(
     # 发送者标签基于全量上下文计算,保证同一发送者在同一对话中身份恒定
     label_context = entries if label_context_entries is None else label_context_entries
     sender_labels, sender_labels_by_user = queue._build_sender_labels(label_context)
-    # 年龄参考点取上下文里最新的一条消息：同一队列快照无论何时渲染都得到同样的
-    # 字节（缓存安全护栏 A1），也不依赖调用时刻的墙钟。
-    reference_epoch = _latest_message_epoch(label_context)
 
     found_last_reply = False
     if last_reply_message_id is not None:
@@ -418,9 +415,8 @@ def _build_from_entries(
                         sender=sender,
                         content=content,
                         replied=True,
-                        age=_format_message_age(
+                        stamp=_format_message_time(
                             getattr(replied, "time", None),
-                            reference_epoch,
                             prompt_store=prompt_store,
                         ),
                         prompt_store=prompt_store,
@@ -468,7 +464,7 @@ def _build_from_entries(
                         number=number,
                         sender=sender,
                         content=content,
-                        age=_format_message_age(entry.occurred_at, reference_epoch, prompt_store=prompt_store),
+                        stamp=_format_message_time(entry.occurred_at, prompt_store=prompt_store),
                         prompt_store=prompt_store,
                     )
                 )

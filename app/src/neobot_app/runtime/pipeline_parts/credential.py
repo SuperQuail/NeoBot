@@ -178,6 +178,58 @@ class _PipelineCredentialMixin:
         """机器人自身 QQ 号：统一提供者按消息 self_id / 通道 / 配置解析。"""
         return bot_account_for_message(message, self._config)
 
+    def _record_credential_notice(self, conv_ref: Any, text: str, result: Any) -> None:
+        """把凭据提示写回会话历史（统一外发记录入口；失败只记日志）。"""
+        recorder = self._sent_action_recorder()
+        if recorder is None:
+            return
+        try:
+            from neobot_app.message.history_recorder import SentAction, record_sent_action
+
+            record_sent_action(
+                SentAction(
+                    conversation=conv_ref,
+                    tool="credential_notice",
+                    action="send_text",
+                    target=f"{'群' if getattr(conv_ref, 'kind', '') == 'group' else '私聊'} {getattr(conv_ref, 'id', '')}",
+                    text=str(text or ""),
+                    arguments={"text": str(text or "")},
+                    origin="system:credential_notice",
+                ),
+                recorder=recorder,
+            )
+        except Exception as exc:  # pragma: no cover - 记录器自身保证不抛
+            self._logger.debug(f"凭据提示未写入会话上下文: {exc}")
+
+    def _sent_action_recorder(self) -> Any:
+        """凭据提示用的外发记录器（按需构建，随队列重建而失效时自动换新）。"""
+        group_queue = getattr(self, "_group_queue", None)
+        friend_queue = getattr(self, "_friend_queue", None)
+        if group_queue is None and friend_queue is None:
+            return None
+        cached = getattr(self, "_credential_sent_recorder", None)
+        if cached is not None and getattr(cached, "_group_queue", None) is group_queue:
+            return cached
+        try:
+            from neobot_app.message.history_recorder import SentHistoryRecorder
+
+            cached = SentHistoryRecorder(
+                config=getattr(self, "_config", None),
+                group_queue=group_queue,
+                friend_queue=friend_queue,
+                logger=getattr(self, "_logger", None),
+                bot_name=str(
+                    getattr(
+                        getattr(getattr(self, "_config", None), "bot", None), "nick_name", ""
+                    )
+                    or "Bot"
+                ),
+            )
+        except Exception:  # pragma: no cover - 构建失败等同不可用
+            return None
+        self._credential_sent_recorder = cached
+        return cached
+
     def _maybe_cleanup_credentials(self) -> None:
         """定期清理过期/已用凭据(避免内存无界增长)。"""
         credential_manager = self._credential_manager
@@ -207,8 +259,12 @@ class _PipelineCredentialMixin:
             id=queue_key,
         )
         try:
-            await self.adapter.send(
+            result = await self.adapter.send(
                 conv_ref, [{"type": "text", "data": {"text": text}}]
             )
         except Exception as exc:
             self._logger.warning(f"凭据提示发送失败: {exc}")
+            return
+        # 这条提示不触发 AI 回复，但确实发到了群里：下一轮用户说「我发了」时，
+        # 模型必须知道自己刚刚要求过什么、要求的是哪个凭据文本。
+        self._record_credential_notice(conv_ref, text, result)

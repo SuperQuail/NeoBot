@@ -13,6 +13,13 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from neobot_chat.reasoning_replay import (
+    extract_reasoning,
+    provider_label,
+    replay_provider_data,
+    should_replay,
+    with_reasoning,
+)
 from neobot_chat.schema.types import Message as NeoBotMessage
 from neobot_chat.schema.types import ToolCall as NeoBotToolCall
 from neobot_chat.schema.types import ToolDefinition as NeoBotToolDefinition
@@ -74,6 +81,10 @@ def to_agno_message(message: dict) -> AgnoMessage:
 
     只映射 Agno 认识的字段：``extensions`` 是编排器自己的旁路数据，绝不外传。
     工具调用的 ``arguments`` 保持字符串原样，Agno 会自行 json 解析并做校验。
+
+    历史思考要还原成 Agno 的 ``reasoning_content``（Agno 会把它写进 session，并随
+    消息一起回放）：没有会话持久化时编排器每轮全量重发消息，这条路径若不还原，
+    思考就会在「关掉 session」的部署里整段丢掉。
     """
     role = str(message.get("role") or "user")
     raw_content = message.get("content")
@@ -81,6 +92,8 @@ def to_agno_message(message: dict) -> AgnoMessage:
     content = raw_content if isinstance(raw_content, list) else content_to_text(raw_content)
     tool_calls = message.get("tool_calls")
     tool_call_id = message.get("tool_call_id")
+    extensions = message.get("extensions")
+    reasoning, redacted = extract_reasoning(extensions)
     if role == "tool":
         return AgnoMessage(
             role="tool",
@@ -91,9 +104,17 @@ def to_agno_message(message: dict) -> AgnoMessage:
     if role == "assistant" and tool_calls:
         return AgnoMessage(
             role="assistant", content=content or "", tool_calls=list(tool_calls),
-            provider_data=message.get("extensions"),
+            provider_data=extensions,
+            reasoning_content=reasoning,
+            redacted_reasoning_content=redacted,
         )
-    return AgnoMessage(role=role, content=content, provider_data=message.get("extensions"))
+    return AgnoMessage(
+        role=role,
+        content=content,
+        provider_data=extensions,
+        reasoning_content=reasoning,
+        redacted_reasoning_content=redacted,
+    )
 
 
 def _tool_call_arguments(raw: Any) -> str:
@@ -166,18 +187,27 @@ class AgnoNeoBotModel(Model):
     # ------------------------------------------------------------------
     # 消息 / 工具转换
     # ------------------------------------------------------------------
-    def _to_neobot_messages(self, messages: list[AgnoMessage]) -> list[NeoBotMessage]:
+    def _to_neobot_messages(
+        self, messages: list[AgnoMessage], *, has_tools: bool = False
+    ) -> list[NeoBotMessage]:
         """Agno 消息（含它自己追加的 assistant/tool 消息）→ neobot provider 入参。
 
         Agno 会把 system、user、历史 assistant、工具结果按顺序累积在同一条列表里，
         这里逐条直译：provider 本来就吃这套 OpenAI 兼容结构，不需要再拆分。
+
+        **历史的工具调用、工具结果、思考都回放给模型**；思考的**落点**按 provider
+        能力声明决定（见 :mod:`neobot_chat.reasoning_replay`）——不认 reasoning 输入字段
+        的端点（OpenAI 系）不回放，否则必 400。
         """
+        replay_reasoning = should_replay(self.provider_adapter, has_tools=has_tools)
+        provider_kind = provider_label(self.provider_adapter)
         result: list[NeoBotMessage] = []
         for message in messages:
             if getattr(message, "temporary", False):
                 continue
             role = str(message.role or "user")
             content = message.content if isinstance(message.content, list) else content_to_text(message.content)
+            extensions = self._message_extensions(message, replay=replay_reasoning, provider_kind=provider_kind)
             if role == "assistant" and message.tool_calls:
                 tool_calls: list[NeoBotToolCall] = []
                 for raw_call in message.tool_calls:
@@ -198,8 +228,8 @@ class AgnoNeoBotModel(Model):
                     )
                 assistant: NeoBotMessage = {"role": "assistant"}
                 assistant["content"] = content or None
-                if message.provider_data:
-                    assistant["extensions"] = message.provider_data
+                if extensions:
+                    assistant["extensions"] = extensions
                 if tool_calls:
                     assistant["tool_calls"] = tool_calls
                 result.append(assistant)
@@ -214,10 +244,35 @@ class AgnoNeoBotModel(Model):
                 )
                 continue
             converted: NeoBotMessage = {"role": role, "content": content}
-            if message.provider_data:
-                converted["extensions"] = message.provider_data
+            if extensions:
+                converted["extensions"] = extensions
             result.append(converted)
         return result
+
+    @staticmethod
+    def _message_extensions(
+        message: AgnoMessage, *, replay: bool, provider_kind: str
+    ) -> dict[str, Any] | None:
+        """Agno 消息上的旁路数据（provider_data + 需要回放的思考）。
+
+        ``reasoning_content`` 平时只挂在 Agno 消息上（Agno 认为它「不发给 API」）；
+        只有能力声明允许回放时才把它写回 ``extensions`` 的中立载体，由 provider 自己
+        决定往请求体里放什么、放哪。
+        """
+        base = message.provider_data if isinstance(message.provider_data, dict) else None
+        if not replay:
+            return base
+        reasoning = getattr(message, "reasoning_content", None)
+        redacted = getattr(message, "redacted_reasoning_content", None)
+        if not isinstance(reasoning, str) or not reasoning:
+            reasoning = None
+        if not isinstance(redacted, str) or not redacted:
+            redacted = None
+        if reasoning is None and redacted is None:
+            return base
+        return with_reasoning(
+            base, text=reasoning, redacted=redacted, provider=provider_kind
+        )
 
     @staticmethod
     def _to_neobot_tools(tools: list[Any] | None) -> list[NeoBotToolDefinition] | None:
@@ -251,7 +306,13 @@ class AgnoNeoBotModel(Model):
     # 响应转换
     # ------------------------------------------------------------------
     def _parse_provider_response(self, response: Any, **kwargs: Any) -> ModelResponse:
-        """neobot provider 的响应 dict → Agno ModelResponse。"""
+        """neobot provider 的响应 dict → Agno ModelResponse。
+
+        思考文本按 :func:`neobot_chat.reasoning_replay.extract_reasoning` 的统一键路径取
+        （DeepSeek 写在 ``extensions.deepseek.reasoning_content``，Anthropic 写在
+        ``extensions.reasoning``/``extensions.anthropic``）；取到就落到 Agno 的
+        ``reasoning_content``，Agno 会把它写进 session 并随消息回放。
+        """
         data = response if isinstance(response, dict) else {}
         content = data.get("content")
         if content is None:
@@ -261,11 +322,15 @@ class AgnoNeoBotModel(Model):
         else:
             text = json.dumps(content, ensure_ascii=False)
         extensions = data.get("extensions") if isinstance(data.get("extensions"), dict) else {}
+        reasoning_content, redacted_reasoning = extract_reasoning(extensions)
         model_response = ModelResponse(
             role="assistant",
             content=text,
-            reasoning_content=extensions.get("reasoning_content") or None,
-            redacted_reasoning_content=extensions.get("redacted_reasoning_content") or None,
+            reasoning_content=reasoning_content,
+            redacted_reasoning_content=redacted_reasoning,
+            # 下一轮必须原样回传的 provider 数据（Anthropic 的签名思考块就靠它随
+            # session 走到下一轮）；用量与 finish_reason 不回灌，避免历史膨胀。
+            provider_data=replay_provider_data(extensions),
         )
         tool_calls = data.get("tool_calls")
         if isinstance(tool_calls, list) and tool_calls:
@@ -329,9 +394,10 @@ class AgnoNeoBotModel(Model):
             tools = args[1]
         import asyncio as _asyncio
 
-        self.raw_request = self._to_neobot_messages(messages)
+        # 工具定义先算出来：它同时决定「历史思考要不要回放」（DeepSeek 的 when_tools）
+        definitions = self._to_neobot_tools(tools)
+        self.raw_request = self._to_neobot_messages(messages, has_tools=bool(definitions))
         try:
-            definitions = self._to_neobot_tools(tools)
             if self.model_caller is None:
                 call = provider.chat(self.raw_request, tools=definitions)
             else:

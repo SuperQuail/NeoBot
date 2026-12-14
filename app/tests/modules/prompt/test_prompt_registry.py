@@ -146,7 +146,7 @@ def test_orders_are_unique_within_stage_and_scope(stage: Stage):
         (Stage.SYSTEM_MAIN, Scope.GROUP, ("group_chat",)),
         (Stage.SYSTEM_MAIN, Scope.PRIVATE, ("friend_chat",)),
         (Stage.SYSTEM_MAIN, Scope.LIVE, ("live_chat",)),
-        # system 末尾追加（group 有 @ 提示，private 有私聊提示）
+        # system 末尾追加：只剩跨轮逐字节稳定的块（每轮会变的都挪去 TAIL_DATA）
         (
             Stage.SYSTEM_APPEND,
             Scope.GROUP,
@@ -156,11 +156,6 @@ def test_orders_are_unique_within_stage_and_scope(stage: Stage):
                 "human_feel",
                 "stale_topic",
                 "adaptive_prompt",
-                "at_mention_priority",
-                "skill_index",
-                "tool_packages",
-                "available_skills",
-                "tool_restriction",
                 "native_vision",
                 "official_platform_note",
             ),
@@ -175,17 +170,30 @@ def test_orders_are_unique_within_stage_and_scope(stage: Stage):
                 "human_feel",
                 "stale_topic",
                 "adaptive_prompt",
-                "skill_index",
-                "tool_packages",
-                "available_skills",
-                "tool_restriction",
                 "native_vision",
                 "official_platform_note",
             ),
         ),
-        # 本轮上下文 user 块
+        # 尾部上下文快照（聊天记录之后）
         (Stage.CONTEXT, Scope.GROUP, ("group_context", "at_mention_wait")),
         (Stage.CONTEXT, Scope.PRIVATE, ("friend_context",)),
+        # 每轮变化的动态块（同样追加在聊天记录之后，不进 system 前缀）
+        (
+            Stage.TAIL_DATA,
+            Scope.GROUP,
+            (
+                "at_mention_priority",
+                "skill_index",
+                "tool_packages",
+                "available_skills",
+                "tool_restriction",
+            ),
+        ),
+        (
+            Stage.TAIL_DATA,
+            Scope.PRIVATE,
+            ("skill_index", "tool_packages", "available_skills", "tool_restriction"),
+        ),
         # 会话中途的动态内容
         (
             Stage.RUNTIME_DATA,

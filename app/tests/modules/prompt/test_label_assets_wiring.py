@@ -15,7 +15,7 @@ from neobot_adapter.model.message import GroupMessage, MessageSegment
 
 from neobot_app.message.queue import MessageQueue
 from neobot_app.prompt.keyword_reaction import KeywordReactionBuilder
-from neobot_app.prompt.role_messages import _format_message_age, build_role_messages
+from neobot_app.prompt.role_messages import _format_message_time, build_role_messages
 from neobot_app.reply.orchestrator_parts.prompt_blocks import PromptBlocksMixin
 from neobot_app.reply.orchestrator_parts.tool_text import _render_tool_package_index
 from neobot_app.reply.vision_context import (
@@ -96,9 +96,9 @@ def _build_keyword(prompt_store):
 
 def test_defaults_are_verbatim_without_store():
     assert build_role_messages(_role_queue("你好"), KEY) == [
-        {"role": "user", "content": "[msg_id=1] [刚刚] 群友: 你好"}
+        {"role": "user", "content": "[msg_id=1] [11-15 06:13] 群友: 你好"}
     ]
-    assert _format_message_age(BASE, BASE + 60) == "1分钟前"
+    assert _format_message_time(BASE) == "11-15 06:13"
     assert _build_keyword(None) == '<追加信息_1>对于"妈妈",你可以反问对方是不是叫夏亚</追加信息_1>'
     assert _Blocks()._render_skills([_Skill()]) == ('<skill id="p:weather" description="查天气" />')
     assert _render_tool_package_index(_PACKAGE_MANAGER) == "- pkg: tool_a, tool_b"
@@ -122,7 +122,7 @@ def test_custom_label_message_meta_line_applies_to_role_messages(custom_store):
 
     messages = build_role_messages(_role_queue("你好"), KEY, prompt_store=store)
 
-    assert messages == [{"role": "user", "content": "[群友] [刚刚] 你好"}]
+    assert messages == [{"role": "user", "content": "[群友] [11-15 06:13] 你好"}]
 
 
 def test_custom_label_keyword_reaction_entry_applies(custom_store):
@@ -160,7 +160,7 @@ def test_label_message_meta_cannot_be_disabled(custom_store):
 
     messages = build_role_messages(_role_queue("你好"), KEY, prompt_store=store)
     assert messages
-    assert _format_message_age(BASE, BASE + 60, prompt_store=store)
+    assert _format_message_time(BASE, prompt_store=store)
 
 
 def test_disabled_label_keyword_reaction_is_not_injected(custom_store):

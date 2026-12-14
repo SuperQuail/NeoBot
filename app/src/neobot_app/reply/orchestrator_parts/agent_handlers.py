@@ -1,11 +1,20 @@
-"""agent 工具回调：把模型工具调用转成真实回复动作。"""
+"""agent 工具回调：把模型工具调用转成真实回复动作。
+
+除了「把内容发出去」，这里还负责**让下一轮看得见自己发过什么**：每个真实
+外发动作（文字/图片/语音/官方卡片/戳一戳/表情回应/官方群管理）都会带真实
+`call_id` 写回会话历史（`SentAction` / `record_self_sent_*`），重建出来的
+assistant.tool_calls 与 tool 回执里既有真实参数，也有「你通过 X（目标）发送了：Y」
+的注记 —— 模型不会因为「不知道自己已经做过」而重复发送。
+"""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from neobot_app.bot_accounts import bot_account_for_event
+from neobot_app.message.history_recorder import SentAction, record_sent_action
 from neobot_app.reply.event import ReplyState
 from neobot_app.reply.postprocess import ReplySplitPreview
 from neobot_app.reply.sender import send_response_ok
@@ -20,7 +29,118 @@ if TYPE_CHECKING:
     from neobot_app.reply.event import ReplyEvent
 
 
+_MAX_VISIBLE_PARAM_CHARS = 200
+
+
+def _visible_params(params: Any) -> dict[str, Any]:
+    """脱敏 + 限长的可见参数：重建 assistant.tool_calls 时回放的那一份。"""
+    from neobot_app.observability.log_records import redact_sensitive
+
+    if not isinstance(params, dict):
+        return {}
+    visible: dict[str, Any] = {}
+    for key, value in params.items():
+        if isinstance(value, str):
+            visible[str(key)] = redact_sensitive(value)[:_MAX_VISIBLE_PARAM_CHARS]
+        elif isinstance(value, (int, float, bool)) or value is None:
+            visible[str(key)] = value
+        else:
+            visible[str(key)] = redact_sensitive(str(value))[:_MAX_VISIBLE_PARAM_CHARS]
+    return visible
+
+
 class AgentHandlersMixin:
+
+    # ── 统一外发记录（自见性） ──────────────────────────────────
+
+    def _record_sent_action(
+        self,
+        action: SentAction,
+        *,
+        queue: Any = None,
+        queue_copy: Any = None,
+        queue_key: str = "",
+        event: Any = None,
+    ) -> bool:
+        """把一次真实外发动作写回会话历史（统一记录入口）。
+
+        有本会话 sink 时用 `ReplySender.action_recorder`（源队列 + 管线快照，
+        与 `send_reply` 同一条入队通道）；否则退回当前工具调用上下文里的记录器。
+        永不抛异常：写历史失败绝不能反噬发送路径。
+        """
+        recorder = None
+        if queue is not None and queue_key:
+            factory = getattr(getattr(self, "_sender", None), "action_recorder", None)
+            if callable(factory):
+                recorder = factory(
+                    self._self_sent_sink(queue, queue_copy, queue_key),
+                    bot_account=(
+                        bot_account_for_event(event, self._config)
+                        if event is not None
+                        else 0
+                    ),
+                )
+        return record_sent_action(action, recorder=recorder)
+
+    async def _agent_react_emoji_handler(
+        self,
+        queue: MessageQueue,
+        queue_copy: MessageQueue,
+        queue_key: str,
+        numbering: MessageNumbering,
+        message_number: int,
+        emoji_id: int,
+        tool_call_id: str = "",
+    ) -> str:
+        from neobot_adapter.request.message import set_msg_emoji_like
+
+        msg_id = numbering.get_message_id(message_number)
+        if msg_id is None:
+            return f"错误：消息编号 {message_number} 不存在于当前上下文中"
+
+        await asyncio.wait_for(
+            set_msg_emoji_like(message_id=msg_id, emoji_id=emoji_id),
+            timeout=self._get_io_timeout_seconds(),
+        )
+
+        from neobot_app.emoji.mapping import lookup_emoji
+
+        emoji_info = lookup_emoji(emoji_id)
+        emoji_label = emoji_info[0] if emoji_info else f"#{emoji_id}"
+        # 归属必须是「我做了」：以前写 ReactionEntry，重建后被渲染成 user 块
+        # （「有人对 N 号消息做了表情回应」），模型既认不出是自己做的，也会重复点。
+        self._record_sent_action(
+            SentAction(
+                tool="react_emoji",
+                action="set_msg_emoji_like",
+                conversation=self._conversation_from_key(queue_key),
+                target=f"消息 {message_number}",
+                text=f"对 {message_number} 号消息做出表情回应：{emoji_label}",
+                arguments={"message_number": message_number, "qq_emoji_id": emoji_id},
+                call_id=str(tool_call_id or ""),
+                origin="reply_tool:react_emoji",
+            ),
+            queue=queue,
+            queue_copy=queue_copy,
+            queue_key=queue_key,
+        )
+        return f"已对消息{message_number}做出表情回应:{emoji_label}"
+
+    @staticmethod
+    def _conversation_from_key(queue_key: str) -> Any:
+        """`group:123` / `123` → ConversationRef（缺 kind 时按群聊处理）。"""
+        from neobot_contracts.models import ConversationRef
+
+        raw = str(queue_key or "").strip()
+        if ":" in raw:
+            kind, _, ident = raw.partition(":")
+        else:
+            kind, ident = "group", raw
+        if kind in {"private", "friend"}:
+            kind = "private"
+        elif kind != "group":
+            kind = "group"
+        return ConversationRef(kind=kind, id=ident) if ident else None
 
     async def _agent_cancel_handler(
         self, state: AgentLoopState, event: ReplyEvent, reason: str | None = None
@@ -52,15 +172,21 @@ class AgentHandlersMixin:
         images: list[int] | None = None,
         split_preview: ReplySplitPreview | None = None,
         channel: str | None = None,
+        tool_call_id: str = "",
     ) -> bool:
         """发送回复；返回是否真的发出了内容（False ⇒ 工具层提示模型重新生成）。
 
         只有真的发出去了才把 round 标记为「已回复」：清洗后为空时不标记，
         这样主循环不会在模型还没说出正文时就退出（否则整轮静默结束）。
+
+        tool_call_id 是本轮 Agno 的真实 tool_call id，随 self-sent 记录写进队列：
+        重建历史的 `tool_call_id` 与会话一致，`known_prefix` 才不会失配。
         """
         event.generated_text = text
         before_message_id = queue.get_last_message_id(queue_key)
         sink = self._self_sent_sink(queue, queue_copy, queue_key)
+        if tool_call_id:
+            sink = replace(sink, call_id=str(tool_call_id))
         # 发送前清洗只使用当前会话的发送者标签（含快照中的历史标签）。
         sender_names = self._known_sender_names(queue, queue_copy, queue_key=queue_key)
         if reply_to is not None:
@@ -158,50 +284,6 @@ class AgentHandlersMixin:
                 )
         return f"等待了 {wait_time} 秒，期间没有收到新消息。"
 
-    async def _agent_react_emoji_handler(
-        self,
-        queue: MessageQueue,
-        queue_copy: MessageQueue,
-        queue_key: str,
-        numbering: MessageNumbering,
-        message_number: int,
-        emoji_id: int,
-    ) -> str:
-        from neobot_adapter.request.message import set_msg_emoji_like
-        from neobot_app.message.queue import ReactionEntry
-
-        msg_id = numbering.get_message_id(message_number)
-        if msg_id is None:
-            return f"错误：消息编号 {message_number} 不存在于当前上下文中"
-
-        await asyncio.wait_for(
-            set_msg_emoji_like(message_id=msg_id, emoji_id=emoji_id),
-            timeout=self._get_io_timeout_seconds(),
-        )
-
-        # 获取操作者名称（bot 自身）
-        bot_name = (
-            getattr(self._config.bot, "nick_name", "Bot") if self._config else "Bot"
-        )
-
-        reaction = ReactionEntry(
-            target_message_id=msg_id,
-            emoji_id=emoji_id,
-            operator_user_id=getattr(self._config.bot, "account", 0)
-            if self._config
-            else 0,
-            operator_name=bot_name,
-        )
-        # 同时推送到源队列和快照队列
-        queue.push_reaction(queue_key, reaction)
-        queue_copy.push_reaction(queue_key, reaction)
-
-        from neobot_app.emoji.mapping import lookup_emoji
-
-        emoji_info = lookup_emoji(emoji_id)
-        emoji_label = emoji_info[0] if emoji_info else f"#{emoji_id}"
-        return f"已对消息{message_number}做出表情回应:{emoji_label}"
-
     def _agent_search_emoji_handler(self, keyword: str) -> str:
         from neobot_app.emoji.mapping import search_emoji
 
@@ -228,6 +310,7 @@ class AgentHandlersMixin:
         commands: list[dict] | None = None,
         display_text: str | None = None,
         tool_arguments: dict[str, Any] | None = None,
+        tool_call_id: str = "",
     ) -> object:
         from neobot_app.reply.sender import send_response_ok
 
@@ -265,11 +348,16 @@ class AgentHandlersMixin:
             bot_account=bot_account_for_event(event, self._config),
             tool_name="send_official_markdown",
             tool_arguments=tool_arguments or {"content": content},
+            call_id=tool_call_id,
         )
         return delivered
 
     async def _agent_official_group_manage_handler(
-        self, *, action: str, params: dict[str, object]
+        self,
+        *,
+        action: str,
+        params: dict[str, object],
+        tool_call_id: str = "",
     ) -> dict:
         mapping = {
             "robot_status": "get_group_robot_status",
@@ -281,9 +369,38 @@ class AgentHandlersMixin:
         }
         api_action = mapping[action]
         result = await self._call_api_with_timeout(api_action, dict(params))
-        if isinstance(result, dict):
-            return result
-        return {"status": "failed", "message": "官方群管理没有返回结果"}
+        if not isinstance(result, dict):
+            return {"status": "failed", "message": "官方群管理没有返回结果"}
+        if str(result.get("status") or "").lower() != "failed":
+            # 官方群管理是有社会后果的动作：目标（禁言谁/踢谁）必须留在历史里，
+            # 否则下一轮它会以为自己还没处理完而重复操作（第二次必然报错）。
+            self._record_sent_action(
+                SentAction(
+                    tool="official_group_manage",
+                    action=action,
+                    target=self._api_target_label(params),
+                    text=f"{action} {self._api_target_label(params)}".strip(),
+                    arguments={"action": action, **_visible_params(params)},
+                    call_id=str(tool_call_id or ""),
+                    origin="reply_tool:official_group_manage",
+                )
+            )
+        return result
+
+    @staticmethod
+    def _api_target_label(params: dict[str, object]) -> str:
+        """从动作参数里拼出「群 X · 用户 Y」形态的目标标签。"""
+        parts: list[str] = []
+        group_id = str(params.get("group_id") or "").strip()
+        user_id = str(params.get("user_id") or "").strip()
+        openid = str(params.get("openid") or params.get("group_openid") or "").strip()
+        if group_id:
+            parts.append(f"群 {group_id}")
+        elif openid:
+            parts.append(f"会话 {openid}")
+        if user_id:
+            parts.append(f"用户 {user_id}")
+        return " · ".join(parts)
 
     async def _agent_speak_handler(
         self,
@@ -293,6 +410,7 @@ class AgentHandlersMixin:
         queue_copy: MessageQueue,
         queue_key: str,
         text: str,
+        tool_call_id: str = "",
     ) -> str:
         if self._tts_service is None:
             return "错误：TTS 服务未配置"
@@ -331,11 +449,16 @@ class AgentHandlersMixin:
                 text,
                 file_hint=_segment_file_hint(segment),
                 bot_account=bot_account_for_event(event, self._config),
+                call_id=tool_call_id,
             )
         return f"已发送语音消息，内容：{text[:50]}{'...' if len(text) > 50 else ''}"
 
     async def _agent_poke_user_handler(
-        self, conv_kind: str, conv_id: str, user_id: int
+        self,
+        conv_kind: str,
+        conv_id: str,
+        user_id: int,
+        tool_call_id: str = "",
     ) -> str:
         if conv_kind == "group":
             result = await self._call_api_with_timeout(
@@ -345,11 +468,21 @@ class AgentHandlersMixin:
                     "user_id": user_id,
                 },
             )
-            return (
-                f"已在群{conv_id}中戳一戳 QQ:{user_id}"
-                if self._api_succeeded(result)
-                else f"群戳一戳失败: {result}"
+            if not self._api_succeeded(result):
+                return f"群戳一戳失败: {result}"
+            self._record_sent_action(
+                SentAction(
+                    tool="poke_user",
+                    action="group_poke",
+                    conversation=self._conversation_from_key(f"group:{conv_id}"),
+                    target=f"群 {conv_id} · 用户 QQ {user_id}",
+                    text=f"在群 {conv_id} 戳了戳 QQ {user_id}",
+                    arguments={"conv_kind": conv_kind, "conv_id": conv_id, "user_id": user_id},
+                    call_id=str(tool_call_id or ""),
+                    origin="reply_tool:poke_user",
+                )
             )
+            return f"已在群{conv_id}中戳一戳 QQ:{user_id}"
         else:
             result = await self._call_api_with_timeout(
                 "friend_poke",
@@ -357,11 +490,21 @@ class AgentHandlersMixin:
                     "user_id": user_id,
                 },
             )
-            return (
-                f"已戳一戳好友 QQ:{user_id}"
-                if self._api_succeeded(result)
-                else f"好友戳一戳失败: {result}"
+            if not self._api_succeeded(result):
+                return f"好友戳一戳失败: {result}"
+            self._record_sent_action(
+                SentAction(
+                    tool="poke_user",
+                    action="friend_poke",
+                    conversation=self._conversation_from_key(f"private:{conv_id}"),
+                    target=f"私聊 {conv_id} · 用户 QQ {user_id}",
+                    text=f"戳了戳好友 QQ {user_id}",
+                    arguments={"conv_kind": conv_kind, "conv_id": conv_id, "user_id": user_id},
+                    call_id=str(tool_call_id or ""),
+                    origin="reply_tool:poke_user",
+                )
             )
+            return f"已戳一戳好友 QQ:{user_id}"
 
     async def _agent_send_long_reply_handler(
         self,
@@ -377,6 +520,7 @@ class AgentHandlersMixin:
         mention: list[int | str] | None = None,
         markdown: str = "",
         channel: str | None = None,
+        tool_call_id: str = "",
     ) -> None:
         conv_ref = event.conversation_ref
         # 未显式指定时跟随事件通道；双待下图片/说明文字与文本走同一个框架。
@@ -413,6 +557,7 @@ class AgentHandlersMixin:
                     bot_account=bot_account_for_event(event, self._config),
                     tool_name="send_long_reply",
                     tool_arguments={"caption": caption.strip()},
+                    call_id=tool_call_id,
                 )
         # 发送图片（不附带引用，图片单独发送）
         image_delivered = await send_image(
@@ -443,6 +588,7 @@ class AgentHandlersMixin:
                 bot_account=bot_account_for_event(event, self._config),
                 tool_name="send_long_reply",
                 tool_arguments={"image_path": str(image_path)},
+                call_id=tool_call_id,
             )
         if send_response_ok(image_delivered) or send_response_ok(caption_delivered):
             state.reply_sent = True

@@ -565,6 +565,15 @@ class CommandService:
                 message = getattr(result, "message", "") or getattr(result, "wording", "")
                 self._log(f"命令图片发送失败: {message or '未知错误'}")
                 return False
+            # 图片卡片同样要写回上下文：否则 /help 卡片发出去后模型不知道已经发过，
+            # 下一轮可能再发一次（文本回复一直有记录，图片曾经完全没有）。
+            self._record_sent(
+                conv_ref,
+                f"[图片:{Path(image_path)}]",
+                origin=f"command:image:{kind}",
+                bot_account=0,
+                result=result,
+            )
             return True
         except Exception as exc:
             self._log(f"命令图片发送失败: {exc}")

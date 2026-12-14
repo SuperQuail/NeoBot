@@ -32,8 +32,10 @@ class FriendManagementSkill(SkillModule):
             "  send_like — 点赞用户QQ主页/资料卡"
         )
 
-    def __init__(self, adapter: Any = None) -> None:
+    def __init__(self, adapter: Any = None, outbound: Any = None) -> None:
         self._adapter = adapter
+        #: 外发记录器（统一记录入口的宿主）：好友管理动作必须有历史留痕。
+        self._outbound = outbound
 
     def reset(self) -> None:
         pass
@@ -82,9 +84,48 @@ async def _handle_manage_friend(self: FriendManagementSkill, args: dict) -> str:
     try:
         api_action, params = _friend_action_params(action, args)
         result = await self._adapter.call_api(api_action, params)
-        return _json({"ok": True, "action": action, "api": api_action, "result": str(result)})
+        payload = {"ok": True, "action": action, "api": api_action, "result": str(result)}
+        if _api_ok(result):
+            from neobot_app.skills.outbound import record_skill_send
+
+            note = record_skill_send(
+                tool="friend_management__manage_friend",
+                action=action,
+                args=args,
+                text=_friend_action_summary(action, params),
+                target=_friend_action_target(args),
+                origin="skill:friend_management",
+                recorder=self._outbound,
+            )
+            if note:
+                payload["sent"] = note
+        return _json(payload)
     except Exception as e:
         return _json({"ok": False, "error": str(e)})
+
+def _api_ok(result: Any) -> bool:
+    """OneBot 回执是否成功。"""
+    if result is None:
+        return False
+    if isinstance(result, dict):
+        status = result.get("status")
+        retcode = result.get("retcode")
+    else:
+        status = getattr(result, "status", None)
+        retcode = getattr(result, "retcode", None)
+    return status in (None, "ok", "async") and retcode in (None, 0)
+
+
+def _friend_action_target(args: dict) -> str:
+    user_id = args.get("user_id")
+    return f"用户 {user_id}" if user_id not in (None, "") else ""
+
+
+def _friend_action_summary(action: str, params: dict[str, Any]) -> str:
+    detail = " ".join(f"{key}={value}" for key, value in params.items() if key != "user_id")
+    target = _friend_action_target(params)
+    return f"{action} {target} {detail}".strip()
+
 
 def _friend_action_params(action: str, args: dict) -> tuple[str, dict[str, Any]]:
     user_id = _as_id(args.get("user_id"))

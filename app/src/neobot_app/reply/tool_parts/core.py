@@ -123,6 +123,10 @@ class _CoreMixin:
         self._session_notified: set[str] = set()
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
+        #: 当前正在执行的工具调用 id（由 `execute_reply_tool` 在执行前写入）。
+        #: 发送类 handler 把它带进 self-sent 记录，重建历史的 tool_call_id 才能与
+        #: Agno session 里那条 tool_call 完全一致（否则 known_prefix 失配→整段重发）。
+        self._current_tool_call_id = ""
         self._logger = logger or NullLogger()
         self._skill_tokens: dict[str, Any] = {}
         # 本管线已按需加载的技能工具；管线结束时随执行器一起销毁。
@@ -134,6 +138,15 @@ class _CoreMixin:
     def closed(self) -> bool:
         """Whether close has begun and new session work is rejected."""
         return self._closed
+
+    def set_current_tool_call_id(self, call_id: str) -> None:
+        """写入当前工具调用 id（`execute_reply_tool` 在执行每条工具调用前调用）。"""
+        self._current_tool_call_id = str(call_id or "")
+
+    def _tool_call_id_kwargs(self) -> dict[str, str]:
+        """发送类 handler 的 call_id 附加参数（无 call_id 时不传，兼容旧 handler）。"""
+        call_id = str(self._current_tool_call_id or "")
+        return {"tool_call_id": call_id} if call_id else {}
 
     @property
     def _activation(self) -> SkillToolActivation | None:

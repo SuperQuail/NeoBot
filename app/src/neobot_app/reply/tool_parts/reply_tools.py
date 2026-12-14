@@ -193,6 +193,7 @@ class _ReplyToolsMixin:
             mention=mention,
             segments=send_segments,
             images=images,
+            **(self._tool_call_id_kwargs()),
             **({"split_preview": split_preview} if split_preview is not None else {}),
             **({"channel": channel} if channel else {}),
         )

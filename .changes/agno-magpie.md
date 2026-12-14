@@ -12,3 +12,5 @@ packages:
 模型配置删除 `enabled_params`、`extra_body` 与 DeepSeek 思考三项：非默认参数直接下发，旧 `deepseek_reasoning_effort` 由 0.11.5 迁移搬到顶层 `reasoning_effort` 后删键；模型分配页改成 Magpie 风格的用途/候选主从布局。生图与 TTS 也能选 Magpie 托管模型：TTS 走标准 `/audio/speech` 并跳过硅基流动专用音色上传，生图经网关原生端点转发到模型目录里的上游供应商。
 
 工具自动审查改为确定性风险路由 + 独立提示词分区 + 只读审查工具，低风险直接放行，只对沙箱越界、宿主执行、破坏性删除等高风险调用由可配置审查模型裁决。
+
+提示词改为只追加的前缀稳定结构（动态上下文移出 system、append 在历史之后）；机器人自己的发送动作（onebot__call、图片/文件/表情/戳一戳/群管理等）统一记录并在下一轮可见；模型的 tool call、工具结果与 reasoning/thinking 按 provider 能力完整回放；补齐 OpenAI/Anthropic 缓存命中统计。

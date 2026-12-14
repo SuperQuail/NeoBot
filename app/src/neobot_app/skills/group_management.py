@@ -51,8 +51,11 @@ class GroupManagementSkill(SkillModule):
         review_timeout_seconds: float = 30.0,
         review_settings: Any = None,
         config: Any = None,
+        outbound: Any = None,
     ) -> None:
         self._adapter = adapter
+        #: 外发记录器（统一记录入口的宿主）：群管理动作必须有历史留痕。
+        self._outbound = outbound
         self._credential_manager = credential_manager
         self._reviewer = reviewer
         self._auto_review = bool(auto_review)
@@ -169,12 +172,65 @@ async def _handle_manage_group(self: GroupManagementSkill, args: dict) -> str:
                     })
         api_action, params = _group_action_params(action, args)
         result = await self._adapter.call_api(api_action, params)
-        return _json({"ok": True, "action": action, "api": api_action, "result": str(result)})
+        payload = {"ok": True, "action": action, "api": api_action, "result": str(result)}
+        if _api_ok(result):
+            # 群管理有社会后果：下一轮必须知道自己已经做过，否则会重复操作
+            # （第二次必然 retcode!=0，模型会当成「工具坏了」继续重试）。
+            from neobot_app.skills.outbound import record_skill_send
+
+            note = record_skill_send(
+                tool="group_management__manage_group",
+                action=action,
+                args=args,
+                text=_group_action_summary(action, params),
+                target=_group_action_target(args),
+                origin="skill:group_management",
+                recorder=self._outbound,
+            )
+            if note:
+                payload["sent"] = note
+        return _json(payload)
     except Exception as e:
         return _json({"ok": False, "error": str(e)})
 
 # 需要凭据的风险操作
 _CREDENTIAL_ACTIONS = frozenset({"kick", "quit_group"})
+
+
+def _api_ok(result: Any) -> bool:
+    """OneBot 回执是否成功：dict 或带 status/retcode 的对象都支持。"""
+    if result is None:
+        return False
+    if isinstance(result, dict):
+        status = result.get("status")
+        retcode = result.get("retcode")
+    else:
+        status = getattr(result, "status", None)
+        retcode = getattr(result, "retcode", None)
+    if status in (None, "ok", "async") and retcode in (None, 0):
+        return True
+    return False
+
+
+def _group_action_target(args: dict) -> str:
+    parts: list[str] = []
+    group_id = args.get("group_id")
+    user_id = args.get("user_id")
+    message_id = args.get("message_id")
+    if group_id not in (None, ""):
+        parts.append(f"群 {group_id}")
+    if user_id not in (None, ""):
+        parts.append(f"用户 {user_id}")
+    if message_id not in (None, ""):
+        parts.append(f"消息 {message_id}")
+    return " · ".join(parts)
+
+
+def _group_action_summary(action: str, params: dict[str, Any]) -> str:
+    """群管理动作的一句话描述（写回历史正文）。"""
+    detail = " ".join(f"{key}={value}" for key, value in params.items() if key not in {"group_id", "user_id"})
+    target = _group_action_target(params)
+    return f"{action} {target} {detail}".strip()
 
 
 def _group_action_params(action: str, args: dict) -> tuple[str, dict[str, Any]]:

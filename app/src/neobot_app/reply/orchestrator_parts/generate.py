@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from neobot_app.prompt.assembly import assemble_initial_messages
+from neobot_app.prompt.context import Scope
 from neobot_app.reply.event import ReplyEvent, ReplyState
 from neobot_app.reply.vision_context import append_image_context, labelled_tool_images, visible_content_length
 from neobot_app.statistics.tracker import get_usage_tracker
 from ._runtime import asyncio
+from .prompt_blocks import tail_round_messages
 
 
 class GenerateMixin:
@@ -18,7 +21,12 @@ class GenerateMixin:
         event: Any,
         queue_key: str,
     ) -> bool:
-        """私聊超限时把较早历史压成 DSH 风格检查点；失败返回 False。"""
+        """私聊超限时把较早历史压成 DSH 风格检查点；失败返回 False。
+
+        这是**管线重建点**之一：压缩后 ``messages`` 的前缀被检查点替换，等价于
+        重新开一段历史。消息编号不跟着重置——检查点正文里已经引用了旧编号，
+        回退会撞号（见 prompt/session_numbering.py）。
+        """
         from neobot_app.runtime.compact import compact_messages
 
         original = len(messages)
@@ -113,13 +121,30 @@ class GenerateMixin:
         if self._provider is None:
             raise RuntimeError("未配置 chat provider，无法生成回复")
 
-        messages: list[dict] = [
-            {"role": "system", "content": prompt},
-        ]
-        if context_messages:
-            messages.extend(context_messages)
-        if role_messages:
-            messages.extend(role_messages)
+        # 尾部上下文：每轮会变的动态块（@ 提示 / 技能索引 / 允许工具）追加在
+        # 聊天记录之后，绝不拼进 system —— 否则第 0 条一变，整条请求的前缀缓存归零。
+        tail_context: list[dict[str, str]] = list(context_messages or ())
+        tail_context.extend(
+            tail_round_messages(
+                self,
+                scope=(
+                    Scope.GROUP
+                    if event.conversation_ref is not None
+                    and event.conversation_ref.kind == "group"
+                    else Scope.PRIVATE
+                ),
+                dynamic={"at_mention": self._is_at_mentioned_event(event)},
+                features={
+                    "agent_mode": False,
+                    "official_platform": self._is_official_platform(event),
+                },
+            )
+        )
+        messages: list[dict] = assemble_initial_messages(
+            system=prompt,
+            history=role_messages,
+            tail_context=tail_context,
+        )
         common_image_parts: list[dict] = []
         if getattr(self._provider, "native_vision", False) is True:
             from neobot_app.skills.image_context_skill import ImageContextSkill
