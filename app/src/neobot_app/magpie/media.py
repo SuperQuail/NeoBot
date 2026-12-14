@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -61,4 +62,5 @@ async def native_path(client: httpx.AsyncClient, model: Any, path: str) -> str:
     if not is_magpie_model(model):
         return path
     provider = await upstream_provider(client, str(getattr(model, "model_name", "") or ""))
-    return f"/magpie/native/{provider}/{path.lstrip('/')}"
+    # 供应商名来自网关目录，进入路径前必须转义（防 \"../\" 之类越界）
+    return f"/magpie/native/{quote(provider, safe='')}/{path.lstrip('/')}"
