@@ -375,7 +375,6 @@ class Config:
                 input_price_per_mtokens=getattr(pricing_config, "input_price_per_mtokens", 0.0),
                 output_price_per_mtokens=getattr(pricing_config, "output_price_per_mtokens", 0.0),
                 cache_hit_price_per_mtokens=getattr(pricing_config, "cache_hit_price_per_mtokens", 0.0),
-                billing_metric=getattr(pricing_config, "billing_metric", ""),
             )
             from neobot_app.config.schemas.bot import normalize_model_type
 
@@ -590,6 +589,20 @@ class Config:
                 backup_config(file_path, file_path.parent / "config_backup")
 
             assert toml_doc is not None, "toml_doc should not be None for valid dataclass"
+            # 补全会把条目缺的键按默认值写回来：对 Magpie 托管条目无意义的字段
+            # （use_system_proxy / balance_query_hint / 空脚本的 billing_config）
+            # 在这里再删一次，规则与 0.11.6 迁移、面板保存同一份
+            from neobot_app.config.model_prune import prune_config_document
+
+            for item in prune_config_document(toml_doc):
+                logger.debug(
+                    f"模型 {item['model_ref']} 不写入对 Magpie 无意义的字段: "
+                    f"{', '.join(sorted(item['removed']))}",
+                    event="config.models.prune",
+                    model_ref=item["model_ref"],
+                    removed=sorted(item["removed"]),
+                    reason="magpie_managed",
+                )
             try:
                 _atomic_write_text(file_path, tomlkit.dumps(toml_doc))
                 logger.info(f"配置文件已{'更新并补全缺失项' if file_exists else '生成'}", path=str(file_path))

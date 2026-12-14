@@ -144,7 +144,6 @@ def _default_tts_model() -> "ModelDefinition":
         pricing=ModelPricing(
             input_price_per_mtokens=0.0,
             output_price_per_mtokens=0.0,
-            billing_metric="funaudiollm/cosyvoice2-0.5b.utf8-bytes",
         ),
     )
 

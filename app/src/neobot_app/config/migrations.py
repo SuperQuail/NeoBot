@@ -691,6 +691,63 @@ def migrate_v114_to_v115(old: dict) -> dict:
     return new
 
 
+@Config.migration(from_version="0.11.5", to_version="0.11.6")
+def migrate_v115_to_v116(old: dict) -> dict:
+    """迁移 0.11.5 -> 0.11.6：清理对 Magpie 托管条目无意义的模型字段。
+
+    三件事（规则与面板保存共用 ``config/model_prune.py``，不各写一份）：
+
+    1. **只对 Magpie 条目**（``is_magpie_entry``：provider / ``@magpie`` 标记 / 回环
+       网关地址，任一成立）删除 ``use_system_proxy``（加载期已强制关闭，配了也不
+       生效）与 ``balance_query_hint``（上游 Key 在网关进程里，余额查询必然失败），
+       以及 ``billing_script`` 留空时的 ``billing_config``（没有脚本时纯噪音）。
+       原生供应商条目的这两个值时真开关，一律原样保留；
+    2. **所有条目**删除 ``pricing.billing_metric``：schema 已没有这个字段，全仓也没有
+       任何读者 —— 留在文件里会让面板整份保存被「未知配置项」拦下；
+    3. 被删的非空值写进 ``<数据目录>/config_backup/model_prune_0.11.6.json``（回滚
+       与审计用）。迁移幂等：再跑一次没有可删内容，就不写快照。
+
+    ``models`` / ``registry`` 形态不可识别、条目不是 dict 时原样保留（只做能看懂的
+    部分），与其它迁移一致。
+    """
+    from neobot_app.config.model_prune import prune_config, record_prune_snapshot
+
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.6"
+
+    models = old.get("models")
+    if not isinstance(models, dict) or not isinstance(models.get("registry"), list):
+        # 形态不可识别：原样保留（models 缺失 / 不是表 / registry 不是数组）
+        if models is not None:
+            new["models"] = models
+        return new
+
+    pruned, report = prune_config(old)
+    new["models"] = pruned["models"] if isinstance(pruned, dict) else models
+    if not report:
+        return new
+
+    snapshot = record_prune_snapshot("0.11.6", report)
+    try:
+        from neobot_app.utils.logger import get_module_logger
+
+        logger = get_module_logger("config_migration")
+        for item in report:
+            logger.info(
+                f"模型 {item['model_ref']} 删除对 Magpie 无意义的字段: "
+                f"{', '.join(sorted(item['removed']))}",
+                event="config.models.prune",
+                version="0.11.6",
+                model_ref=item["model_ref"],
+                removed=sorted(item["removed"]),
+                reason="magpie_managed",
+                backup=str(snapshot) if snapshot else "",
+            )
+    except Exception:  # pragma: no cover - 日志失败不该让迁移失败
+        pass
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

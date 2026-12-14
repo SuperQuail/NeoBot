@@ -8,6 +8,11 @@ import tomlkit
 
 from neobot_app.config.loader.backup import backup_config
 from neobot_app.config.model_params import fold_params_into_settings
+from neobot_app.config.model_prune import (
+    prune_config_document,
+    prune_entry,
+    prune_registry,
+)
 from neobot_app.config.schemas.bot import BotConfig
 
 from .errors import ConfigConflictError, ConfigValidationError
@@ -24,6 +29,34 @@ class _ModelsMixin:
     # 模型库 / 调用方分配
     # ------------------------------------------------------------------
 
+    def _log_model_prune(self, entry: dict[str, Any], pruned: dict[str, Any]) -> None:
+        """记录面板保存时的字段清理（规则见 config/model_prune.py）。
+
+        删掉非空 ``balance_query_hint`` 时提级为 WARNING：那是用户手写过的值，
+        虽然对 Magpie 条目必然查不通，也要在日志里留痕。
+        """
+        from neobot_app.utils.logger import get_module_logger
+
+        logger = get_module_logger("config_models")
+        model_ref = str(entry.get("model_ref") or "").strip() or "-"
+        message = (
+            f"模型 {model_ref} 保存时清理了对 Magpie 无意义的字段: "
+            f"{', '.join(sorted(pruned))}"
+        )
+        hint = pruned.get("balance_query_hint")
+        log = (
+            logger.warning
+            if isinstance(hint, str) and hint.strip()
+            else logger.info
+        )
+        log(
+            message,
+            event="config.models.prune",
+            model_ref=model_ref,
+            removed=sorted(pruned),
+            reason="magpie_managed",
+        )
+
     def _models_document(self, parsed: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """取出模型库与分配表；文件里没有时用默认值补全（首次编辑即落盘）。"""
         defaults = BotConfig()
@@ -39,6 +72,9 @@ class _ModelsMixin:
             else item
             for item in library
         ]
+        # 已无读者 / 对 Magpie 条目无意义的字段不参与后续校验与落盘：schema 已经删掉
+        # 的键（pricing.billing_metric）留在文件里会把整次保存拦成「未知配置项」
+        library, _pruned = prune_registry(library)
         assignments_raw = models_raw.get("assignments")
         if isinstance(assignments_raw, dict):
             assignments = {str(key): value for key, value in assignments_raw.items()}
@@ -71,6 +107,10 @@ class _ModelsMixin:
             if self.config_path.is_file()
             else tomlkit.document()
         )
+        # 文件里已失效的模型键（schema 删掉的 pricing.billing_metric、对 Magpie 无意义的
+        # use_system_proxy / balance_query_hint …）先就地清掉：不清会被校验判成「未知
+        # 配置项」把整次保存拦下，清掉后写回的文档也就干净了
+        prune_config_document(document)
         current = document.unwrap() if self.config_path.is_file() else {}
         library, current_assignments = self._models_document(current)
 
@@ -102,6 +142,13 @@ class _ModelsMixin:
             if isinstance(entry.get("settings"), dict):
                 # 面板伪字段（settings.params）折叠回各可选参数值
                 entry["settings"] = fold_params_into_settings(entry["settings"])
+            # 保存前清理：Magpie 条目不写 use_system_proxy / balance_query_hint /
+            # 空脚本时的 billing_config，所有条目都不再写已无读者的 pricing.billing_metric
+            entry, pruned_fields = prune_entry(entry)
+            if pruned_fields and resolved is not None:
+                resolved["pruned"] = sorted(pruned_fields)
+            if pruned_fields:
+                self._log_model_prune(entry, pruned_fields)
             entry["model_ref"] = normalize_model_key(str(entry.get("model_ref") or ""))
             if not entry["model_ref"]:
                 # 面板不暴露引用名：按「模型名」自动生成（重名时追加序号）

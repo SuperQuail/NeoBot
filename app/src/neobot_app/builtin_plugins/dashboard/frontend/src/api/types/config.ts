@@ -110,6 +110,10 @@ export interface FieldDescriptor {
   restart_reason?: string;
   /** 后端标记为不在表单里展示 */
   hidden?: boolean;
+  /** 对 Magpie 托管条目无意义的字段（面板按草稿的 provider 决定隐藏） */
+  magpie_hidden?: boolean;
+  /** Magpie 条目的补充说明（追加到 description，例如「仅本地估算，网关另有账」） */
+  magpie_note?: string;
   fields?: FieldDescriptor[];
   items?: Array<{ index: number; fields: FieldDescriptor[] }>;
   item_fields?: FieldDescriptor[];

@@ -50,6 +50,14 @@ def describe_dataclass(schema: type, instance: Any, path: tuple[str, ...] = ()) 
             "restart_reason": restart_reason,
             "hidden": bool(field_obj.metadata.get("hidden", False)),
         }
+        # 对 Magpie 托管条目无意义的字段：把标记带给面板。模型库面板的 entry_schema
+        # 没有实例值，只能由前端按草稿的 provider 决定隐藏（本体配置页有实例值，
+        # 走后处理器 config/model_prune.py:apply_config_schema_visibility）。
+        if field_obj.metadata.get("magpie_hidden"):
+            item["magpie_hidden"] = True
+        magpie_note = str(field_obj.metadata.get("magpie_note", "") or "").strip()
+        if magpie_note:
+            item["magpie_note"] = magpie_note
         options = field_obj.metadata.get("options")
         if isinstance(options, (list, tuple)) and options:
             item["options"] = [str(value) for value in options]

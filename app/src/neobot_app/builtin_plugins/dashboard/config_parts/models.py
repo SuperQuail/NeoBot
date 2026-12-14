@@ -147,12 +147,16 @@ def models_view(config: Any = None) -> dict[str, Any]:
                         )
                     ),
                     "native_vision": bool(getattr(definition, "native_vision", False)),
+                    # 对 Magpie 条目这两个开关都空转（代理被加载期强制关闭、余额查询
+                    # 拿不到上游 Key），面板不把它们当成有效能力展示
                     "use_system_proxy": bool(
                         getattr(definition, "use_system_proxy", False)
-                    ),
+                    )
+                    and not entry_is_magpie,
                     "has_balance_hint": bool(
                         str(getattr(definition, "balance_query_hint", "") or "").strip()
-                    ),
+                    )
+                    and not entry_is_magpie,
                     "assigned": model_ref in assigned_refs,
                     "registered": model_ref in registered_names,
                     "url_configured": bool(platform.get("url")),

@@ -13,6 +13,11 @@ from neobot_app.config.model_params import (
     apply_model_param_catalog,
     fold_model_params_in_config,
 )
+from neobot_app.config.model_prune import (
+    apply_config_schema_visibility,
+    prune_config,
+    prune_config_document,
+)
 from neobot_app.config.schemas.bot import BotConfig
 
 from .describe import describe_dataclass
@@ -75,6 +80,9 @@ class _ConfigIOMixin:
         # spec(4) Part B：两条渲染路径共用同一个后处理器（本体配置页里的
         # models.registry 是 kind=model_list，条目字段同样来自 describe_dataclass）
         schema_payload = apply_model_param_catalog(describe_dataclass(BotConfig, instance))
+        # 对 Magpie 托管条目无意义的字段按条目 provider 隐藏（模型库面板没有实例值，
+        # 由前端按草稿 provider 过滤，见 config/model_prune.py）
+        schema_payload = apply_config_schema_visibility(schema_payload)
         for item in schema_payload:
             _mask_schema_defaults(item, secret_state, (str(item.get("name") or ""),))
         return {
@@ -96,9 +104,14 @@ class _ConfigIOMixin:
                 parsed = tomlkit.parse(source).unwrap()
             except Exception as exc:
                 return [{"path": "config.toml", "message": f"TOML 解析失败: {exc}"}]
+            # 原文模式只做校验、不改写原文：已被 schema 删掉的模型字段（如
+            # pricing.billing_metric）不该让「校验」按钮报未知配置项
+            parsed, _pruned = prune_config(parsed)
         else:
             # 面板伪字段（settings.params）先折叠回各可选参数值
             parsed = fold_model_params_in_config(config)
+            # 已废弃的模型字段先清掉：留在载荷里会被判成「未知配置项」（schema 已删字段）
+            parsed, _pruned = prune_config(parsed)
             # 校验按钮必须与保存做同一份类型转换，否则「校验通过、保存 400」
             parsed = _coerce_payload(BotConfig, parsed)
         errors: list[dict[str, str]] = []
@@ -120,6 +133,9 @@ class _ConfigIOMixin:
             )
         if source is None and config is not None:
             config = fold_model_params_in_config(config)
+            # 对 Magpie 条目无意义的字段（use_system_proxy / balance_query_hint / 空脚本的
+            # billing_config）与已无读者的 pricing.billing_metric 都不落盘
+            config, _pruned = prune_config(config)
             # 落盘的 submitted 必须含转换结果：否则字符串 "0.5" 会写进 config.toml
             config = _coerce_payload(BotConfig, config)
         errors = self.validate(source=source, config=config)
@@ -131,6 +147,9 @@ class _ConfigIOMixin:
                 if self.config_path.is_file()
                 else tomlkit.document()
             )
+            # 文件里已失效的模型键（schema 已删的 pricing.billing_metric、对 Magpie
+            # 无意义的字段）先就地清掉，顺带避免它被当成「未知配置项」留下来
+            prune_config_document(document)
             current = document.unwrap() if self.config_path.is_file() else {}
             # 面板拿到的密钥字段是掩码后的空串（见 read()）：回传的空串要还原成
             # 文件里的现有值，否则一次表单保存就把 token 抹掉。

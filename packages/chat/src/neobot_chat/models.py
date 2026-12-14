@@ -14,12 +14,11 @@ from neobot_chat.schema.exceptions import ValidationError
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """模型价格信息。"""
+    """模型价格信息（本地成本估算；``billing_metric`` 无读者，已随 Magpie 托管删除）。"""
 
     input_price_per_mtokens: float = 0.0
     output_price_per_mtokens: float = 0.0
     cache_hit_price_per_mtokens: float = 0.0
-    billing_metric: str = ""
 
 
 @dataclass(frozen=True)

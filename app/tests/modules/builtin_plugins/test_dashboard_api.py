@@ -954,6 +954,72 @@ async def test_models_library_crud_and_assignments(panel) -> None:
     assert "creator_image_models = [\"my-flux\"]" in raw
 
 
+async def test_magpie_model_save_prunes_meaningless_fields(panel) -> None:
+    """Magpie 条目：对网关无意义的字段（代理 / 余额提示 / 计费参数）不落盘，并被回报。
+
+    原生供应商条目不受影响 —— 那两个开关对它是真生效的。
+    """
+    _, _, base, config_path = panel
+    token, csrf = await _login(base)
+    headers = {"X-Token": token, "X-CSRF-Token": csrf}
+    magpie_entry = {
+        "model_ref": "gw-flash",
+        "model_type": "chat",
+        "display_name": "网关模型",
+        "provider": "magpie",
+        "model_name": "deepseek/deepseek-flash",
+        "use_system_proxy": True,
+        "balance_query_hint": "GET https://api.deepseek.com/user/balance",
+        "billing_config": {"price_per_call": 0.01},
+    }
+    native_entry = {
+        "model_ref": "native-flash",
+        "model_type": "chat",
+        "display_name": "原生模型",
+        "provider": "DeepSeek",
+        "model_name": "deepseek-flash",
+        "use_system_proxy": True,
+        "balance_query_hint": "GET https://api.deepseek.com/user/balance",
+    }
+    async with httpx.AsyncClient() as client:
+        listed = await client.get(base + "/api/config/models", headers={"X-Token": token})
+        saved = await client.post(
+            base + "/api/config/models/library",
+            headers=headers,
+            json={
+                "action": "upsert",
+                "entry": magpie_entry,
+                "revision": listed.json()["revision"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        assert sorted(saved.json()["pruned_fields"]) == [
+            "balance_query_hint",
+            "billing_config",
+            "use_system_proxy",
+        ]
+        saved_native = await client.post(
+            base + "/api/config/models/library",
+            headers=headers,
+            json={
+                "action": "upsert",
+                "entry": native_entry,
+                "revision": saved.json()["revision"],
+            },
+        )
+        assert saved_native.status_code == 200, saved_native.text
+        assert not saved_native.json().get("pruned_fields")
+
+    raw = config_path.read_text(encoding="utf-8")
+    gw_section = raw.split('model_ref = "gw-flash"')[1].split('model_ref = "native-flash"')[0]
+    assert "use_system_proxy" not in gw_section
+    assert "balance_query_hint" not in gw_section
+    assert "billing_config" not in gw_section
+    native_section = raw.split('model_ref = "native-flash"')[1]
+    assert "use_system_proxy = true" in native_section
+    assert "balance_query_hint" in native_section
+
+
 async def test_models_view_exposes_options_and_proxy_flag(panel) -> None:
     """模型库视图需提供下拉候选值与代理开关，字段描述带 options。"""
     _, _, base, _ = panel

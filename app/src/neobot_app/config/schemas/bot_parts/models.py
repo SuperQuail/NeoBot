@@ -10,7 +10,11 @@ from .core import normalize_model_key
 
 @dataclass
 class ModelPricing:
-    """模型价格配置。"""
+    """模型价格配置（本地成本估算用）。
+
+    ``billing_metric``（非 Token 计费平台的计费标识）曾是本段的第 4 个字段，但全仓
+    只有写入点、没有任何读者，已随 Magpie 托管删除：旧配置里的键由 0.11.6 迁移清理。
+    """
 
     input_price_per_mtokens: float = field(
         default=0.0,
@@ -23,10 +27,6 @@ class ModelPricing:
     cache_hit_price_per_mtokens: float = field(
         default=0.0,
         metadata={"description": "缓存命中价格，单位为每百万Tokens"},
-    )
-    billing_metric: str = field(
-        default="",
-        metadata={"description": "非Token计费模型的平台计费标识"},
     )
 
 
@@ -74,7 +74,7 @@ class ModelSettings:
     image_reference_param: str = field(
         default="image",
         metadata={
-            "description": "generations 模式下参考图的 JSON 字段名（不同中转站可能是 image / images / "
+            "description": "generations 模式下参考图的 JSON 字段名（不同上游供应商可能是 image / images / "
             "image_url / image_urls / input_image）",
             "hidden": True,
         },
@@ -172,7 +172,13 @@ class ModelDefinition:
             "option_groups": [dict(group) for group in OPTION_GROUPS],
         },
     )
-    pricing: ModelPricing = field(default_factory=ModelPricing)
+    pricing: ModelPricing = field(
+        default_factory=ModelPricing,
+        metadata={
+            # 价格三项只影响本地成本估算：Magpie 网关自己记账，本地这份会被标成估算值
+            "magpie_note": "仅本地估算，网关另有账",
+        },
+    )
     settings: DeepSeekModelSettings = field(default_factory=DeepSeekModelSettings)
     native_vision: bool = field(
         default=False,
@@ -186,14 +192,18 @@ class ModelDefinition:
         default=False,
         metadata={
             "description": "该模型是否跟随系统/环境变量代理访问；默认关闭（直连），"
-            "仅在需要通过本地代理（如 Clash）访问供应商时开启"
+            "仅在需要通过本地代理（如 Clash）访问供应商时开启",
+            # Magpie 条目：加载期已强制关闭（配置值被丢弃），面板不展示、保存不落盘
+            "magpie_hidden": True,
         },
     )
     balance_query_hint: str = field(
         default="",
         metadata={
             "description": "该模型/供应商的余额查询方式（文本描述，可写请求地址、方法、鉴权与返回字段）。"
-            "留空表示没有查询提示，余额查询 skill 不会列出该模型"
+            "留空表示没有查询提示，余额查询 skill 不会列出该模型",
+            # Magpie 条目：上游 Key 在网关进程里，NeoBot 侧拿不到，查询必然失败
+            "magpie_hidden": True,
         },
     )
     billing_script: str = field(
@@ -201,14 +211,17 @@ class ModelDefinition:
         metadata={
             "description": "该模型使用的计价脚本名（对应 <数据目录>/Billing/<名字>.py）。"
             "留空 = 该模型走固定计费；多个模型可引用同一名字（脚本只加载一份）。"
-            "需配合 [billing].enabled=true 生效"
+            "需配合 [billing].enabled=true 生效",
+            # Magpie 条目：Agent 回复路径对 Magpie 模型完全跳过用量记账
+            "magpie_hidden": True,
         },
     )
     billing_config: Dict[str, Any] = field(
         default_factory=dict,
         metadata={
             "description": "传给计价脚本的参数表（脚本内通过 ctx[\"billing_config\"] 读取），"
-            "例如按次计费脚本的 price_per_call = 0.01；同一脚本可被多个模型复用、各自定价"
+            "例如按次计费脚本的 price_per_call = 0.01；同一脚本可被多个模型复用、各自定价",
+            "magpie_hidden": True,
         },
     )
 
