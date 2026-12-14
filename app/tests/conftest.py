@@ -69,6 +69,31 @@ def _isolate_reply_trigger_keywords() -> Iterator[None]:
             fast_reply_keywords.register_reply_trigger_keywords(owner, keywords)
 
 
+# ── 自动审查：缓存与提示词存储隔离 ──
+
+@pytest.fixture(autouse=True)
+def _isolate_review_state() -> Iterator[None]:
+    """隔离自动审查的进程级状态：allow 短时缓存与提示词分区缓存。
+
+    审查器的 allow 缓存键是「会话 + 动作 + 工具 + 参数指纹」，跨用例存活会让
+    后一个用例看到前一个用例的放行结果（表现为「审查器一次都没被调用」）。
+    提示词分区走 ``PromptStore(DATA_DIR)``：每个用例重新解析，避免读到上一个
+    用例注入的 custom 覆盖。
+    """
+    from neobot_app.agent_tools.review import (
+        clear_review_cache,
+        reset_review_prompt_store,
+    )
+
+    clear_review_cache()
+    reset_review_prompt_store()
+    try:
+        yield
+    finally:
+        clear_review_cache()
+        reset_review_prompt_store()
+
+
 # ── 事件循环 ──
 
 @pytest.fixture(scope="session")

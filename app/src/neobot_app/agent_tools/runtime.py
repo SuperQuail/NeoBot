@@ -89,6 +89,9 @@ class AgentToolRuntime:
             admin_self_authorize_chats=getattr(
                 self.config, "admin_self_authorize_chats", None
             ),
+            # 审查器的只读工具需要 runtime 的沙箱根目录作为允许根
+            sandbox=sandbox,
+            config=self.config,
         )
         self.state = StateTools(state_dir / "state", approve=self._approve_plan, max_goal_rounds=self.config.max_goal_rounds)
         self.files = AgentFileTools(sandbox)

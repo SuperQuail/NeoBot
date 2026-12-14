@@ -67,16 +67,33 @@ async def test_deny_and_missing_reviewer_keep_error_codes() -> None:
     assert missing_code == "AUTO_REVIEW_UNAVAILABLE"
 
 
-def test_only_one_review_prompt_in_the_repo() -> None:
-    """审查 prompt 只允许存在于 review.py（OneBot 用共享实现，不再自带副本）。"""
+def test_review_rules_live_in_prompt_sections() -> None:
+    """审查规则文案的正文在 prompts.toml 分区里，Python 侧只剩 section 缺失时的兜底。
+
+    旧的英文「security reviewer」整段 prompt 已移除：规则独立成提示词区后，全仓
+    不应再有任何模块自带一份审查规则副本。
+    """
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[4]
-    hits: list[str] = []
+    template = (
+        root / "app" / "src" / "neobot_app" / "prompt" / "templates" / "prompts.toml"
+    ).read_text(encoding="utf-8")
+    for section in ("[tool_reviewer]", "[tool_reviewer_high_risk]",
+                    "[tool_reviewer_contract]", "[tool_reviewer_tools]"):
+        assert section in template, section
+    assert "你是 NEOBOT tool reviewer" in template
+
+    legacy: list[str] = []
+    fallback: list[str] = []
     for path in (root / "app" / "src").rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
-        if "security reviewer" in path.read_text(encoding="utf-8"):
-            hits.append(path.name)
+        text = path.read_text(encoding="utf-8")
+        if "security reviewer" in text:
+            legacy.append(path.name)
+        if "你是 NEOBOT tool reviewer" in text:
+            fallback.append(path.name)
 
-    assert hits == ["review.py"]
+    assert legacy == []
+    assert fallback == ["review.py"]

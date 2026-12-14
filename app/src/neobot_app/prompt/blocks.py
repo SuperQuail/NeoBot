@@ -824,6 +824,35 @@ BLOCKS: tuple[Block, ...] = (
         extra_keys=("sender", "message_number", "message_id", "image_index", "fallback_index", "label_separator", "mode_default", "mode_active", "default_label", "tool_label", "tool_prefix", "not_loaded", "load_failed", "metadata_only", "metadata_disabled"),
         note="内部提示词标签（统一注册）；数据在 prompts.toml",
     ),
+    # ── 工具调用自动审查（reviewer 自己的提示词；不进聊天提示词注入管道） ──
+    Block(
+        "tool_reviewer",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=10,
+        note="工具审查器基础规则（默认尽量放行）；由 agent_tools/review.py 按键读取",
+    ),
+    Block(
+        "tool_reviewer_high_risk",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=20,
+        note="工具审查器：只审高风险范围（沙箱越界 / 宿主执行 / 破坏性删除 / 凭据访问）",
+    ),
+    Block(
+        "tool_reviewer_contract",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=30,
+        note="工具审查器：输出 JSON 契约（decision/risk/category/reason）",
+    ),
+    Block(
+        "tool_reviewer_tools",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=40,
+        note="工具审查器：只读取证工具使用指引",
+    ),
 )
 
 

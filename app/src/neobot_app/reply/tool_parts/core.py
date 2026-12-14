@@ -173,6 +173,9 @@ class _CoreMixin:
         复用 ``agent_tools`` 的审查器：它只看动作名、工具名与参数，不读聊天正文。
         审查不可用或拒绝都不放行，但给模型一条可执行的下一步（``credential__request``），
         而不是让工具静默消失。
+
+        这里的工具来自 ``chat.tool_approval_required`` 审批名单，属于用户显式配置的
+        强制审查，所以固定 ``force=True``（不参与「低风险规则放行」）。
         """
         chat_flow = self._credential_chat_flow()
         if self._credential_manager is not None and chat_flow:
@@ -188,7 +191,10 @@ class _CoreMixin:
                 f"工具 {name} 需要安全审查，但审查器不可用；如确需执行，请先调用 "
                 f"credential__request(action='{name}') 申请管理员凭据后重试"
             )
-        from neobot_app.agent_tools.review import review_action
+        from neobot_app.agent_tools.review import (
+            review_action,
+            review_settings_from_config,
+        )
 
         allowed, reason, code = await review_action(
             self._reviewer,
@@ -197,6 +203,9 @@ class _CoreMixin:
             params=dict(args) if isinstance(args, dict) else {},
             timeout=self._review_timeout,
             domain="QQ bot reply tool",
+            force=True,
+            settings=review_settings_from_config(self._config),
+            chat_flow=str(chat_flow or ""),
         )
         if allowed:
             return True, ""

@@ -302,6 +302,37 @@ class AgentToolsConfig:
         default=30.0,
         metadata={"description": "敏感工具自动审查单次模型调用超时（秒）"},
     )
+    review_tools_enabled: bool = field(
+        default=True,
+        metadata={
+            "description": (
+                "允许审查器调用只读工具取证（sandbox_policy / resolve_path / "
+                "list_dir / read_file / search_files）；false=只给参数本身判断"
+            )
+        },
+    )
+    review_max_tool_calls: int = field(
+        default=5,
+        metadata={"description": "单次审查只读工具的调用次数上限"},
+    )
+    review_cache_ttl_seconds: float = field(
+        default=60.0,
+        metadata={
+            "description": (
+                "允许结果的短时缓存时长（秒）：同会话同动作同参数在缓存期内不再重复审查；"
+                "0=关闭缓存。只缓存 allow，不缓存 deny"
+            )
+        },
+    )
+    review_failure_mode: str = field(
+        default="credential",
+        metadata={
+            "description": (
+                "高风险审查失败（超时/异常/格式无效）时的回退：credential=转凭据申请（默认）/ "
+                "deny=直接拒绝 / allow=直接放行（仅调试用，会削弱保护）"
+            )
+        },
+    )
     reviewer_model: str = field(
         default="",
         metadata={

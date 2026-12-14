@@ -316,6 +316,7 @@ class OneBotSkill(SkillModule):
         reviewer: Any = None,
         auto_review: bool = True,
         review_timeout_seconds: float = 30.0,
+        review_settings: Any = None,
     ) -> None:
         self._adapter = adapter
         self._credential_manager = credential_manager
@@ -323,6 +324,7 @@ class OneBotSkill(SkillModule):
         self._reviewer = reviewer
         self._auto_review = bool(auto_review)
         self._review_timeout = max(1.0, float(review_timeout_seconds or 30.0))
+        self._review_settings = review_settings
 
     @property
     def name(self) -> str:
@@ -513,6 +515,8 @@ class OneBotSkill(SkillModule):
             timeout=self._review_timeout,
             domain="OneBot action",
             safety=safety,
+            settings=self._review_settings,
+            chat_flow=chat_flow,
         )
         if review_code == "AUTO_REVIEW_UNAVAILABLE":
             logger.warning("OneBot 自动审查失败", action=action, safety=safety, reason=reason)

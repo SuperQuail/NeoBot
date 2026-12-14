@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from neobot_app.agent_tools.contracts import AgentToolError, ToolContext
-from neobot_app.agent_tools.review import review_action
+from neobot_app.agent_tools.review import review_action, review_settings_from_config
 
 
 class ToolPermissions:
@@ -17,6 +17,9 @@ class ToolPermissions:
         review_timeout_seconds: float = 30.0,
         admin_self_authorize: bool = False,
         admin_self_authorize_chats: Any = None,
+        sandbox: Any = None,
+        review_settings: Any = None,
+        config: Any = None,
     ) -> None:
         self.manager = credential_manager
         self.reviewer = reviewer
@@ -25,6 +28,13 @@ class ToolPermissions:
         self.admin_self_authorize = bool(admin_self_authorize)
         self.admin_self_authorize_chats = frozenset(
             str(item) for item in (admin_self_authorize_chats or ()) if str(item).strip()
+        )
+        # 审查器的只读工具需要沙箱根目录作为允许根；没有沙箱时退化为无工具模式。
+        self.sandbox = sandbox
+        self.review_settings = (
+            review_settings
+            if review_settings is not None
+            else review_settings_from_config(config)
         )
 
     def _admin_self_authorized(self, context: ToolContext) -> bool:
@@ -77,6 +87,9 @@ class ToolPermissions:
             params=arguments,
             timeout=self.review_timeout,
             domain="agent tool / host execution",
+            settings=self.review_settings,
+            chat_flow=str(getattr(context, "chat_flow_id", "") or ""),
+            sandbox=self.sandbox,
         )
         if allowed:
             return

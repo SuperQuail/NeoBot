@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from neobot_app.agent_tools.review import resolve_reviewer_provider
+from neobot_app.agent_tools.review import (
+    resolve_reviewer_provider,
+    review_settings_from_config,
+)
 from neobot_app.skills.base import SkillManager
 from neobot_app.skills.archive_crud import ArchiveCRUDSkill
 from neobot_app.skills.user_profile import UserProfileSkill
@@ -254,6 +257,7 @@ def build_all_skills(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "review_timeout_seconds", 30.0)
                     or 30.0
                 ),
+                config=config,
             )
         )
 
@@ -268,6 +272,7 @@ def build_all_skills(
                 review_timeout_seconds=float(
                     getattr(onebot_cfg, "review_timeout_seconds", 30.0) or 30.0
                 ),
+                review_settings=review_settings_from_config(config),
             )
         )
 

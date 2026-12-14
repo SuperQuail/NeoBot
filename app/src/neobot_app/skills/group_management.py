@@ -6,7 +6,10 @@ import json
 from typing import Any
 
 from neobot_app.skills.base import SkillModule
-from neobot_app.agent_tools.review import review_action
+from neobot_app.agent_tools.review import (
+    review_action,
+    review_settings_from_config as _review_settings_from_config,
+)
 
 def _json(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True)
@@ -46,12 +49,16 @@ class GroupManagementSkill(SkillModule):
         reviewer: Any = None,
         auto_review: bool = True,
         review_timeout_seconds: float = 30.0,
+        review_settings: Any = None,
+        config: Any = None,
     ) -> None:
         self._adapter = adapter
         self._credential_manager = credential_manager
         self._reviewer = reviewer
         self._auto_review = bool(auto_review)
         self._review_timeout = max(1.0, float(review_timeout_seconds or 30.0))
+        self._config = config
+        self._review_settings = review_settings
 
     def reset(self) -> None:
         pass
@@ -126,6 +133,14 @@ async def _handle_manage_group(self: GroupManagementSkill, args: dict) -> str:
                         params=args,
                         timeout=self._review_timeout,
                         domain="QQ group management",
+                        # 群管理动作（踢人/禁言/撤回等）属于显式凭据门控：必须审查
+                        force=True,
+                        settings=(
+                            self._review_settings
+                            if self._review_settings is not None
+                            else _review_settings_from_config(self._config)
+                        ),
+                        chat_flow=chat_flow,
                     )
                     if allowed:
                         credential = True

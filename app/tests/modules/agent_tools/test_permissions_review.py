@@ -75,13 +75,30 @@ async def test_authorize_credential_override_skips_reviewer() -> None:
 
 @pytest.mark.asyncio
 async def test_authorize_reviewer_unavailable_falls_back_to_credentials() -> None:
+    """高风险动作（宿主执行）在审查器异常时回退凭据申请，不放行。"""
     reviewer = _Reviewer(error=RuntimeError("provider down"))
     permissions = ToolPermissions(_Credentials(), reviewer=reviewer)
 
     with pytest.raises(AgentToolError) as exc:
-        await permissions.authorize(_context(), "agent_shared_write", tool_name="write_file", arguments={})
+        await permissions.authorize(_context(), "agent_execute", tool_name="run_python", arguments={})
 
     assert exc.value.code == "CREDENTIAL_REQUIRED"
+    assert len(reviewer.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_authorize_low_risk_action_skips_model() -> None:
+    """低风险动作（允许目录内写入）走确定性规则放行，不调用模型也不需要凭据。"""
+    credentials = _Credentials()
+    reviewer = _Reviewer("deny")
+    permissions = ToolPermissions(credentials, reviewer=reviewer)
+
+    await permissions.authorize(
+        _context(), "agent_shared_write", tool_name="write", arguments={"file_path": "shared:docs/a.md"}
+    )
+
+    assert reviewer.calls == []
+    assert credentials.calls == [("group:1", "agent_shared_write", True)]
 
 
 @pytest.mark.asyncio

@@ -10,3 +10,5 @@ packages:
 回复审核、表情包确认与审批声明改为原生工具返回值：审核不再保留隐式待审状态，表情包图片经 Agno 工具媒体通道回到模型；`chat.tool_approval_required` 列出的工具会让本轮停在 Agno 的 `requires_confirmation`，由宿主审批回调决定放行或拒绝后续跑。Magpie 供应商的计费与缓存交给网关，发送类工具执行后不再自动重试模型请求，工具级超时取消。
 
 模型配置删除 `enabled_params`、`extra_body` 与 DeepSeek 思考三项：非默认参数直接下发，旧 `deepseek_reasoning_effort` 由 0.11.5 迁移搬到顶层 `reasoning_effort` 后删键；模型分配页改成 Magpie 风格的用途/候选主从布局。生图与 TTS 也能选 Magpie 托管模型：TTS 走标准 `/audio/speech` 并跳过硅基流动专用音色上传，生图经网关原生端点转发到模型目录里的上游供应商。
+
+工具自动审查改为确定性风险路由 + 独立提示词分区 + 只读审查工具，低风险直接放行，只对沙箱越界、宿主执行、破坏性删除等高风险调用由可配置审查模型裁决。

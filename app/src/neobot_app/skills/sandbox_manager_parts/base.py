@@ -109,6 +109,9 @@ class SandboxManagerSkillBase:
             review_timeout_seconds=float(review_timeout_seconds or 30.0),
             admin_self_authorize=bool(admin_self_authorize),
             admin_self_authorize_chats=admin_self_authorize_chats,
+            # 审查器的只读工具用本 skill 的沙箱根目录作为允许根
+            sandbox=sandbox_service,
+            config=config,
         )
 
     def reset(self) -> None:
