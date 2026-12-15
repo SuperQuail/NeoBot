@@ -77,6 +77,7 @@ async def magpie_upstream():
                 "query": request.query_string,
                 "cookie": request.headers.get("Cookie", ""),
                 "host": request.headers.get("Host", ""),
+                "accept_encoding": request.headers.get("Accept-Encoding", ""),
                 "body": body,
             }
         )
@@ -157,8 +158,12 @@ async def test_magpie_proxy_requires_login_and_injects_cookie(
             page = await client.get(base + "/magpie/")
             assert page.status_code == 200
             assert "magpie-proxy-ok" in page.text
-            asset = await client.get(base + "/magpie/boot.js?v=1")
+            asset = await client.get(
+                base + "/magpie/boot.js?v=1",
+                headers={"Accept-Encoding": "gzip"},
+            )
             assert asset.status_code == 200 and "boot" in asset.text
+            assert asset.headers.get("Cache-Control") == "public, max-age=86400, immutable"
 
             echo = await client.get(base + "/magpie/api/echo?x=1")
             assert echo.status_code == 200
@@ -168,6 +173,8 @@ async def test_magpie_proxy_requires_login_and_injects_cookie(
             assert f"magpie_web_{magpie_upstream}=proxy-web-secret" in payload["cookie"]
             assert "neobot_dashboard_session" not in payload["cookie"]
             assert payload["host"] == f"127.0.0.1:{magpie_upstream}"
+            assert "gzip" in payload["accept_encoding"]
+            assert echo.headers.get("Cache-Control") == "no-store"
 
             same_origin = await client.post(
                 base + "/magpie/api/echo",

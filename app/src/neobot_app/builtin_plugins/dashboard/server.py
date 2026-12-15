@@ -651,11 +651,18 @@ class DashboardServer:
         if path == "/qqbot" or path.startswith("/qqbot/"):
             # 机器人通道页嵌在面板内容区（同源 iframe）里，保留侧栏；只允许同源嵌套。
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        if (
-            path.startswith(_API_PREFIX)
-            or self._extension_requires_auth(path)
-            or is_magpie_page_path(path)
-        ):
+        if is_magpie_page_path(path):
+            # Magpie API 与页面外壳必须实时；带版本参数的静态资源允许浏览器缓存，
+            # 否则远端反复拉取数 MB 的 i18n.js/app.js 会非常慢。
+            if path == "/magpie" or path.startswith("/magpie/") and (
+                path == "/magpie/" or path.startswith("/magpie/api/")
+            ):
+                response.headers["Cache-Control"] = "no-store"
+            elif request.query.get("v") and response.status in {200, 304}:
+                response.headers["Cache-Control"] = "public, max-age=86400, immutable"
+            elif "Cache-Control" not in response.headers:
+                response.headers["Cache-Control"] = "public, max-age=3600"
+        elif path.startswith(_API_PREFIX) or self._extension_requires_auth(path):
             response.headers["Cache-Control"] = "no-store"
         from .api_parts.plugin_views import apply_plugin_view_headers
 

@@ -34,13 +34,10 @@ _REQUEST_SKIP = _HOP_BY_HOP | {
     "host",
     "cookie",
     "content-length",
-    "accept-encoding",
     "origin",
     "referer",
 }
 _RESPONSE_SKIP = _HOP_BY_HOP | {
-    "content-encoding",
-    "content-length",
     "set-cookie",
     "transfer-encoding",
 }
@@ -75,7 +72,10 @@ class MagpiePageProxy:
     def _client(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
-                auto_decompress=True,
+                # 透传上游压缩：浏览器带 Accept-Encoding 时 Magpie 压缩响应，
+                # 代理直接把压缩字节转给客户端，避免远端带宽被未压缩的
+                # i18n/app/providers 等大响应吃掉。
+                auto_decompress=False,
                 # Magpie 会在空闲时回收连接；禁用上游 keep-alive，避免复用已关闭
                 # 连接导致代理偶发 ServerDisconnectedError/502「页面暂不可用」。
                 connector=aiohttp.TCPConnector(
