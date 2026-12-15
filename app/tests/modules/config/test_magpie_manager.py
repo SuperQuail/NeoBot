@@ -394,6 +394,8 @@ def test_manager_start_close_restore_and_stop(tmp_path, mock_http, mock_process_
         assert kwargs["cwd"] == manager.root
         env = kwargs["env"]
         assert env["MAGPIE_ADDR"] == "127.0.0.1:9983"
+        assert env["GOGC"] == "50"
+        assert env["GOMEMLIMIT"] == "64MiB"
         assert "OPENAI_API_KEY" not in env
         assert Path(env["HOME"]) == manager.root / "home"
         web_key = env["MAGPIE_WEB_KEY"]
