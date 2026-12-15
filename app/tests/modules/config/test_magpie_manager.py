@@ -21,6 +21,7 @@ _OFFICIAL = (
 )
 _GHFAST = f"https://ghfast.top/{_OFFICIAL}"
 _GHPROXY = f"https://gh-proxy.com/{_OFFICIAL}"
+_ALL_MIRROR_URLS = [f"{prefix}{_OFFICIAL}" for _, prefix in releases.MIRRORS.values()]
 _HELLO = "http://127.0.0.1:9983/api/hello"
 
 
@@ -53,11 +54,11 @@ def mock_http(monkeypatch):
 @pytest.mark.parametrize(
     ("mirror", "destination", "expected_requests"),
     [
-        ("auto", _OFFICIAL, [_OFFICIAL]),
-        ("auto", _GHPROXY, [_OFFICIAL, _GHFAST, _GHPROXY]),
+        ("auto", _GHPROXY, [_GHPROXY]),
+        ("auto", _OFFICIAL, _ALL_MIRROR_URLS),
         ("ghproxy", _GHPROXY, [_GHPROXY]),
     ],
-    ids=["official", "auto-fallback", "explicit-mirror"],
+    ids=["auto-first", "auto-fallback-official", "explicit-mirror"],
 )
 def test_install_downloads_verified_release(tmp_path, mock_http, mirror, destination, expected_requests):
     manager = MagpieManager(tmp_path)
@@ -134,16 +135,17 @@ def test_download_reports_progress_for_mirror(tmp_path, mock_http):
 def test_auto_progress_tracks_mirror_attempts(tmp_path, mock_http):
     manager = MagpieManager(tmp_path)
     responses, _ = mock_http
-    responses[_OFFICIAL] = httpx.Response(503)
+    responses[_GHPROXY] = httpx.Response(503)
     responses[_GHFAST] = httpx.Response(200, content=_PAYLOAD)
     events: list[dict] = []
 
     asyncio.run(releases.download(manager.binary, "auto", on_progress=events.append))
 
     connecting = [item for item in events if item["phase"] == "connecting"]
+    total = len(releases.MIRRORS)
     assert [(item["mirror"], item["attempt"], item["attempts"]) for item in connecting] == [
-        ("official", 1, 3),
-        ("ghfast", 2, 3),
+        ("ghproxy", 1, total),
+        ("ghfast", 2, total),
     ]
 
 

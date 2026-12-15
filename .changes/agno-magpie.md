@@ -23,4 +23,4 @@ packages:
 
 配置精简（0.11.8）：删除死配置/空段，合并 OneBot 审查设置到 `agent.tools`，把内部调参收为代码常量（好感度上下限固定 ±1000、COT 只保留总开关等），迁移旧配置并保留退役值快照。
 
-Magpie 下载体验：面板增加实时下载进度条、速度/字节/镜像尝试提示与取消按钮；下载器改为 4 路 Range 分段并行（不支持 Range 自动回退单流），并修正 User-Agent 以兼容 ghfast 等镜像；模型分配页增加「一键转为 Magpie 托管」，把能匹配 Magpie 目录的原生模型原地改写为网关条目（保留引用名、设置与现有分配）。
+Magpie 下载体验：面板增加实时下载进度条、速度/字节/镜像尝试提示与取消按钮；下载器改为 4 路 Range 分段并行（不支持 Range 自动回退单流），并修正 User-Agent 以兼容 ghfast 等镜像；内置镜像扩充到 10 个（新增 edgeone/gh-proxy.org/hk.gh-proxy.org/gh.monlor.com/gh.catmak.name/ghp.keleyaa.com/cdn.gh-proxy.org，官方源移到自动回退末尾）；模型分配页增加「一键转为 Magpie 托管」，把能匹配 Magpie 目录的原生模型原地改写为网关条目（保留引用名、设置与现有分配）。

@@ -34,9 +34,16 @@ _ASSETS = {
     "windows-arm64.exe": (98174976, "c732daf1d56721b62d663d86c9b8def9794a7ab5bfb777b1d535d1bc80323671"),
 }
 MIRRORS = {
-    "official": ("GitHub 官方", ""),
-    "ghfast": ("ghfast.top", "https://ghfast.top/"),
     "ghproxy": ("gh-proxy.com", "https://gh-proxy.com/"),
+    "ghfast": ("ghfast.top", "https://ghfast.top/"),
+    "edgeone": ("edgeone.gh-proxy.org", "https://edgeone.gh-proxy.org/"),
+    "gh-proxy-org": ("gh-proxy.org", "https://gh-proxy.org/"),
+    "hk-gh-proxy": ("hk.gh-proxy.org", "https://hk.gh-proxy.org/"),
+    "gh-monlor": ("gh.monlor.com", "https://gh.monlor.com/"),
+    "gh-catmak": ("gh.catmak.name", "https://gh.catmak.name/"),
+    "gh-keleyaa": ("ghp.keleyaa.com", "https://ghp.keleyaa.com/"),
+    "cdn-gh-proxy": ("cdn.gh-proxy.org", "https://cdn.gh-proxy.org/"),
+    "official": ("GitHub 官方", ""),
 }
 
 
