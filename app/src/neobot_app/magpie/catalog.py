@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from neobot_app.magpie.entry import MAGPIE_BASE_URL, is_loopback_url
+from neobot_app.utils.http import httpx_verify_for_url
 
 #: magpie 网关的默认地址（含 /v1）
 DEFAULT_GATEWAY_URL = MAGPIE_BASE_URL
@@ -84,7 +85,11 @@ async def fetch_catalog(manager: Any = None) -> Dict[str, Any]:
         headers["Authorization"] = f"Bearer {key}"
 
     try:
-        async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT_SECONDS, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=DEFAULT_TIMEOUT_SECONDS,
+            trust_env=False,
+            verify=httpx_verify_for_url(base_url, trust_env=False),
+        ) as client:
             alive, error = await _probe_gateway(client, base_url, headers)
             if not alive:
                 return _result([], error)

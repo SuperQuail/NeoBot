@@ -1,0 +1,9 @@
+---
+type: perf
+scope: magpie
+packages:
+  python@neobot-app: patch
+  python@neobot-chat: patch
+---
+
+修复 httpx 默认客户端每次重建 SSLContext 造成的约 1.5 秒阻塞：Magpie 目录、模型探针、Magpie 启动探测、安装下载与 chat provider 缓存/复用 SSLContext，HTTP 目标跳过 SSLContext；顺手修复 Magpie 目录轮询阻塞面板事件循环导致 `/magpie/` 代理与页面接口变慢的问题。

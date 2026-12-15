@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from neobot_app.utils.http import shared_ssl_context
+
 VERSION = "0.1.6363"
 DOWNLOAD_PARALLELISM = 4
 _MIN_PART_BYTES = 1024 * 1024
@@ -290,6 +292,7 @@ async def download(
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(30, connect=8), follow_redirects=True, max_redirects=6,
+            verify=shared_ssl_context(trust_env=True),
             headers={
                 "Accept-Encoding": "identity",
                 # ghfast 会拒绝 Python httpx 默认 UA（403）；用稳定 UA 兼容代理镜像。

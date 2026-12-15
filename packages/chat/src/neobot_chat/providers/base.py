@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
+from functools import lru_cache
 from typing import Any, Protocol, cast
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -16,6 +19,19 @@ from neobot_chat.reasoning_replay import REPLAY_NEVER
 
 _RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504})
 _MODEL_RETRYABLE_STATUSES = _RETRYABLE_HTTP_STATUSES | {429}
+
+
+@lru_cache(maxsize=4)
+def _shared_ssl_context(*, trust_env: bool) -> ssl.SSLContext:
+    """缓存 httpx 的 SSLContext，避免每次建客户端都重读证书（Windows 上约 1.5s）。"""
+    return httpx.create_ssl_context(verify=True, cert=None, trust_env=trust_env)
+
+
+def _httpx_verify_for_url(url: str, *, trust_env: bool) -> bool | ssl.SSLContext:
+    scheme = urlsplit(url).scheme.casefold()
+    if scheme == "http":
+        return False
+    return _shared_ssl_context(trust_env=trust_env)
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -258,6 +274,9 @@ class BaseHTTPProvider:
                 timeout=httpx.Timeout(self.timeout, connect=10.0),
                 limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
                 trust_env=self.use_system_proxy,
+                verify=_httpx_verify_for_url(
+                    self.base_url, trust_env=self.use_system_proxy
+                ),
             )
         return self._client
 
