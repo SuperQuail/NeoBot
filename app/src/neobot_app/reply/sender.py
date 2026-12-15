@@ -36,6 +36,7 @@ from neobot_app.message.self_sent import (
 from neobot_app.reply.debug import DebugHelper
 from neobot_app.reply.event import ReplyState
 from neobot_app.reply.output_guard import clean_segments, clean_text, should_drop
+from neobot_app.reply.orchestrator_parts.tool_text import _redacted_error_text
 from neobot_app.reply.postprocess import ReplySplitPreview, process_reply_text
 from neobot_app.bot_accounts import primary_bot_account
 from neobot_app.message.addressing import is_addressed_to_bot
@@ -1014,7 +1015,7 @@ class ReplySender:
                 chat_flow_id=f"{conv_ref.kind}:{conv_ref.id}",
                 message_id=synthetic_msg_id,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=_redacted_error_text(exc),
             )
 
     def schedule_persist_tool_call(
@@ -1081,7 +1082,7 @@ class ReplySender:
                 tool_name=tool_call.name,
                 call_id=tool_call.call_id,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=_redacted_error_text(exc),
             )
 
     # ── message building ────────────────────────────────────────

@@ -1503,6 +1503,21 @@ def test_safe_tool_args_scrubs_secret_patterns_in_values():
     assert "<redacted>" in out
 
 
+def test_redacted_error_text_scrubs_sql_bind_parameters():
+    from neobot_app.reply.orchestrator_parts.tool_text import _redacted_error_text
+
+    raw = (
+        "(sqlite3.OperationalError) no such table: messages [parameters: ("
+        "'{\"arguments\": {\"api_key\": \"model-secret\", "
+        "\"_delegate_context\": \"full-private-context\"}}'"
+        ")]"
+    )
+    out = _redacted_error_text(raw)
+    assert "model-secret" not in out
+    assert "full-private-context" not in out
+    assert "<redacted>" in out
+
+
 async def test_tool_after_event_payload_args_are_redacted(monkeypatch):
     """tool.call.after 事件参数必须已脱敏，不得携带原始密钥/上下文。"""
     from neobot_contracts.ports.runtime_event import RuntimeEnvelope

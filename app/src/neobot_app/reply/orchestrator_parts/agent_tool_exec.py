@@ -23,6 +23,7 @@ from .tool_text import (
     _TOOL_FAILURE_HINT_AFTER,
     _bounded_tool_text,
     _parse_tool_args,
+    _redacted_error_text,
     _redacted_tool_text,
     _safe_tool_args,
     _scrub_secret_values,
@@ -480,7 +481,7 @@ class AgentToolExecMixin:
                 event_id=event.event_id,
                 tool=name,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=_redacted_error_text(exc),
             )
             return
         try:
@@ -494,5 +495,5 @@ class AgentToolExecMixin:
                 event_id=event.event_id,
                 tool=name,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=_redacted_error_text(exc),
             )

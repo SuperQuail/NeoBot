@@ -238,6 +238,21 @@ def _redacted_tool_text(value: object, limit: int = _MAX_TOOL_LOG_CHARS) -> str:
 def _safe_tool_args(args: object) -> str:
     redacted = _redact_tool_value(args, drop_internal=True)
     return _redacted_tool_text(redacted, _MAX_TOOL_LOG_CHARS)
+
+
+def _redacted_error_text(error: object, limit: int = _MAX_TOOL_LOG_CHARS) -> str:
+    """异常/数据库错误文本统一脱敏后再进日志。
+
+    SQLAlchemy 等异常会附带绑定参数（可能含完整工具参数 JSON），不能原样落日志。
+    """
+    text = _scrub_secret_values(str(error))
+    # 内部委托上下文不在敏感键表里，但同样不该出现在日志中。
+    text = re.sub(
+        r'(?i)(["\']?_delegate_context["\']?\s*[:=]\s*["\']?)[^"\'\s,}\]]+',
+        r"\1<redacted>",
+        text,
+    )
+    return _bounded_tool_text(text, limit)
 def _render_tool_package_index(
     skill_manager: Any, *, prompt_store: Any = None, official_platform: bool = False
 ) -> str:
