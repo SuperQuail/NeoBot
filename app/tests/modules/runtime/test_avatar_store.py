@@ -475,18 +475,18 @@ async def test_data_uri_cache_is_lru_bounded(db, tmp_path):
 
 async def test_config_section_drives_defaults(db, tmp_path):
     config = SimpleNamespace(
-        avatars=AvatarsConfig(refresh_days=1, max_concurrent=3, keep_days=30)
+        avatars=AvatarsConfig(enabled=True)
     )
     store, clock = make_store(
         db, tmp_path, CountingFetcher(png(b"old"), png(b"new")), config=config
     )
     stats = store.stats()
-    assert stats["refresh_days"] == 1 and stats["max_concurrent"] == 3
-    assert stats["keep_days"] == 30
+    assert stats["refresh_days"] == 7 and stats["max_concurrent"] == 2
+    assert stats["keep_days"] == 90
 
     await store.maybe_refresh("70001")
     await store.drain()
-    clock.advance(days=2)
+    clock.advance(days=8)
     assert await store.maybe_refresh("70001") is True
     await store.drain()
     assert (tmp_path / "avatars" / "70001.png").read_bytes() == png(b"new")

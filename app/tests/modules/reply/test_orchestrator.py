@@ -2739,20 +2739,21 @@ def test_should_nudge_respects_reply_sent_limits_and_threshold():
     """提醒判定的三条硬约束:已回复不提醒、未达阈值不提醒、达到上限不提醒。"""
     orch = _make_orchestrator(config=_NudgeConfig())
 
+    far_deadline = float("inf")  # 只看轮次约束，时间触发不参与本用例
     assert (
-        orch._should_nudge(reply_sent=True, rounds=99, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=True, rounds=99, next_at=5, emitted=0, deadline=far_deadline)
         is False
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=4, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=4, next_at=5, emitted=0, deadline=far_deadline)
         is False
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=5, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=5, next_at=5, emitted=0, deadline=far_deadline)
         is True
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=99, next_at=5, emitted=3, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=99, next_at=5, emitted=3, deadline=far_deadline)
         is False
     )
 

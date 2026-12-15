@@ -27,6 +27,9 @@ from neobot_app.willing.models import (
 ChatMessage = PrivateMessage | GroupMessage
 
 
+_OBSERVE_WINDOW = 5
+
+
 class WillingService:
     _README_TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "README.md"
 
@@ -122,7 +125,7 @@ class WillingService:
             queue=MessageQueue(),
             queue_size=0,
             queue_text="",
-            observe_window=max(1, int(self._config.willing.observe_window)),
+            observe_window=_OBSERVE_WINDOW,
             observed_messages_text=tuple(observed_messages),
             base_probability=(
                 max(0.0, min(1.0, float(base_probability)))
@@ -397,7 +400,7 @@ class WillingService:
             queue=queue,
             queue_size=queue.size(queue_key),
             queue_text=queue.to_text(queue_key),
-            observe_window=max(1, int(self._config.willing.observe_window)),
+            observe_window=_OBSERVE_WINDOW,
             observed_messages_text=tuple(observed_messages),
             base_probability=base_probability,
             conversation_coefficient=conversation_coefficient,
@@ -421,7 +424,7 @@ class WillingService:
         )
 
     def _observed_messages(self, queue: MessageQueue, queue_key: str) -> list[str]:
-        window = max(1, int(self._config.willing.observe_window))
+        window = _OBSERVE_WINDOW
         recent_messages = list(queue.iterate_from_newest(queue_key))[:window]
         rendered = [self._render_message_text(item) for item in reversed(recent_messages)]
         return [item for item in rendered if item]
@@ -505,7 +508,6 @@ class WillingService:
         if isinstance(message, GroupMessage) and message.group_id is not None:
             coefficients = (
                 getattr(self._config.chat, "group_response_coefficient", None)
-                or getattr(self._config.chat, "group_Response_coefficient", None)
                 or {}
             )
             if not isinstance(coefficients, dict):

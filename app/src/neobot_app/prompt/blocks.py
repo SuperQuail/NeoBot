@@ -261,7 +261,7 @@ BLOCKS: tuple[Block, ...] = (
         note="B站直播弹幕 system 提示词（独立场景，QQ 侧不受影响）",
     ),
     # ── system 最前面的全局 cot 板块（群聊 / 私聊共用） ──
-    # 总开关 prompt_optimizations.cot_enabled 管整段；子块再各有一个开关。
+    # 总开关 prompt_optimizations.cot_enabled 管整段。
     Block(
         "cot_intro",
         Stage.SYSTEM_PREFIX,
@@ -275,10 +275,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=20,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.at_mention_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：优先回复最新 @ 消息，并判断是否已经回复过",
     ),
     Block(
@@ -286,21 +283,15 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=30,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.gentle_language"),
-        ),
-        note="cot 子块1：温和语言风格（原 chat.gentle_language_enabled 迁移到此处）",
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
+        note="cot 子块1：温和语言风格",
     ),
     Block(
         "cot_avoid_bot_chat",
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=40,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.avoid_bot_chat"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：没有真人参与时避免与 Bot 闲聊（省部署者资金）",
     ),
     Block(
@@ -308,10 +299,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=50,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.complex_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：Bot回复前先判断回复是否复杂。",
     ),
     Block(
@@ -319,10 +307,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=55,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_bluffing"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：禁止不懂装懂，不确定就说不清楚或不回复",
     ),
     Block(
@@ -330,10 +315,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=60,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_game_topics"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：没人主动叫你时不参与游戏话题、不猜游戏机制",
     ),
     Block(
@@ -341,10 +323,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=70,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_echo_images"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：不复述别人的话再评论，不主动描述图片",
     ),
     Block(
@@ -352,10 +331,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=75,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.cross_chat"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：有事情需要对某个人私聊或在别的群聊说时用 cross_chat 工具",
     ),
     Block(
@@ -363,10 +339,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=78,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.valuable_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：发送回复前先判断内容是否有价值，无意义内容直接 cancel",
     ),
     Block(

@@ -76,9 +76,7 @@ class PromptBuilder:
             return get_template_value(self._store, key, sub)
 
     def _show_boundary_markers(self) -> bool:
-        return bool(
-            getattr(getattr(self._config, "chat", None), "show_last_reply_markers", False)
-        )
+        return False
 
     def _get_adaptive_prompt(self) -> str:
         """读取自适应提示词内容（带 mtime 缓存,ns 精度）。"""
@@ -182,7 +180,7 @@ class PromptBuilder:
             mapped_group = trusted_group_number_for(group_id_str)
             if mapped_group:
                 group_description = group_description_map.get(str(mapped_group), "")
-        archive_fetch_window = getattr(self._config.chat, "archive_fetch_window", None)
+        archive_fetch_window = 20
         inject_member_archives = self._inject_member_archives()
         member_list = await self._profile_service.render_group_member_list(
             group_id_str,

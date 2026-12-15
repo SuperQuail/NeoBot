@@ -25,8 +25,8 @@ OTHER = 20000
 
 def test_classify_known_paths() -> None:
     assert is_hot_reloadable(("chat", "group_chat_chance")) is True
-    assert is_hot_reloadable(("willing", "observe_window")) is True
-    assert is_hot_reloadable(("message", "max_length")) is True
+    assert is_hot_reloadable(("willing", "manager_name")) is True
+    assert is_hot_reloadable(("message", "enable_group")) is True
     assert is_hot_reloadable(("models", "registry")) is False
     assert is_hot_reloadable(("tts", "enabled")) is False
     assert is_hot_reloadable(("adapter", "mode")) is False

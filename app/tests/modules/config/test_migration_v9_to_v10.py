@@ -82,19 +82,25 @@ def test_existing_prompt_optimizations_section_is_kept() -> None:
 # ----------------------------------------------------------------------
 
 
-def test_new_section_defaults_to_all_true() -> None:
+def test_new_section_defaults_to_cot_enabled_only() -> None:
     options = BotConfig().prompt_optimizations
 
     assert options.cot_enabled is True
-    assert options.at_mention_reply is True
-    assert options.gentle_language is True
-    assert options.avoid_bot_chat is True
-    assert options.no_bluffing is True
-    assert options.no_game_topics is True
-    assert options.no_echo_images is True
+    for removed in (
+        "at_mention_reply",
+        "gentle_language",
+        "avoid_bot_chat",
+        "complex_reply",
+        "no_bluffing",
+        "no_game_topics",
+        "cross_chat",
+        "no_echo_images",
+        "valuable_reply",
+    ):
+        assert not hasattr(options, removed)
 
 
-def test_load_old_false_keeps_gentle_language_disabled(monkeypatch, tmp_path) -> None:
+def test_load_old_false_retires_gentle_language_switch(monkeypatch, tmp_path) -> None:
     _clear_platform_env(monkeypatch)
     monkeypatch.setattr("neobot_app.config.loader.manager.backup_config", lambda *a, **k: None)
     cfg_path = tmp_path / "bot.toml"
@@ -108,13 +114,13 @@ def test_load_old_false_keeps_gentle_language_disabled(monkeypatch, tmp_path) ->
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.7"
-    assert config.prompt_optimizations.gentle_language is False
+    assert config.version == "0.11.8"
+    assert config.prompt_optimizations.cot_enabled is True
     assert config.prompt_optimizations.cot_enabled is True
     assert not hasattr(config.chat, "gentle_language_enabled")
     raw = cfg_path.read_text(encoding="utf-8")
     # 旧键不再作为配置项写出（新字段的描述里会提到它的历史名字）
     assert "gentle_language_enabled =" not in raw
     assert "[prompt_optimizations]" in raw
-    assert "gentle_language = false" in raw
-    assert 'version = "0.11.7"' in raw
+    assert "gentle_language =" not in raw
+    assert 'version = "0.11.8"' in raw

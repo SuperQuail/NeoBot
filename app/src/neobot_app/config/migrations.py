@@ -855,6 +855,118 @@ def migrate_v116_to_v117(old: dict) -> dict:
     return new
 
 
+_RETIRED_KEYS_V118: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("chat",): (
+        "friend_description", "forward_message_display_threshold", "forward_message_max_nesting",
+        "tool_result_full_keep", "tool_result_summary_chars", "silent_nudge_first_rounds",
+        "silent_nudge_repeat_rounds", "silent_nudge_seconds", "silent_nudge_max",
+        "message_timestamp_interval_seconds", "archive_fetch_window", "emoji_random_candidate_count",
+        "emoji_favorite_limit", "emoji_page_size", "private_chat_warmup_history_count",
+        "private_chat_reply_delay_seconds", "private_chat_new_message_collect_seconds",
+        "post_reply_message_timeout_seconds", "wait_cooldown_seconds", "show_last_reply_markers",
+    ),
+    ("message",): ("max_length",),
+    ("willing",): ("observe_window",),
+    ("agent",): ("system", "file_operation"),
+    ("agent", "problem_solver"): (
+        "allow_sandbox_output", "reasoning_effort", "notification_retry_seconds", "max_retries",
+        "startup_grace_seconds", "max_tasks_per_pipeline", "max_tokens",
+    ),
+    ("agent", "self_healing"): (
+        "reasoning_effort", "traceback_threshold", "rate_threshold", "rate_window_seconds",
+        "min_interval_seconds", "buffer_size", "max_tokens", "sandbox_debug_dir",
+    ),
+    ("agent", "browser"): ("data_dir", "hold_max_minutes", "auto_close_idle_seconds"),
+    ("agent", "sandbox"): ("scan_interval_seconds", "temp_max_age_seconds", "temp_hold_max_minutes"),
+    ("agent", "tools"): (
+        "max_agent_iterations", "max_goal_rounds", "max_child_agents", "max_output_bytes",
+        "review_tools_enabled", "review_max_tool_calls", "review_cache_ttl_seconds",
+    ),
+    ("agent", "creator", "drawing"): (
+        "notification_retry_seconds", "max_retries", "startup_grace_seconds", "max_tasks_per_pipeline",
+    ),
+    ("agent", "creator", "emoji"): ("page_size",),
+    ("agent", "creator", "gallery"): ("page_size",),
+    ("agent", "vision_detect"): ("default_conf", "default_iou", "imgsz"),
+    ("agent", "memory", "archive"): ("auto_compact_chars",),
+    ("agent", "memory", "favorability"): ("min_value", "max_value"),
+    ("agent_model",): ("creator", "memory", "chat_interaction", "willingness", "scheduled_task"),
+    ("asr",): ("provider",),
+    ("avatars",): ("refresh_days", "fail_cooldown_seconds", "max_concurrent", "max_bytes", "keep_days"),
+    ("web_search",): (
+        "preview_pages_limit", "max_search_rounds", "variant_result_limit", "browser_timeout_seconds",
+        "engine_timeout_seconds", "deepseek_timeout_seconds", "deepseek_quota_cooldown_seconds",
+    ),
+    ("bilibili",): (
+        "live_interaction_at_only", "login_timeout_seconds", "max_replies_per_poll", "max_send_failures",
+        "reply_cooldown_seconds", "live_interaction_cooldown_seconds", "live_interaction_max_reply_chars",
+        "live_interaction_auto_look_interval_minutes", "live_interaction_summary_every",
+        "live_interaction_screenshot_replies",
+    ),
+    ("tts",): ("response_format", "stream", "output_dir"),
+    ("tts", "huoshan"): ("sample_rate", "uid"),
+    ("tts", "reference_voice"): ("custom_name",),
+    ("billing",): ("reload_on_change", "record_detail"),
+    ("prompt_optimizations",): (
+        "at_mention_reply", "gentle_language", "avoid_bot_chat", "complex_reply", "no_bluffing",
+        "no_game_topics", "cross_chat", "no_echo_images", "valuable_reply",
+    ),
+}
+
+_CHAT_ALIASES_V118 = {
+    "native_vision_default_image_count": "native_vision_total_image_threshold",
+    "group_Response_coefficient": "group_response_coefficient",
+}
+
+
+def clean_retired_config_v118(data: dict) -> bool:
+    """原地清理退役项，供迁移及携带旧键的现版配置共用。"""
+    removed: dict[str, Any] = {}
+    for path, keys in _RETIRED_KEYS_V118.items():
+        section = data
+        for name in path:
+            section = section.get(name)
+            if not isinstance(section, dict):
+                break
+        if isinstance(section, dict):
+            for key in keys:
+                if key in section:
+                    removed[".".join((*path, key))] = section.pop(key)
+
+    chat = data.get("chat")
+    if isinstance(chat, dict):
+        for old_key, key in _CHAT_ALIASES_V118.items():
+            if old_key in chat:
+                value = chat.pop(old_key)
+                removed[f"chat.{old_key}"] = value
+                chat.setdefault(key, value)
+
+    agent = data.get("agent")
+    if isinstance(agent, dict) and "onebot" in agent:
+        onebot = agent.pop("onebot")
+        removed["agent.onebot"] = onebot
+        if isinstance(onebot, dict):
+            review = {key: onebot[key] for key in ("auto_review", "review_timeout_seconds") if key in onebot}
+            if review:
+                tools = agent.setdefault("tools", {})
+                if isinstance(tools, dict):
+                    tools.update(review)
+
+    _record_retired_config_snapshot("0.11.8", removed, section="config")
+    return bool(removed)
+
+
+@Config.migration(from_version="0.11.7", to_version="0.11.8")
+def migrate_v117_to_v118(old: dict) -> dict:
+    """精简内部调参和死配置，合并 OneBot 审查设置并保存退役值快照。"""
+    from copy import deepcopy
+
+    new = deepcopy(old)
+    clean_retired_config_v118(new)
+    new["version"] = "0.11.8"
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

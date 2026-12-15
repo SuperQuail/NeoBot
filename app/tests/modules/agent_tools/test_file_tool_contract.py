@@ -10,17 +10,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from neobot_app.agent_tools import runtime as runtime_module
 from neobot_app.agent_tools.contracts import AgentToolError, ToolContext
 from neobot_app.agent_tools.runtime import AgentToolRuntime
 from neobot_app.config.schemas.bot import AgentToolsConfig
 
 
 @pytest.fixture
-async def runtime(tmp_path, make_sandbox):
+async def runtime(tmp_path, make_sandbox, monkeypatch):
+    # 输出预算已收为代码常量；用 monkeypatch 保留 8 KiB 闸门的边界测试。
+    monkeypatch.setattr(runtime_module, "DEFAULT_MAX_OUTPUT_BYTES", 8192)
     instance = AgentToolRuntime(
         make_sandbox(),
         state_dir=tmp_path / "contract-state",
-        config=AgentToolsConfig(mode="native", max_output_bytes=8192),
+        config=AgentToolsConfig(mode="native"),
         provider=SimpleNamespace(),
         vision_provider=SimpleNamespace(),
     )
@@ -38,7 +41,7 @@ def directory(runtime: AgentToolRuntime, context: ToolContext):
 
 
 def test_runtime_passes_its_output_budget_to_the_file_tools(runtime):
-    assert runtime.files.max_output_bytes == runtime.config.max_output_bytes == 8192
+    assert runtime.files.max_output_bytes == runtime_module.DEFAULT_MAX_OUTPUT_BYTES == 8192
 
 
 async def test_read_page_fits_the_runtime_output_gate(runtime, context):
@@ -49,7 +52,7 @@ async def test_read_page_fits_the_runtime_output_gate(runtime, context):
     args, pages = {"file_path": "big.txt"}, []
     while True:
         result = await runtime.execute("read", args, context)
-        assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= runtime.config.max_output_bytes
+        assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= runtime_module.DEFAULT_MAX_OUTPUT_BYTES
         assert "lines" not in result
         pages.append(result["content"])
         if result["next_offset"] is None:

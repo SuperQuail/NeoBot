@@ -144,11 +144,6 @@ class ChatStreamManager:
         startup_history_friend_whitelist = self._normalize_whitelist(
             getattr(bot_cfg.chat, "startup_history_friend_whitelist", [])
         )
-        timestamp_interval_seconds = getattr(
-            bot_cfg.chat,
-            "message_timestamp_interval_seconds",
-            300,
-        )
         poke_weight = getattr(bot_cfg.chat, "poke_weight", 0.2)
         reaction_weight = getattr(bot_cfg.chat, "reaction_weight", 0.2)
         forward_weight = getattr(bot_cfg.chat, "forward_message_queue_weight", 2)
@@ -165,7 +160,6 @@ class ChatStreamManager:
         if self._group_queue is None:
             self._group_queue = MessageQueue(
                 max_size=max_group_obs,
-                timestamp_interval_seconds=timestamp_interval_seconds,
                 poke_weight=poke_weight,
                 reaction_weight=reaction_weight,
                 forward_weight=forward_weight,
@@ -176,7 +170,6 @@ class ChatStreamManager:
         if self._friend_queue is None:
             self._friend_queue = MessageQueue(
                 max_size=max_friend_obs,
-                timestamp_interval_seconds=timestamp_interval_seconds,
                 poke_weight=poke_weight,
                 reaction_weight=reaction_weight,
                 forward_weight=forward_weight,

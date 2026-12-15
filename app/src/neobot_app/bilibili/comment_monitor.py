@@ -189,13 +189,6 @@ class BilibiliCommentMonitor:
             "poll_interval_seconds": float(
                 getattr(cfg, "poll_interval_seconds", 1800) or 1800
             ),
-            "max_send_failures": int(getattr(cfg, "max_send_failures", 3) or 3),
-            "max_replies_per_poll": int(
-                getattr(cfg, "max_replies_per_poll", 50) or 50
-            ),
-            "reply_cooldown_seconds": float(
-                getattr(cfg, "reply_cooldown_seconds", 60.0) or 0.0
-            ),
         }
         values.update(overrides)
         return cls(client, engine, **values)

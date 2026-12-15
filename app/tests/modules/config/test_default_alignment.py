@@ -51,10 +51,10 @@ def test_chat_getters_fall_back_to_schema_defaults() -> None:
     assert orchestrator._get_cooldown_seconds() == schema.reply_cooldown_seconds == 0
     assert orchestrator._get_silent_nudge_settings() == (
         schema.silent_nudge_enabled,
-        schema.silent_nudge_first_rounds,
-        schema.silent_nudge_repeat_rounds,
-        schema.silent_nudge_seconds,
-        schema.silent_nudge_max,
+        5,
+        10,
+        45,
+        3,
     )
 
 

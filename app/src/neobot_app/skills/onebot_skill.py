@@ -7,7 +7,7 @@
 
 安全分级：绿色=只读，自动放行；黄色=有副作用；红色=危险。
 非绿色动作必须先取得当前聊天会话的 `credential_manager` 凭据。
-默认对非绿色动作做一次 AI 自动审查；审查通过直接执行，拒绝/不可用时回退到管理员凭据申请。可以通过 agent.onebot.auto_review=false 切回纯凭据门控。
+默认对非绿色动作做一次 AI 自动审查；审查通过直接执行，拒绝/不可用时回退到管理员凭据申请。可以通过 agent.tools.auto_review=false 切回纯凭据门控。
 审查本身复用共享实现 `neobot_app.agent_tools.review.review_action`（与 agent 工具同一份 prompt，
 safety 分级随 payload 传给审查器）；本模块只保留 OneBot 特有的放行/回退策略与日志。
 """

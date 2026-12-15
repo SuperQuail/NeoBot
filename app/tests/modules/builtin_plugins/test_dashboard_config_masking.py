@@ -31,8 +31,6 @@ NUMERIC_PATHS = (
     ("models", "registry", "pricing", "output_price_per_mtokens"),
     ("models", "registry", "pricing", "cache_hit_price_per_mtokens"),
     ("models", "registry", "settings", "max_output_tokens"),
-    ("agent", "problem_solver", "max_tokens"),
-    ("agent", "self_healing", "max_tokens"),
 )
 
 #: 真正的字符串密钥

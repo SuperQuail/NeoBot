@@ -11,7 +11,6 @@ import pytest
 
 from neobot_app.bilibili.comment_monitor import BilibiliCommentMonitor
 from neobot_app.bilibili.private_monitor import BilibiliPrivateMonitor
-from neobot_app.config.schemas.bot_parts.integrations import Bilibili
 
 
 @pytest.fixture(params=["comment", "private"])
@@ -128,15 +127,14 @@ async def test_legacy_processed_state_is_accepted(monitor_case):
     assert monitor._send_retries.limit == 3
 
 
-async def test_custom_limit_from_config(monitor_case):
+async def test_default_send_failure_limit_is_three(monitor_case):
     case = monitor_case
-    config = SimpleNamespace(bilibili=SimpleNamespace(max_send_failures=2))
+    config = SimpleNamespace(bilibili=SimpleNamespace())
     monitor = case.monitor_type.from_config(case.client, case.engine, config, enabled=True)
     for _ in range(4):
         assert await monitor.poll_once() == 0
-    assert case.send.await_count == 2
+    assert case.send.await_count == 3
     assert monitor.status()["unreplyable"] == 1
-    assert Bilibili().max_send_failures == 3
 
 
 async def test_cancellation_does_not_consume_send_attempt(monitor_case):

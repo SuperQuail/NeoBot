@@ -66,10 +66,6 @@ class SentHistoryConfig:
 class EnhancedChat(Chat):
     """支持消息队列时间戳的聊天配置。"""
 
-    message_timestamp_interval_seconds: Optional[int] = field(
-        default=300,
-        metadata={"description": "消息队列时间戳插入间隔，单位秒"},
-    )
     enable_periodic_user_info_update: Optional[bool] = field(
         default=True,
         metadata={"description": "是否定时更新用户信息"},
@@ -152,22 +148,6 @@ class EnhancedChat(Chat):
         default=True,
         metadata={"description": "长任务沉默提醒：模型长时间只调用工具不回复时注入一条系统提醒；关闭后回到原行为"},
     )
-    silent_nudge_first_rounds: Optional[int] = field(
-        default=5,
-        metadata={"description": "首次沉默提醒需要的连续工具调用轮数；0表示关闭轮次触发"},
-    )
-    silent_nudge_repeat_rounds: Optional[int] = field(
-        default=10,
-        metadata={"description": "首次提醒之后，每次再累积多少轮工具调用才再次提醒"},
-    )
-    silent_nudge_seconds: Optional[float] = field(
-        default=45.0,
-        metadata={"description": "自本轮开始(或上次提醒)起超过此秒数仍未使用回复工具即提醒；0表示关闭时间触发"},
-    )
-    silent_nudge_max: Optional[int] = field(
-        default=3,
-        metadata={"description": "单次回复事件内最多注入的沉默提醒次数"},
-    )
     chat_flow_prompt_history_enabled: Optional[bool] = field(
         default=True,
         metadata={"description": "是否记录完整提示词历史供面板查看；纯内存(逐份diff)+重启清空，不落盘；图片只留sha256哈希不留base64"},
@@ -210,48 +190,9 @@ class EnhancedChat(Chat):
             "而非直接使用 fallback 模板"
         },
     )
-    emoji_page_size: Optional[int] = field(
-        default=50,
-        metadata={"description": "表情包列表每页显示数量；总数超过此值时分页展示，agent 可使用翻页参数查看"},
-    )
-    emoji_random_candidate_count: Optional[int] = field(
-        default=10,
-        metadata={
-            "description": "每轮表情包选择注入的随机候选数量；从使用次数最少（真实发送+候选曝光）"
-            "的非爱用表情包中取，爱用表情包不占这些槽位"
-        },
-    )
-    emoji_favorite_limit: Optional[int] = field(
-        default=10,
-        metadata={
-            "description": "爱用表情包数量上限；爱用表情包每轮固定进入候选池，"
-            "设置爱用时最多可选这么多张"
-        },
-    )
     enable_last_reply_tracking: Optional[bool] = field(
         default=True,
         metadata={"description": "是否启用'上次回复到'位置追踪；开启后每次回复会记录最后位置"},
-    )
-    show_last_reply_markers: Optional[bool] = field(
-        default=False,
-        metadata={
-            "description": "调试开关：是否在提示词中显示'以上是上次对话回复过的内容'等边界标记。"
-            "正常情况应保持关闭；仅在新版提示词表现异常时开启用于排查"
-        },
-    )
-    archive_fetch_window: Optional[int] = field(
-        default=20,
-        metadata={"description": "群成员列表窗口；只列出消息队列中最新的此数量消息的发送者，戳一戳等同0.2条消息"},
-    )
-    tool_result_full_keep: Optional[int] = field(
-        default=10,
-        metadata={
-            "description": "工具输出压缩:重新构建提示词后保留完整内容的最近工具返回条数,其余压缩"
-        },
-    )
-    tool_result_summary_chars: Optional[int] = field(
-        default=200,
-        metadata={"description": "工具输出压缩:非基础工具压缩后保留的结果摘要字符数"},
     )
     inject_member_archives: Optional[bool] = field(
         default=False,
@@ -291,37 +232,9 @@ class EnhancedChat(Chat):
         default=True,
         metadata={"description": "首次收到私聊消息时是否动态预热历史消息"},
     )
-    private_chat_warmup_history_count: Optional[int] = field(
-        default=100,
-        metadata={"description": "私聊动态预热时拉取的历史消息条数"},
-    )
-    private_chat_new_message_collect_seconds: Optional[float] = field(
-        default=5.0,
-        metadata={"description": "私聊挂起期间收到首条新消息后继续收集新消息的时间窗口（秒）"},
-    )
-    private_chat_reply_delay_seconds: Optional[float] = field(
-        default=5.0,
-        metadata={"description": "私聊收到消息后延迟多少秒再触发回复（在此期间收集后续消息）"},
-    )
-    post_reply_message_timeout_seconds: Optional[float] = field(
-        default=60.0,
-        metadata={"description": "群聊回复期间收集的消息超时秒数；超过此时间的消息不触发回复意愿判断"},
-    )
-    forward_message_display_threshold: Optional[int] = field(
-        default=50,
-        metadata={"description": "合并转发消息节点数阈值；小于此值直接显示内容，大于等于此值仅显示ID并提供读取工具"},
-    )
     forward_message_queue_weight: Optional[int] = field(
         default=2,
         metadata={"description": "合并转发消息在队列中的容量权重；一个合并转发消息占用此数量的队列位置"},
-    )
-    forward_message_max_nesting: Optional[int] = field(
-        default=10,
-        metadata={"description": "合并转发消息最大嵌套层级；支持最多10层转发嵌套"},
-    )
-    wait_cooldown_seconds: Optional[int] = field(
-        default=60,
-        metadata={"description": "wait 工具调用冷却秒数；同一会话在一次 wait 调用后需等待此秒数才可再次调用"},
     )
     group_chat_suspend_wait_seconds: Optional[int] = field(
         default=14400,

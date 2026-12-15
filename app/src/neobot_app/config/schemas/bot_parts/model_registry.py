@@ -302,26 +302,6 @@ class AgentModelRouting:
         default=0,
         metadata={"description": "主回复 Agent 使用的模型编号，0-3"},
     )
-    creator: int = field(
-        default=1,
-        metadata={"description": "creator Agent 使用的模型编号，0-3"},
-    )
-    memory: int = field(
-        default=1,
-        metadata={"description": "memory Agent 使用的模型编号，0-3"},
-    )
-    chat_interaction: int = field(
-        default=1,
-        metadata={"description": "chat_interaction Agent 使用的模型编号，0-3"},
-    )
-    willingness: int = field(
-        default=1,
-        metadata={"description": "willingness Agent 使用的模型编号，0-3"},
-    )
-    scheduled_task: int = field(
-        default=1,
-        metadata={"description": "scheduled_task Agent 使用的模型编号，0-3"},
-    )
     archive_summary: int = field(
         default=1,
         metadata={"description": "档案自动总结使用的模型编号，0-3"},

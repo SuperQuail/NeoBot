@@ -558,10 +558,13 @@ async def test_auto_review_can_be_disabled() -> None:
     assert reviewer.calls == []
 
 
-def test_agent_onebot_defaults_to_auto_review() -> None:
+def test_agent_tools_defaults_to_auto_review_for_onebot() -> None:
     from neobot_app.config.schemas.bot import BotConfig
 
-    assert BotConfig().agent.onebot.auto_review is True
+    config = BotConfig()
+    assert config.agent.tools.auto_review is True
+    assert config.agent.tools.review_timeout_seconds == 30.0
+    assert not hasattr(config.agent, "onebot")
 
 
 # ── 复用共享审查实现（不许再有第二份 prompt） ──

@@ -19,9 +19,10 @@ def _model(base_url: str, provider: str = "magpie"):
     )
 
 
-async def test_magpie_tts_skips_siliconflow_voice_upload(tmp_path) -> None:
+async def test_magpie_tts_skips_siliconflow_voice_upload(tmp_path, monkeypatch) -> None:
     model = _model("http://127.0.0.1:9983/v1")
-    config = TTSConfig(enabled=True, output_dir=str(tmp_path / "tts"))
+    monkeypatch.setattr("neobot_app.audio.tts.DATA_DIR", tmp_path)
+    config = TTSConfig(enabled=True)
     config.reference_voice.enabled = True
     service = TTSService(config, model_name="tts_model", model=model)
     try:
@@ -37,9 +38,10 @@ async def test_magpie_tts_skips_siliconflow_voice_upload(tmp_path) -> None:
     assert service.active_voice == ""
 
 
-async def test_native_tts_keeps_reference_upload_path(tmp_path) -> None:
+async def test_native_tts_keeps_reference_upload_path(tmp_path, monkeypatch) -> None:
     model = _model("https://api.siliconflow.cn/v1", provider="SiliconFlow")
-    config = TTSConfig(enabled=True, output_dir=str(tmp_path / "tts"))
+    monkeypatch.setattr("neobot_app.audio.tts.DATA_DIR", tmp_path)
+    config = TTSConfig(enabled=True)
     config.reference_voice.enabled = False
     service = TTSService(config, model_name="tts_model", model=model)
     try:

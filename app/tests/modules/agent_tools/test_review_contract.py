@@ -477,28 +477,24 @@ def test_review_settings_defaults() -> None:
 
 def test_review_settings_read_from_agent_tools_config() -> None:
     config = AgentToolsConfig(
-        review_tools_enabled=False,
-        review_max_tool_calls=2,
-        review_cache_ttl_seconds=0.0,
         review_failure_mode="nonsense",
     )
 
     settings = review_settings_from_config(config)
 
-    assert settings.tools_enabled is False
-    assert settings.max_tool_calls == 2
-    assert settings.cache_ttl_seconds == 0.0
+    assert settings.tools_enabled is True
+    assert settings.max_tool_calls == 5
+    assert settings.cache_ttl_seconds == 60.0
     assert settings.failure_mode == "credential"  # 非法值回退默认
 
 
 def test_review_settings_accepts_bot_config() -> None:
     config = BotConfig()
     config.agent.tools.review_failure_mode = "deny"
-    config.agent.tools.review_max_tool_calls = 3
 
     settings = review_settings_from_config(config)
 
-    assert (settings.failure_mode, settings.max_tool_calls) == ("deny", 3)
+    assert (settings.failure_mode, settings.max_tool_calls) == ("deny", 5)
 
 
 @pytest.fixture(autouse=True)

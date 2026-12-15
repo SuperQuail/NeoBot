@@ -129,7 +129,6 @@ async def _enabled(
     provider: object = None,
     bot_name: str = "小助手",
     cooldown: float = 0.0,
-    at_only: bool = True,
     auto_reply: bool = True,
 ) -> tuple[BilibiliLiveInteractor, _FakeClient, _FakeProvider | None]:
     client = _FakeClient()
@@ -140,7 +139,6 @@ async def _enabled(
         data_dir=tmp_path,
         cooldown_seconds=cooldown,
         max_reply_chars=40,
-        at_only=at_only,
     )
     await interactor.enable(5440, auto_reply=auto_reply)
     return interactor, client, provider  # type: ignore[return-value]
@@ -306,13 +304,6 @@ async def test_at_filter_generates_and_sends(tmp_path: Path) -> None:
 
     await interactor._handle_danmu("5440", {"uid": 8, "name": "观众", "text": "随便说"})
     assert client.sent == [(5440, "在呢"), (5440, "在呢")]
-
-
-async def test_at_only_false_replies_to_any_danmu(tmp_path: Path) -> None:
-    provider = _FakeProvider()
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
-    await interactor._handle_danmu("5440", {"uid": 8, "name": "观众", "text": "随便说"})
-    assert client.sent == [(5440, "在呢")]
 
 
 async def test_self_message_and_disabled_room_are_ignored(tmp_path: Path) -> None:
@@ -1060,7 +1051,7 @@ class _FakeVision:
 
 async def test_reply_does_not_auto_capture_frame_by_default(tmp_path: Path) -> None:
     provider = _FakeProvider("欢迎")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     media = _FakeMedia()
     vision = _FakeVision()
     interactor._media = media
@@ -1116,7 +1107,7 @@ class _FakeWilling:
 async def test_live_auto_reply_uses_willingness_without_at(tmp_path: Path) -> None:
     provider = _FakeProvider("欢迎")
     interactor, client, _ = await _enabled(
-        tmp_path, provider=provider, at_only=True
+        tmp_path, provider=provider
     )
     willing = _FakeWilling(True)
     interactor._willing_service = willing
@@ -1129,7 +1120,7 @@ async def test_live_auto_reply_uses_willingness_without_at(tmp_path: Path) -> No
 async def test_live_auto_reply_skips_when_willingness_denies(tmp_path: Path) -> None:
     provider = _FakeProvider("欢迎")
     interactor, client, _ = await _enabled(
-        tmp_path, provider=provider, at_only=False
+        tmp_path, provider=provider
     )
     interactor._willing_service = _FakeWilling(False)
 
@@ -1152,7 +1143,7 @@ class _FakeFlowRegistry:
 
 async def test_live_reply_records_flow_registry(tmp_path: Path) -> None:
     provider = _FakeProvider("欢迎")
-    interactor, _client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, _client, _ = await _enabled(tmp_path, provider=provider)
     registry = _FakeFlowRegistry()
     interactor._flow_registry = registry
 
@@ -1165,7 +1156,7 @@ async def test_live_reply_records_flow_registry(tmp_path: Path) -> None:
 
 async def test_live_splitter_sends_short_segments(tmp_path: Path) -> None:
     provider = _FakeProvider("今天天气不错。我们来聊聊游戏吧。")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     await interactor._handle_danmu("5440", {"uid": 9, "name": "观众", "text": "随便说"})
     assert client.sent
     assert all(len(text) <= 20 for _, text in client.sent)
@@ -1173,7 +1164,7 @@ async def test_live_splitter_sends_short_segments(tmp_path: Path) -> None:
 
 async def test_overlong_live_reply_is_rejected_for_rewrite(tmp_path: Path) -> None:
     provider = _FakeProvider("这是一条非常非常非常长的直播弹幕回复超过二十个字了")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     await interactor._handle_danmu("5440", {"uid": 9, "name": "观众", "text": "随便说"})
     assert client.sent == []
     assert len(provider.messages) >= 2
@@ -1182,7 +1173,7 @@ async def test_overlong_live_reply_is_rejected_for_rewrite(tmp_path: Path) -> No
 
 async def test_asr_switch_controls_live_prompt_context(tmp_path: Path) -> None:
     provider = _FakeProvider("好哦")
-    interactor, _client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, _client, _ = await _enabled(tmp_path, provider=provider)
     interactor._asr_service = object()
     interactor.transcribe = AsyncMock(  # type: ignore[method-assign]
         return_value={"ok": True, "text": "主播刚说晚上好"}
@@ -1246,7 +1237,7 @@ async def test_live_generation_reads_custom_bili_live_text(tmp_path: Path) -> No
         encoding="utf-8",
     )
     provider = _FakeProvider("欢迎")
-    interactor, _client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, _client, _ = await _enabled(tmp_path, provider=provider)
     interactor._prompt_store = PromptStore(tmp_path)
 
     await interactor._handle_danmu("5440", {"uid": 9, "name": "观众", "text": "在吗"})
@@ -1403,7 +1394,7 @@ async def test_history_keeps_500_for_prompt(tmp_path: Path) -> None:
 
 async def test_screenshot_replies_captures_frame_when_enabled(tmp_path: Path) -> None:
     provider = _FakeProvider("欢迎")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     media = _FakeMedia()
     interactor._media = media
     interactor._screenshot_replies = True
@@ -1417,7 +1408,7 @@ async def test_screenshot_replies_captures_frame_when_enabled(tmp_path: Path) ->
 async def test_screenshot_happens_after_send(tmp_path: Path, monkeypatch) -> None:
     """截图必须在弹幕发出之后，不能挡在发送前。"""
     provider = _FakeProvider("欢迎")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     interactor._screenshot_replies = True
     order: list[str] = []
 
@@ -1437,7 +1428,7 @@ async def test_screenshot_happens_after_send(tmp_path: Path, monkeypatch) -> Non
 
 async def test_screenshot_skipped_when_send_fails(tmp_path: Path, monkeypatch) -> None:
     provider = _FakeProvider("欢迎")
-    interactor, client, _ = await _enabled(tmp_path, provider=provider, at_only=False)
+    interactor, client, _ = await _enabled(tmp_path, provider=provider)
     interactor._screenshot_replies = True
     frames: list[int] = []
 

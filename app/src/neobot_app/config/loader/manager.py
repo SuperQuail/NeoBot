@@ -552,23 +552,15 @@ class Config:
                     from neobot_app.config.migrations import ensure_legacy_adapter_mode
 
                     ensure_legacy_adapter_mode(existing_data)
-                # 已是最新版本号的配置也可能残留已下线的 [chat] 键（例如本轮删掉的
-                # private_chat_max_tokens）；加载时静默清掉并回写，避免面板保存被未知键拦下。
-                if isinstance(existing_data, dict):
-                    chat_section = existing_data.get("chat")
-                    if isinstance(chat_section, dict):
-                        from neobot_app.config.migrations import _RETIRED_CHAT_KEYS_V117
-
-                        stale_chat_keys = [
-                            key for key in _RETIRED_CHAT_KEYS_V117 if key in chat_section
-                        ]
-                        if stale_chat_keys:
-                            existing_data["chat"] = {
-                                key: value
-                                for key, value in chat_section.items()
-                                if key not in stale_chat_keys
-                            }
+                # 最新版文件也可能残留手工复制的旧键，清理并回写以免面板拒绝保存。
+                chat_section = existing_data.get("chat")
+                if isinstance(chat_section, dict):
+                    for key in _migrations._RETIRED_CHAT_KEYS_V117:
+                        if key in chat_section:
+                            del chat_section[key]
                             migrated_from_older = True
+                if target_version == "0.11.8" and _migrations.clean_retired_config_v118(existing_data):
+                    migrated_from_older = True
             except Exception as e:
                 logger.error(f"读取配置文件失败: {e}")
                 load_error = e

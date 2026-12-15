@@ -369,9 +369,9 @@ def test_load_upgrades_v115_config_and_prunes_magpie_fields(monkeypatch, tmp_pat
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.7"
+    assert config.version == "0.11.8"
     raw = cfg_path.read_text(encoding="utf-8")
-    assert 'version = "0.11.7"' in raw
+    assert 'version = "0.11.8"' in raw
     # schema 已没有 billing_metric：留下来会让面板整份保存被「未知配置项」拦下
     assert "billing_metric" not in raw
 

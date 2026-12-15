@@ -15,10 +15,6 @@ class TTSReferenceVoice:
         default="./data/tts/reference.mp3",
         metadata={"description": "参考音频文件路径"},
     )
-    custom_name: str = field(
-        default="neo-default-voice",
-        metadata={"description": "上传到平台后的声音名称"},
-    )
     reference_text: str = field(
         default="慢工出细活，再给我两分钟，你马上就能见识到超梦分析的厉害了",
         metadata={"description": "参考音频对应文本"},
@@ -51,14 +47,6 @@ class HuoShanTTS:
         default="mp3",
         metadata={"description": "音频编码格式：mp3 / ogg_opus / pcm"},
     )
-    sample_rate: int = field(
-        default=24000,
-        metadata={"description": "音频采样率：8000/16000/22050/24000/32000/44100/48000"},
-    )
-    uid: str = field(
-        default="neo-bot-user",
-        metadata={"description": "用户标识uid，用于火山引擎侧请求追踪，自定义即可，不明白可以不改"},
-    )
 
 
 @dataclass
@@ -79,18 +67,6 @@ class TTS:
             "options": ["siliconflow", "volcengine", "magpie"],
             "options_strict": False,
         },
-    )
-    response_format: str = field(
-        default="mp3",
-        metadata={"description": "TTS输出格式"},
-    )
-    stream: bool = field(
-        default=True,
-        metadata={"description": "是否使用流式语音生成（仅硅基流动TTS）"},
-    )
-    output_dir: str = field(
-        default="./data/tts",
-        metadata={"description": "生成语音文件保存目录"},
     )
     reference_voice: TTSReferenceVoice = field(default_factory=TTSReferenceVoice)
     huoshan: HuoShanTTS = field(default_factory=HuoShanTTS)

@@ -27,13 +27,11 @@ def test_defaults_are_passed_through() -> None:
     assert "engine_budgets" not in result  # 未显式配置时不写死，交由 SearchSession 兜底
 
 
-def test_custom_engines_and_budgets_are_honoured() -> None:
+def test_custom_engines_and_fallback_are_honoured() -> None:
     config = SimpleNamespace(
         web_search=WebSearchConfig(
             engines=["duckduckgo"],
             browser_fallback=False,
-            browser_timeout_seconds=12.0,
-            engine_timeout_seconds={"duckduckgo": 20, "bing": 10},
         )
     )
 
@@ -41,8 +39,8 @@ def test_custom_engines_and_budgets_are_honoured() -> None:
 
     assert result["engines"] == ["duckduckgo"]
     assert result["browser_fallback"] is False
-    assert result["browser_timeout_seconds"] == 12.0
-    assert result["engine_budgets"] == {"duckduckgo": 20.0, "bing": 10.0}
+    assert result["browser_timeout_seconds"] == 8.0
+    assert "engine_budgets" not in result
 
 
 def test_missing_section_returns_empty_dict() -> None:
@@ -56,5 +54,3 @@ def test_schema_defaults_are_typed() -> None:
     # 这样面板、配置参考与审计脚本看到的就是真实生效的值（两者语义本就相同）
     assert section.engines == ["bing", "duckduckgo"]
     assert section.browser_fallback is True
-    assert section.browser_timeout_seconds == 8.0
-    assert section.engine_timeout_seconds is None

@@ -90,9 +90,9 @@ async def test_tts_magpie_skips_voice_upload(tmp_path, monkeypatch) -> None:
         settings=SimpleNamespace(timeout_seconds=5.0),
     )
 
+    monkeypatch.setattr("neobot_app.audio.tts.DATA_DIR", tmp_path)
     config = TTS(
         enabled=True,
-        output_dir=str(tmp_path),
         reference_voice=TTSReferenceVoice(enabled=True),
     )
     service = TTSService(config, model_name="tts_model", model=model)

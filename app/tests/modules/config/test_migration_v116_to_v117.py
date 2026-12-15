@@ -204,7 +204,7 @@ def test_retired_keys_are_gone_from_the_schema(name: str) -> None:
 
 
 def test_schema_version_is_0_11_7() -> None:
-    assert BotConfig().version == "0.11.7"
+    assert BotConfig().version == "0.11.8"
 
 
 def test_history_compaction_schema_uses_the_keep_messages_semantics() -> None:
@@ -241,9 +241,9 @@ def test_load_upgrades_v116_config_and_drops_retired_keys(monkeypatch, tmp_path)
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.7"
+    assert config.version == "0.11.8"
     raw = cfg_path.read_text(encoding="utf-8")
-    assert 'version = "0.11.7"' in raw
+    assert 'version = "0.11.8"' in raw
     # schema 已没有这些键：留下来会让配置页整份保存被「未知配置项」拦下
     for name in _RETIRED:
         assert name not in raw
@@ -261,7 +261,7 @@ def test_load_rewrites_file_even_when_nothing_is_missing(monkeypatch, tmp_path) 
     # 先用当前 schema 生成一份「字段齐全」的配置，再把它降级成 0.11.6 + 旧键
     Config.load(cfg_path, BotConfig)
     raw = cfg_path.read_text(encoding="utf-8")
-    downgraded = raw.replace('version = "0.11.7"', 'version = "0.11.6"', 1)
+    downgraded = raw.replace('version = "0.11.8"', 'version = "0.11.6"', 1)
     downgraded = downgraded.replace(
         "[chat]\n", "[chat]\ngroup_chat_reply_lifespan = 5\ncost_pipeline_threshold = 20\n", 1
     )
@@ -270,7 +270,7 @@ def test_load_rewrites_file_even_when_nothing_is_missing(monkeypatch, tmp_path) 
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.7"
+    assert config.version == "0.11.8"
     rewritten = cfg_path.read_text(encoding="utf-8")
     assert "group_chat_reply_lifespan" not in rewritten
     assert "cost_pipeline_threshold" not in rewritten

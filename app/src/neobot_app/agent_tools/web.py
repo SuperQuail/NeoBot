@@ -228,12 +228,8 @@ def build_deepseek_web_tools(config: Any) -> WebTools:
             "deepseek_enabled": bool(getattr(section, "deepseek_enabled", True)),
             "deepseek_api_key": os.environ.get("DeepSeek_APIKey", "").strip(),
             "deepseek_base_url": os.environ.get("DeepSeek_URL", "").strip(),
-            "deepseek_timeout_seconds": float(
-                getattr(section, "deepseek_timeout_seconds", 20.0) or 20.0
-            ),
-            "deepseek_quota_cooldown_seconds": int(
-                getattr(section, "deepseek_quota_cooldown_seconds", 300) or 300
-            ),
+            "deepseek_timeout_seconds": 20.0,
+            "deepseek_quota_cooldown_seconds": 300,
         },
     )
 
@@ -242,22 +238,14 @@ def build_free_web_tools(config: Any) -> WebTools:
     """免费预设：独立工具，只走配置的免费引擎，不碰 DeepSeek。"""
     section = getattr(config, "web_search", None)
     engines = list(getattr(section, "engines", None) or ["bing", "duckduckgo"])
-    budgets = getattr(section, "engine_timeout_seconds", None)
     return WebTools(
         tool_name="web_search_free",
         include_fetch=False,
-        max_sources=int(getattr(section, "preview_pages_limit", 30) or 30),
+        max_sources=30,
         search_kwargs={
             "engines": engines,
             "browser_fallback": bool(getattr(section, "browser_fallback", True)),
-            "browser_timeout_seconds": float(
-                getattr(section, "browser_timeout_seconds", 8.0) or 8.0
-            ),
-            "engine_budgets": (
-                {str(k): float(v) for k, v in budgets.items()}
-                if isinstance(budgets, dict) and budgets
-                else None
-            ),
+            "browser_timeout_seconds": 8.0,
             "deepseek_enabled": False,
         },
     )

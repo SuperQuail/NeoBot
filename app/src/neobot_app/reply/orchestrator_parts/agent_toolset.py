@@ -255,13 +255,13 @@ class AgentToolsetMixin:
                 prob = 0.1
             try:
                 random_limit = int(
-                    getattr(self._config.chat, "emoji_random_candidate_count", 10)
+                    10
                 )
             except (TypeError, ValueError):
                 random_limit = 10
             try:
                 favorite_limit = int(
-                    getattr(self._config.chat, "emoji_favorite_limit", 10)
+                    10
                 )
             except (TypeError, ValueError):
                 favorite_limit = 10

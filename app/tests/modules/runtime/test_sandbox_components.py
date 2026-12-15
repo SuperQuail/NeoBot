@@ -23,9 +23,6 @@ def _sandbox_config(**overrides) -> SimpleNamespace:
     values = {
         "enabled": True,
         "max_total_size_bytes": 4096,
-        "temp_max_age_seconds": 60,
-        "temp_hold_max_minutes": 1,
-        "scan_interval_seconds": 60,
         "allowed_read_dirs": [],
         "excluded_workspaces": [],
         "maintenance": SimpleNamespace(enabled=False, interval_seconds=3600),

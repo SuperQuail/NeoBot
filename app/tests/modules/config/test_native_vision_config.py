@@ -197,10 +197,12 @@ def test_native_vision_image_threshold_toml_roundtrip(threshold):
     assert "只提供元数据" in tomlkit.dumps(document)
 
 
-def test_old_image_count_key_still_loads_through_alias():
-    """旧配置的 native_vision_default_image_count 经 alias 读进新字段，不报未知键。"""
+def test_old_image_count_key_still_loads_through_migration():
+    """旧配置的 native_vision_default_image_count 经迁移 读进新字段，不报未知键。"""
+    from neobot_app.config.migrations import migrate_v117_to_v118
+
     data = tomlkit.parse('[chat]\nnative_vision_default_image_count = 7\n').unwrap()
-    config = dict_to_dataclass(data, BotConfig)
+    config = dict_to_dataclass(migrate_v117_to_v118(data), BotConfig)
     assert config.chat.native_vision_total_image_threshold == 7
 
 

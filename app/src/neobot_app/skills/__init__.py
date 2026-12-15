@@ -272,9 +272,13 @@ def build_all_skills(
         skills_to_register.append(
             FavorabilitySkill(
                 profile_service=profile_service,
-                max_change=getattr(config.agent.memory, "favorability_max_change", 5) if config and hasattr(config.agent, "memory") else 5,
-                min_value=getattr(config.agent.memory, "favorability_min", -1000) if config and hasattr(config.agent, "memory") else -1000,
-                max_value=getattr(config.agent.memory, "favorability_max", 1000) if config and hasattr(config.agent, "memory") else 1000,
+                max_change=(
+                    getattr(getattr(config.agent.memory, "favorability", None), "max_change_per_summary", 5) or 5
+                    if config and hasattr(config.agent, "memory")
+                    else 5
+                ),
+                min_value=-1000,
+                max_value=1000,
             )
         )
 
@@ -300,16 +304,18 @@ def build_all_skills(
         )
 
     if "onebot" not in disabled and adapter is not None:
-        onebot_cfg = getattr(getattr(config, "agent", None), "onebot", None)
         skills_to_register.append(
             OneBotSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
                 outbound=outbound,
                 reviewer=_reviewer(),
-                auto_review=bool(getattr(onebot_cfg, "auto_review", True)),
+                auto_review=bool(
+                    getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
+                ),
                 review_timeout_seconds=float(
-                    getattr(onebot_cfg, "review_timeout_seconds", 30.0) or 30.0
+                    getattr(getattr(getattr(config, "agent", None), "tools", None), "review_timeout_seconds", 30.0)
+                    or 30.0
                 ),
                 review_settings=review_settings_from_config(config),
             )
@@ -497,11 +503,6 @@ def build_all_skills(
                 adapter=adapter,
                 file_server=file_server,
                 outbound=outbound,
-                hold_max_minutes=(
-                    config.agent.sandbox.temp_hold_max_minutes
-                    if config and hasattr(config.agent, "sandbox")
-                    else 120
-                ),
             )
         )
 

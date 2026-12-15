@@ -75,7 +75,6 @@ class ProblemSolverAgentConfig:
         max_retries: int = 1,
         startup_grace_seconds: float = 3.0,
         max_tasks_per_pipeline: int = 5,
-        reasoning_effort: str = "max",
     ) -> None:
         self.enabled = enabled
         self.timeout_seconds = timeout_seconds
@@ -84,7 +83,6 @@ class ProblemSolverAgentConfig:
         self.max_retries = max_retries
         self.startup_grace_seconds = startup_grace_seconds
         self.max_tasks_per_pipeline = max_tasks_per_pipeline
-        self.reasoning_effort = reasoning_effort
 
     @classmethod
     def from_schema(cls, config: Any | None) -> "ProblemSolverAgentConfig":
@@ -93,18 +91,6 @@ class ProblemSolverAgentConfig:
         return cls(
             enabled=bool(getattr(config, "enabled", True)),
             timeout_seconds=float(getattr(config, "timeout_seconds", 600) or 600),
-            max_tokens=int(getattr(config, "max_tokens", 20480) or 20480),
-            notification_retry_seconds=int(
-                getattr(config, "notification_retry_seconds", 30) or 30
-            ),
-            max_retries=int(getattr(config, "max_retries", 1) or 0),
-            startup_grace_seconds=float(
-                getattr(config, "startup_grace_seconds", 3.0) or 3.0
-            ),
-            max_tasks_per_pipeline=int(
-                getattr(config, "max_tasks_per_pipeline", 5) or 5
-            ),
-            reasoning_effort=str(getattr(config, "reasoning_effort", "max") or "max"),
         )
 
 

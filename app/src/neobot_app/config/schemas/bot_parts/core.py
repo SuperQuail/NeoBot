@@ -92,7 +92,6 @@ class Chat:
     native_vision_total_image_threshold: int = field(
         default=10,
         metadata={
-            "aliases": ("native_vision_default_image_count",),
             "description": "原生视觉自动图片阈值；当前上下文图片总数超过阈值时只提供元数据，由 Agent 按需加载；0 时始终仅提供元数据",
         },
     )
@@ -116,7 +115,6 @@ class Chat:
         default_factory=lambda: {"111111": 0.5, "222222": 0.5},
         metadata={
             "description": f"群聊回复系数，key 为群号或 openid。{ID_CONFIG_NOTE}",
-            "aliases": ("group_Response_coefficient",),
         },
     )
     group_description: Optional[Dict[str, str]] = field(
@@ -138,10 +136,6 @@ class Chat:
     reply_blacklist: Optional[List[str]] = field(
         default_factory=list,
         metadata={"description": f"回复黑名单（QQ号或 openid），名单内用户@Bot时不强制追加回复要求。{ID_CONFIG_NOTE}"},
-    )
-    friend_description: Optional[Dict[str, str]] = field(
-        default_factory=lambda: {"111111": "这是不知道谁不知道干什么的人"},
-        metadata={"description": f"好友描述，key 为 QQ 号或 openid。{ID_CONFIG_NOTE}"},
     )
     key_word: Optional[List[KeyWordRule]] = field(
         default_factory=lambda: [

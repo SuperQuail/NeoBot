@@ -314,10 +314,14 @@ def test_dataclass_to_toml_fills_defaults_and_marks_required_missing():
 def test_dict_to_dataclass_uses_alias_metadata():
     """字段 metadata 中配置的别名键必须能被识别并正确转换。"""
     # Arrange
+    @dataclass
+    class Aliased:
+        group_response_coefficient: dict = field(default_factory=dict, metadata={"aliases": ("group_Response_coefficient",)})
+
     raw = {"group_Response_coefficient": {"111111": 0.8}}
 
     # Act
-    result = dict_to_dataclass(raw, Chat)
+    result = dict_to_dataclass(raw, Aliased)
 
     # Assert
     assert result.group_response_coefficient == {"111111": 0.8}

@@ -202,9 +202,6 @@ def review_settings_from_config(config: Any) -> ReviewSettings:
     if tools is None:
         return ReviewSettings().normalized()
     return ReviewSettings(
-        tools_enabled=bool(getattr(tools, "review_tools_enabled", True)),
-        max_tool_calls=int(getattr(tools, "review_max_tool_calls", 5) or 0),
-        cache_ttl_seconds=float(getattr(tools, "review_cache_ttl_seconds", 60.0) or 0.0),
         failure_mode=str(getattr(tools, "review_failure_mode", "credential") or "credential"),
     ).normalized()
 

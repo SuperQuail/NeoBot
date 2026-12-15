@@ -33,9 +33,6 @@ class _Chat:
 
     reply_mode = "agent"
     random_sticker_probability = 0.0
-    tool_result_full_keep = 10
-    tool_result_summary_chars = 12
-    show_last_reply_markers = False
 
     def __getattr__(self, name: str):
         return None
@@ -50,20 +47,6 @@ class _Bot:
 class _Config:
     chat = _Chat()
     bot = _Bot()
-
-
-def _config_with(keep: int, summary_chars: int = 12):
-    """构造指定压缩参数的配置对象(keep = 保留完整的最近工具返回条数)。"""
-
-    class _CustomChat(_Chat):
-        tool_result_full_keep = keep
-        tool_result_summary_chars = summary_chars
-
-    class _CustomConfig:
-        chat = _CustomChat()
-        bot = _Bot()
-
-    return _CustomConfig()
 
 
 class _FakePromptBuilder:
@@ -164,9 +147,9 @@ def _make_group_message(message_id: int = 1) -> GroupMessage:
 
 
 def _make_orchestrator(
-    *, provider=None, config=None, prompt_store=None, flow_registry=None
+    *, provider=None, config=None, keep=10, summary_chars=12, prompt_store=None, flow_registry=None
 ) -> ReplyOrchestrator:
-    return ReplyOrchestrator(
+    orch = ReplyOrchestrator(
         adapter=_FakeAdapter(),
         prompt_builder=_FakePromptBuilder(),
         provider=provider,
@@ -175,6 +158,10 @@ def _make_orchestrator(
         flow_registry=flow_registry,
         logger=None,
     )
+
+    orch._get_tool_result_full_keep = lambda: keep
+    orch._get_tool_result_summary_chars = lambda: summary_chars
+    return orch
 
 
 def _tool_call(call_id: str, name: str, arguments: dict | None = None) -> dict:
@@ -217,7 +204,7 @@ def test_compress_keeps_last_n_full_and_compresses_earlier_results():
 
 def test_compress_dedups_by_tool_call_id_and_is_idempotent():
     """已压缩过的 tool_call_id 不会重复处理，消息数量与顺序保持不变。"""
-    orch = _make_orchestrator(config=_config_with(keep=2))
+    orch = _make_orchestrator(keep=2)
     messages: list[dict] = [{"role": "user", "content": "开始"}]
     names: dict[str, str] = {}
     for index in range(5):
@@ -237,7 +224,7 @@ def test_compress_dedups_by_tool_call_id_and_is_idempotent():
 
 def test_basic_tool_compression_only_reports_success():
     """基础回复类工具(send_reply 等)压缩后只表示调用成功，不再保留结果内容。"""
-    orch = _make_orchestrator(config=_config_with(keep=1))
+    orch = _make_orchestrator(keep=1)
     messages: list[dict] = [{"role": "user", "content": "开始"}]
     names = {"a": "send_reply", "b": "web_search", "c": "web_search"}
     messages.append(_tool_message("a", "已发送 3 条消息:分条内容 A/B/C"))
@@ -267,7 +254,7 @@ def test_compression_uses_custom_prompt_templates(tmp_path):
     from neobot_app.prompt.store import PromptStore
 
     orch = _make_orchestrator(
-        config=_config_with(keep=1), prompt_store=PromptStore(tmp_path)
+        keep=1, prompt_store=PromptStore(tmp_path)
     )
     messages: list[dict] = [
         {"role": "user", "content": "开始"},
@@ -288,14 +275,7 @@ def test_compression_uses_custom_prompt_templates(tmp_path):
 def test_compression_disabled_when_keep_is_zero():
     """tool_result_full_keep = 0 时全部工具返回都被压缩。"""
 
-    class _NoKeepChat(_Chat):
-        tool_result_full_keep = 0
-
-    class _NoKeepConfig:
-        chat = _NoKeepChat()
-        bot = _Bot()
-
-    orch = _make_orchestrator(config=_NoKeepConfig())
+    orch = _make_orchestrator(keep=0)
     messages: list[dict] = [{"role": "user", "content": "开始"}]
     names: dict[str, str] = {}
     for index in range(3):

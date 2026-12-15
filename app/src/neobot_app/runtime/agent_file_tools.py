@@ -61,7 +61,7 @@ MAX_SEARCH_SECONDS = 5.0
 REGEX_TIMEOUT_SECONDS = 2.0
 MAX_OBSERVATIONS = 4096
 
-#: Mirrors agent.tools.max_output_bytes; the runtime passes its own value in.
+#: Shared maximum size of tool output.
 DEFAULT_MAX_OUTPUT_BYTES = 262144
 #: Bytes kept aside for the read envelope (path/version/keys) so a page fits.
 READ_METADATA_RESERVE = 2048
@@ -833,7 +833,7 @@ class AgentFileTools:
             if not entries:
                 raise FileToolError("output_limit",
                                     f"Read result cannot fit into {self.max_output_bytes} bytes",
-                                    hint="Raise agent.tools.max_output_bytes or read a smaller file.")
+                                    hint="Read a smaller file.")
             index, begin, _chunk = entries.pop()
             next_offset, next_column = index + 1, begin
         # Register only after the page is deliverable: a model that never sees
