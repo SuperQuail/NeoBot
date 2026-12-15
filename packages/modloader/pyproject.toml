@@ -1,6 +1,6 @@
 [project]
 name = "neobot-modloader"
-version = "3.0.0-a2"
+version = "3.0.0-a3"
 description = "Add your description here"
 readme = "README.md"
 authors = [
