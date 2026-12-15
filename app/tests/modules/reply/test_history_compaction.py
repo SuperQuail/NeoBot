@@ -708,15 +708,16 @@ async def test_reasoning_never_enters_top_level_message_fields() -> None:
 
 def test_history_compaction_path_has_no_local_deadline() -> None:
     """压缩链路里没有 asyncio.wait_for：只认 provider 自己的超时。"""
-    from neobot_app.reply.orchestrator_parts import agent_prompt
+    from neobot_app.reply.orchestrator_parts import agent_history, agent_prompt
 
-    tree = ast.parse(Path(agent_prompt.__file__).read_text(encoding="utf-8"))
-    called = {
-        node.func.attr
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    }
-    assert "wait_for" not in called
+    for module in (agent_prompt, agent_history):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        called = {
+            node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        }
+        assert "wait_for" not in called
 
 
 # ── 普通模式（common）生成入口 ──────────────────────────────────────

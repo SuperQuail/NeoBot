@@ -1508,13 +1508,15 @@ def test_redacted_error_text_scrubs_sql_bind_parameters():
 
     raw = (
         "(sqlite3.OperationalError) no such table: messages [parameters: ("
-        "'{\"arguments\": {\"api_key\": \"model-secret\", "
-        "\"_delegate_context\": \"full-private-context\"}}'"
+        "'{\"arguments\": {\"api_key\": \"model secret value\", "
+        "\"_delegate_context\": \"full private context\"}}'"
         ")]"
     )
     out = _redacted_error_text(raw)
-    assert "model-secret" not in out
-    assert "full-private-context" not in out
+    assert "model secret value" not in out
+    assert "full private context" not in out
+    assert "secret value" not in out
+    assert "private context" not in out
     assert "<redacted>" in out
 
 

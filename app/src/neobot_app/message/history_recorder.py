@@ -36,6 +36,7 @@ from neobot_contracts.ports.history import SentRecord
 from neobot_contracts.time_context import now_utc
 
 from neobot_app.bot_accounts import primary_bot_account
+from neobot_app.utils.redaction import redacted_error_text
 from neobot_app.message.queue import NotificationEntry, SelfSentToolCall
 from neobot_app.message.self_sent import (
     build_self_sent_message,
@@ -386,7 +387,7 @@ class SentHistoryRecorder:
                 "发送记录未写入会话上下文",
                 origin=self._safe_origin(getattr(record, "origin", "")),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
 
     def record_action(self, action: SentAction) -> bool:
@@ -425,7 +426,7 @@ class SentHistoryRecorder:
                 tool=getattr(action, "tool", ""),
                 action=getattr(action, "action", ""),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
             return False
 
@@ -603,7 +604,7 @@ class SentHistoryRecorder:
                 "插件 note 未写入会话上下文",
                 origin=self._safe_origin(record.origin),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
 
     def _settings(self) -> Any:
@@ -734,7 +735,7 @@ class SentHistoryRecorder:
                 origin=self._safe_origin(origin),
                 message_id=message_id,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
 
     # ── 日志 ────────────────────────────────────────────────────
