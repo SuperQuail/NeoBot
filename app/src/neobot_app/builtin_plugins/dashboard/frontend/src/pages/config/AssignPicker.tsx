@@ -128,15 +128,22 @@ export default function AssignPicker({
     [ordered, source, deferredQuery],
   );
   // 固定分组：Magpie 供应商 / Magpie 路由组 / 原生模型库 / 原生生图 / 原生语音。
-  // 不再按「候选多不多」切换两套分组，避免同一用途的组名忽左忽右。
+  // 候选会按类型/名称排序，因此同一组名可能在排序结果中不连续；必须按组名全局
+  // 归并（保持首次出现的顺序），否则会生成重复的 section/React key，筛选更新时
+  // 还可能让旧分组残留。
   const groups = useMemo(() => {
     const result: Array<{ mode: 'source' | 'type'; label: string; items: Candidate[] }> = [];
+    const byLabel = new Map<string, { mode: 'source' | 'type'; label: string; items: Candidate[] }>();
     for (const model of visible) {
       const mode = 'type' as const;
       const label = candidateGroup(model);
-      const last = result.at(-1);
-      if (last && last.mode === mode && last.label === label) last.items.push(model);
-      else result.push({ mode, label, items: [model] });
+      let group = byLabel.get(label);
+      if (!group) {
+        group = { mode, label, items: [] };
+        byLabel.set(label, group);
+        result.push(group);
+      }
+      group.items.push(model);
     }
     return result;
   }, [visible]);

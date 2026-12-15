@@ -478,6 +478,11 @@ describe('AssignPanel 用途分配', () => {
     await waitFor(() => expect(within(pane).queryAllByText('本地配音模型')).toHaveLength(0));
     expect(within(pane).getByText('openai · 网关小模型')).toBeInTheDocument();
     expect(within(pane).queryAllByText('绘图模型')).toHaveLength(0);
+    const sectionLabels = within(pane)
+      .getAllByRole('region')
+      .map((node) => node.getAttribute('aria-label') || '');
+    expect(new Set(sectionLabels).size).toBe(sectionLabels.length);
+    expect(sectionLabels).not.toContain('原生模型库');
   });
 
   it('搜索按名称、模型 id 与供应商筛选候选，不再匹配的分组整体隐藏', async () => {
@@ -513,6 +518,34 @@ describe('AssignPanel 用途分配', () => {
     await user.clear(search);
     await user.type(search, '不存在的模型');
     expect(within(pane).getAllByText('没有匹配的模型，换个关键词或来源筛选试试。').length).toBeGreaterThan(0);
+  });
+
+  it('窗口重新聚焦时立即刷新 Magpie 目录并同步新增供应商模型', async () => {
+    mockStatus({ installed: true, running: true, version: '0.9.1' });
+    vi.mocked(api.magpieCatalog)
+      .mockResolvedValueOnce(ok({ models: [], error: '' }) as never)
+      .mockResolvedValue(
+        ok({
+          error: '',
+          models: [
+            {
+              id: 'deepseek/deepseek-flash',
+              name: 'DeepSeek Flash',
+              provider: 'deepseek',
+              context_window: 65536,
+            },
+          ],
+        }) as never,
+      );
+    render(<AssignPanel />);
+    await ready();
+    await waitFor(() => expect(api.magpieCatalog).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('deepseek · DeepSeek Flash')).not.toBeInTheDocument();
+
+    fireEvent.focus(window);
+
+    await waitFor(() => expect(api.magpieCatalog).toHaveBeenCalledTimes(2));
+    expect(await within(detail()).findByText('deepseek · DeepSeek Flash')).toBeInTheDocument();
   });
 
   it('一键把能匹配目录的原生模型原地转换为 Magpie 托管并保留引用名', async () => {

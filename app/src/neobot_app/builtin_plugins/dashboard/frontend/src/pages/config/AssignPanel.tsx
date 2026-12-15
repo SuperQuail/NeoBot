@@ -711,7 +711,10 @@ function AssignPanel() {
           size="sm"
           className="assignment-gateway-toggle"
           aria-expanded={gatewayOpen}
-          onClick={() => setGatewayOpen((value) => !value)}
+          onClick={() => {
+            setGatewayOpen((value) => !value);
+            void magpie.retryCatalog();
+          }}
         >
           <ServerCog size={15} aria-hidden="true" />
           Magpie

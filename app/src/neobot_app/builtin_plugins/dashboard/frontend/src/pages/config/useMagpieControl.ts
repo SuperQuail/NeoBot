@@ -65,6 +65,25 @@ export function useMagpieControl(enabled = true): MagpieControl {
     { enabled: enabled && !!status?.running, interval: POLL.magpieCatalog },
   );
 
+  // 在 Magpie 独立页新增供应商/模型后切回面板或让窗口重新获得焦点时立即同步目录，
+  // 不必等下一轮轮询；页面隐藏期间暂停额外请求。
+  useEffect(() => {
+    if (!enabled || !status?.running) return undefined;
+    const refresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void fetchQuery(QK.magpieCatalog, { force: true });
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [enabled, status?.running]);
+
   const [action, setAction] = useState('');
   const [actionError, setActionError] = useState('');
   const actionLock = useRef(false);

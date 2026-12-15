@@ -91,8 +91,8 @@ export const POLL = {
   /** Magpie 状态：5s 常驻；安装是后台下载，安装期间由页面加快到 750ms 以平滑展示进度条。 */
   magpie: 5_000,
   magpieBusy: 750,
-  /** Magpie 模型目录：30s（目录本身变化不频繁）。 */
-  magpieCatalog: 30_000,
+  /** Magpie 模型目录：5s（用户在 Magpie 页新增供应商/模型后能较快同步到候选）。 */
+  magpieCatalog: 5_000,
   /** 编辑类初次查询不直接轮询，后续由 useAutoRefresh 保护草稿。 */
   none: 0,
 } as const;
