@@ -13,6 +13,7 @@ vi.mock('../components/ui/ConfirmDialog', () => ({ confirmAction: vi.fn() }));
 vi.mock('../api/endpoints', () => ({
   api: {
     configModels: vi.fn(),
+    configReload: vi.fn(),
     modelsAssignmentsSave: vi.fn(),
     modelsLibrarySave: vi.fn(),
     magpieStatus: vi.fn(),
@@ -160,7 +161,8 @@ beforeEach(() => {
   clearQueries();
   vi.mocked(useAuthGate).mockReturnValue({ canManage: true, setupRequired: false, refresh: async () => {} });
   vi.mocked(api.configModels).mockResolvedValue(ok(structuredClone(PAYLOAD)));
-  vi.mocked(api.modelsAssignmentsSave).mockResolvedValue(ok({ revision: '00000000000000000000000000000011' }));
+    vi.mocked(api.modelsAssignmentsSave).mockResolvedValue(ok({ revision: '00000000000000000000000000000011' }));
+    vi.mocked(api.configReload).mockResolvedValue(ok({}));
   vi.mocked(confirmAction).mockResolvedValue(true);
   mockStatus();
   vi.mocked(api.magpieCatalog).mockResolvedValue(ok({ models: [], error: '' }) as never);
@@ -268,6 +270,7 @@ describe('AssignPanel 用途分配', () => {
     await waitFor(() =>
       expect(api.modelsAssignmentsSave).toHaveBeenCalledWith({
         revision: '00000000000000000000000000000010',
+        reload: true,
         assignments: {
           primary_chat_model: 'reason',
           agent_model_1: '',
@@ -277,7 +280,7 @@ describe('AssignPanel 用途分配', () => {
         },
       }),
     );
-    expect(await screen.findByText('已保存，待重载')).toBeInTheDocument();
+    expect(await screen.findByText('已保存并重载')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存分配' })).toBeDisabled();
   });
 
@@ -612,6 +615,7 @@ describe('AssignPanel 用途分配', () => {
         }),
       ),
     );
+    await waitFor(() => expect(api.configReload).toHaveBeenCalledTimes(1));
     expect(api.modelsLibrarySave).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
