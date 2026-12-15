@@ -11,7 +11,7 @@ covers:
   - app/src/neobot_app/config/chat_writer.py
   - app/src/neobot_app/config/hot_reload.py
   - app/src/neobot_app/config/loader/backup.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 7f213d7154ed
 ---
 

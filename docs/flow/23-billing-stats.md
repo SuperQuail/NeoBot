@@ -4,7 +4,7 @@ covers:
   - app/src/neobot_app/statistics/
   - app/src/neobot_app/observability/
   - app/src/neobot_app/cache/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: e13bb08a9b59
 ---
 

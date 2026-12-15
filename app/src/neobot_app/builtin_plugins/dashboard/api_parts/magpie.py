@@ -9,7 +9,6 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from ..security import is_loopback
 from ._common import _json_error, _json_ok
 
 
@@ -112,11 +111,8 @@ class MagpieMixin:
                 if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
                         or parsed.port != control.web_port or parsed.username is not None):
                     return _json_error("Magpie 管理入口不可用", status=503)
-                if not is_loopback(self.console.request_ip(request)) or urlsplit("//" + request.host).hostname not in {
-                    "127.0.0.1", "localhost", "::1"
-                }:
-                    return _json_error("远程管理请先通过本机隧道访问面板和 Magpie 端口", status=403)
-                return _json_ok(url=url)
+                prefix = str(getattr(self.console, "base_path", "") or "")
+                return _json_ok(url=f"{prefix}/magpie/")
             if operation == "cancel":
                 return _json_ok(await control.cancel())
             payload = await self._read_json(request)

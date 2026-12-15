@@ -4,7 +4,7 @@ covers:
   - app/src/neobot_app/credentials/
   - app/src/neobot_app/panel_auth.py
   - app/src/neobot_app/panel_web.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 48d233bcfaed
 ---
 

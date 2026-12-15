@@ -3,7 +3,7 @@ flow: 02c-event-pipeline
 covers:
   - app/src/neobot_app/runtime/event_pipeline.py
   - app/src/neobot_app/message/queue.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: f8787d555f56
 ---
 

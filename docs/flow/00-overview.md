@@ -7,7 +7,7 @@ covers:
   - app/src/neobot_app/reply/
   - app/src/neobot_app/message/
   - packages/adapter/src/neobot_adapter/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: e06b0e1c16c2
 ---
 

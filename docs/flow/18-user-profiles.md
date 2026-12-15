@@ -3,7 +3,7 @@ flow: 18-user-profiles
 covers:
   - app/src/neobot_app/user_profiles.py
   - app/src/neobot_app/favorability.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 6acd21dd1d59
 ---
 

@@ -14,7 +14,7 @@ covers:
   - app/src/neobot_app/runtime/instance_lease.py
   - app/src/neobot_app/runtime/local_control.py
   - app/src/neobot_app/runtime/connection_readiness.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: ca2c23e8140d
 ---
 

@@ -11,7 +11,7 @@ covers:
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/config.py
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/plugins.py
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/_common.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 85b354a38885
 ---
 

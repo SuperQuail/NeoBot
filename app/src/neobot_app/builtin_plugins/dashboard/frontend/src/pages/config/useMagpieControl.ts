@@ -188,8 +188,11 @@ export function useMagpieControl(enabled = true): MagpieControl {
         setActionError(result.error || '无法打开 Magpie 页面，请确认本机端口未被占用');
         return;
       }
-      const url = new URL(result.data.url);
-      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.username || url.password) {
+      const url = new URL(result.data.url, window.location.href);
+      if (
+        url.origin !== window.location.origin ||
+        !url.pathname.endsWith('/magpie/')
+      ) {
         opened.close();
         setActionError('Magpie 管理入口不可用');
         return;

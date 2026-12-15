@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/core/file_server.py
   - app/src/neobot_app/core/paths.py
   - app/src/neobot_app/image_pool.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 27f8a894145e
 ---
 

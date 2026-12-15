@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/audio/
   - app/src/neobot_app/analysis/
   - app/src/neobot_app/bilibili/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: e1109aa3b2e8
 ---
 
