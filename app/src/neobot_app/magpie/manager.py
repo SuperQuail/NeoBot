@@ -15,6 +15,7 @@ import httpx
 
 from . import releases
 from .credentials import MAGPIE_BASE_URL
+from .winjob import KillOnCloseJob
 
 #: 网关的调用方钥匙文件名（magpie ``internal/access``：``<配置目录>/caller-keys.json``）
 CALLER_KEYS_FILE = "caller-keys.json"
@@ -43,6 +44,7 @@ class MagpieManager:
         self._ready = False
         self._error = ""
         self._download_progress: dict[str, Any] | None = None
+        self._job: KillOnCloseJob | None = None
         self._enabled = self.root / "autostart"
 
     @property
@@ -220,6 +222,9 @@ class MagpieManager:
                 else:
                     self._ready = False
                     self._web_key = secrets.token_hex(32)
+                    if self._job is not None:
+                        self._job.close()
+                        self._job = None
                     try:
                         self._proc = await asyncio.create_subprocess_exec(
                             str(self.binary), "web", "--addr", f"127.0.0.1:{self.web_port}", "--no-open",
@@ -227,6 +232,7 @@ class MagpieManager:
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                         )
+                        self._attach_kill_job()
                         await self._wait_ready()
                         self._enabled.touch(mode=0o600)
                         self._ready = True
@@ -238,19 +244,36 @@ class MagpieManager:
                         self._error = "Magpie 启动失败，请检查版本、文件权限与端口"
         return await self.status()
 
+    def _attach_kill_job(self) -> None:
+        """Windows: 把子进程放进 KILL_ON_JOB_CLOSE Job，父进程退出时一并回收。"""
+        if self._proc is None or self._job is not None:
+            return
+        job = KillOnCloseJob()
+        if not job.create():
+            return
+        if not job.assign(getattr(self._proc, "pid", 0)):
+            job.close()
+            return
+        self._job = job
+
     async def _terminate(self) -> None:
         proc, self._proc = self._proc, None
         self._ready = False
         self._web_key = ""
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), 5)
-            except ProcessLookupError:
-                return
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
+        try:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), 5)
+                except ProcessLookupError:
+                    pass
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+        finally:
+            if self._job is not None:
+                self._job.close()
+                self._job = None
 
     async def stop(self) -> dict[str, Any]:
         async with self._lock:

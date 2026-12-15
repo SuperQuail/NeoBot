@@ -315,6 +315,55 @@ def test_start_rejects_gateway_as_web_port(tmp_path, mock_process_io):
     assert not (manager.root / "autostart").exists()
 
 
+class _FakeKillJob:
+    instances: list[_FakeKillJob] = []
+
+    def __init__(self) -> None:
+        self.created = False
+        self.assigned: list[int] = []
+        self.closed = False
+        _FakeKillJob.instances.append(self)
+
+    def create(self) -> bool:
+        self.created = True
+        return True
+
+    def assign(self, pid: int) -> bool:
+        self.assigned.append(pid)
+        return True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_start_assigns_child_to_kill_on_close_job(tmp_path, mock_http, mock_process_io, monkeypatch):
+    web_port = 12084
+    web_base = f"http://127.0.0.1:{web_port}/"
+    manager = MagpieManager(tmp_path, web_port=web_port)
+    _write_verified_binary(manager)
+    responses, _ = mock_http
+    responses[_HELLO] = httpx.Response(200, json={"name": "magpie"})
+    responses[web_base] = httpx.Response(401)
+    _, _, spawn = mock_process_io
+    process = _fake_process()
+    process.pid = 4321
+    spawn.side_effect = [process]
+    _FakeKillJob.instances.clear()
+    monkeypatch.setattr(manager_module, "KillOnCloseJob", _FakeKillJob)
+
+    async def exercise() -> None:
+        status = await manager.start()
+        assert status["running"] is True
+        job = _FakeKillJob.instances[-1]
+        assert job.created is True
+        assert job.assigned == [4321]
+        assert job.closed is False
+        await manager.stop()
+        assert job.closed is True
+
+    asyncio.run(exercise())
+
+
 def test_manager_start_close_restore_and_stop(tmp_path, mock_http, mock_process_io, monkeypatch):
     web_port = 12082
     web_base = f"http://127.0.0.1:{web_port}/"
