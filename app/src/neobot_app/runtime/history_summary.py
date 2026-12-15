@@ -16,6 +16,12 @@
 - 消息流总数 > 200 → ``compress_count = 总数 - 200``，最近 200 条永远是原文；
 - 消息流总数 ≤ 200 → **不触发**（没东西可压，也绝不牺牲最近 200 条的原文）。
 
+被压掉的那批消息用 ``verbose_tools=True`` 渲染（``agent_prompt._history_transcript``）：
+工具调用的**工具名 / 成败 / arguments / result** 与产生它的那轮 assistant **思考内容**
+（``SelfSentToolCall.reasoning``）都随 transcript 进总结，否则「Bot 当时查了什么、发过
+什么、为什么这么决定」在总结里无从还原。最近 200 条不进 transcript —— 它们的原文与
+工具细节原样留在 ``prompt/role_messages.py`` 重建出的角色消息里。
+
 ## 总结存在哪
 
 **纯内存**：进程内按 queue_key 保存，不落盘、无文件 —— 进程一退就没了（重启从零累积）。
@@ -81,9 +87,12 @@ COMPACTION_STATE_SKIPPED = "skipped"
 
 #: 附在共享 ``COMPACT_INSTRUCTIONS`` 之后的 rolling 说明（历史压缩唯一的一段自有规则）。
 #:
-#: 章节结构与标记全部沿用共享指令，这里只补两件共享指令不知道的事：
+#: 章节结构与标记全部沿用共享指令，这里只补三件共享指令不知道的事：
 #: 1. 这是**滚动**总结 —— 上一份总结要合并进来，不是追加；
-#: 2. 整个输出必须 ≤ target_chars（历史总结是跨管线长期携带的，必须封顶）。
+#: 2. 整个输出必须 ≤ target_chars（历史总结是跨管线长期携带的，必须封顶）；
+#: 3. transcript 里的工具调用行（``[工具调用] 名字 成功/失败 · 参数=… · 结果=… ·
+#:    思考=…``）与那轮 assistant 的思考**必须被折进总结**：那些消息压完就不再渲染，
+#:    总结是它们唯一的活口。
 HISTORY_SUMMARY_RULES = (
     "This is a ROLLING summary of a long chat session: the earlier messages have already "
     "been dropped from the context window and survive only through this summary. If a "
@@ -91,8 +100,15 @@ HISTORY_SUMMARY_RULES = (
     "restate it word for word) and keep the facts that still matter. Read the sections "
     "above as chat-oriented buckets: participants, topics and facts, decisions and "
     "outcomes, open threads, verbatim quotes. Keep every section heading in order and "
-    "write (none) when a section is empty. Output ONLY the summary (no preamble, no code "
-    "fences). The whole output MUST be <= {target_chars} characters."
+    "write (none) when a section is empty. "
+    "Tool calls appear as lines like "
+    "'[工具调用] name 成功/失败 · 参数=... · 结果=... · 思考=...': what the assistant "
+    "searched, read, wrote or sent, with the arguments and results that still matter, "
+    "plus the reasoning behind a decision, must be folded into the matching sections - "
+    "after this checkpoint those lines are gone and the summary is all that is left of "
+    "them. Drop only the noise (repeated identical calls, empty results). "
+    "Output ONLY the summary (no preamble, no code fences). The whole output MUST be "
+    "<= {target_chars} characters."
 )
 
 #: 超长时附在请求后面的收紧说明（重试一次用）。

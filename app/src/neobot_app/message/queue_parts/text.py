@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Callable
 from typing import Dict
 from typing import List
@@ -21,6 +22,45 @@ from .common import (
     SelfSentToolCall,
 )
 from .helpers import _poke_sub_type_text
+
+#: 历史总结 transcript 里工具调用细节的长度上限（仅在 ``verbose_tools`` 模式生效）。
+#:
+#: 总结的输入是「要被压掉的老消息」，参数/结果/思考都要看得见，但一条也不该无限长：
+#: 搜索页、文件正文能轻松到几十万字，原样塞进去只会烧掉压缩这一次调用的上下文。
+#: 默认回放（``to_text`` / diff / 增量编号串）**不**受这些上限影响 —— 那条路径只显示
+#: 工具名与成败，内容根本不出现。
+SUMMARY_TOOL_ARGS_MAX_CHARS = 1000
+SUMMARY_TOOL_RESULT_MAX_CHARS = 1500
+SUMMARY_REASONING_MAX_CHARS = 2000
+#: 截断标记（与 runtime/history_summary.py 的省略号同一形态）
+_TRUNCATION_MARK = "…"
+
+
+def _clip(value: object, limit: int) -> str:
+    """把一段文本压成单行并截到 ``limit`` 字符以内（含量化省略号，绝不超限）。"""
+    text = " ".join(str(value or "").split())
+    if limit <= 0 or len(text) <= limit:
+        return text
+    if limit == 1:
+        return text[:1]
+    return text[: limit - len(_TRUNCATION_MARK)].rstrip() + _TRUNCATION_MARK
+
+
+def _clip_json(payload: object, limit: int) -> str:
+    """dict/list 等结构化载荷 → 单行 JSON（超长截断）；已是字符串就按文本压。
+
+    键按字典序排序：同一条目在任何时刻渲染出的 transcript 都逐字节一致（方便比对
+    两次压缩的输入）；列表顺序保持原样。
+    """
+    if payload is None:
+        return ""
+    if isinstance(payload, str):
+        return _clip(payload, limit)
+    try:
+        dumped = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):  # 不可序列化的载荷：退回文本形态，绝不抛错
+        dumped = str(payload)
+    return _clip(dumped, limit)
 
 
 class _QueueTextMixin:
@@ -81,14 +121,33 @@ class _QueueTextMixin:
         )
 
     @staticmethod
-    def _tool_call_to_text(tool_call: SelfSentToolCall) -> str:
-        """非发送工具的 compact 历史行：只显示工具名与成败。
+    def _tool_call_to_text(tool_call: SelfSentToolCall, *, verbose: bool = False) -> str:
+        """工具调用的文本行。
 
-        参数与结果可能很长（搜索结果、文件内容），历史里回放它们既占上下文又容易
-        把模型带偏；完整数据留给存储/调试面板，聊天管线只保留可归因的最小信息。
+        ``verbose=False``（默认，聊天管线上的 ``to_text`` / diff / 增量编号串用）：
+        只显示工具名与成败 —— 参数与结果留在条目与存储里。
+
+        ``verbose=True``（**历史总结 transcript 专用**，见
+        ``agent_prompt._history_transcript``）：把这次的完整信息交给压缩模型 ——
+        工具名、是否成功、arguments、result（失败时含错误原因）以及产生它的那轮
+        assistant **思考内容**。这一批消息马上要被压成总结、随后不再渲染，细节
+        只能靠这条 transcript 进总结；每条按 ``SUMMARY_*_MAX_CHARS`` 限长。
         """
         status = "成功" if tool_call.ok else "失败"
-        return f"[工具调用] {tool_call.name} {status}"
+        line = f"[工具调用] {tool_call.name} {status}"
+        if not verbose:
+            return line
+        parts = [line]
+        arguments = _clip_json(dict(tool_call.arguments or {}), SUMMARY_TOOL_ARGS_MAX_CHARS)
+        if arguments:
+            parts.append(f"参数={arguments}")
+        result = _clip_json(dict(tool_call.result or {}), SUMMARY_TOOL_RESULT_MAX_CHARS)
+        if result:
+            parts.append(f"结果={result}")
+        reasoning = _clip(tool_call.reasoning, SUMMARY_REASONING_MAX_CHARS)
+        if reasoning:
+            parts.append(f"思考={reasoning}")
+        return " · ".join(parts)
 
     @staticmethod
     def _notification_to_text(notification: NotificationEntry) -> str:

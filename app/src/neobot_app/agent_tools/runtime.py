@@ -46,7 +46,13 @@ def result_json(value: Any) -> Any:
         if isinstance(error, dict):
             code = error.get("code", code)
             error = error.get("message", "Tool failed")
-        raise AgentToolError(str(code), str(error)[:4000], details=value.get("details"))
+        message = str(error)
+        # 结构化 hint 是对模型可执行的下一步；AgentToolError 只带 message，
+        # 所以要并进错误文案里，否则模型看不到（例如 not_utf8 的转码建议）。
+        hint = value.get("hint")
+        if hint and str(hint) not in message:
+            message = f"{message} — {hint}"
+        raise AgentToolError(str(code), message[:4000], details=value.get("details"))
     return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
 
 
@@ -94,7 +100,8 @@ class AgentToolRuntime:
             config=self.config,
         )
         self.state = StateTools(state_dir / "state", approve=self._approve_plan, max_goal_rounds=self.config.max_goal_rounds)
-        self.files = AgentFileTools(sandbox)
+        # 输出预算下传：文件工具自己按它自限，保证返回的结果一定过得了下面的闸门。
+        self.files = AgentFileTools(sandbox, max_output_bytes=self.config.max_output_bytes)
         self.processes = ProcessTools(self.workspace, completion_callback=self._notify)
         self.web = web_tools or WebTools(search_kwargs=web_search_config or {})
         self.free_web = free_web_tools

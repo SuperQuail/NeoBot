@@ -73,14 +73,11 @@ class TrustedMixin:
                     mode = values.pop("output_mode", "files_with_matches")
                     if mode not in {"content", "count", "files_with_matches"}:
                         raise AgentToolError("INVALID_ARGS", "Invalid output_mode")
-                if operation == "read":
-                    from neobot_app.runtime.sandbox_service import detect_file_type, MAX_BASE64_BYTES
-                    info = detect_file_type(path)
-                    if info["type"] in {"image", "binary"}:
-                        return _json({"ok": True, **info,
-                                      "note": "图片分析请使用 image_parse；发送请用 send_file/send_chat_file。"})
+                # Image/binary/directory routing lives in the shared file tool, so
+                # the native and legacy paths cannot drift apart.
                 result = await execute_file(operation, values)
                 if operation == "read" and result.get("code") == "not_utf8":
+                    from neobot_app.runtime.sandbox_service import MAX_BASE64_BYTES
                     with path.open("rb") as stream:
                         preview = stream.read(MAX_BASE64_BYTES)
                     return _json({"ok": True, "type": "unknown_binary", "size": path.stat().st_size,

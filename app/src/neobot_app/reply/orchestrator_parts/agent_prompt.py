@@ -520,9 +520,16 @@ class AgentPromptMixin:
     def _history_transcript(
         self, event: ReplyEvent, queue: Any, queue_key: str, entries: list
     ) -> str:
-        """把待压缩条目渲染成 transcript（同步、纯字符串操作，失败返回空串）。"""
+        """把待压缩条目渲染成 transcript（同步、纯字符串操作，失败返回空串）。
+
+        以 ``verbose_tools=True`` 渲染：这批条目马上要被压进总结、随后不再渲染，所以
+        工具调用的**工具名 / 成功失败 / arguments / result** 与那轮 assistant 的
+        **思考内容**都要跟着进总结（每条按 ``SUMMARY_*_MAX_CHARS`` 限长，见
+        ``message/queue_parts/text.py``）。最近 ``history_compaction_keep_messages``
+        （默认 200）条根本不在这批里 —— 它们的原文原样留在重建的角色消息里。
+        """
         try:
-            transcript = queue._entries_to_text(list(entries))
+            transcript = queue._entries_to_text(list(entries), verbose_tools=True)
         except Exception as exc:
             self._history_log(
                 "warning",

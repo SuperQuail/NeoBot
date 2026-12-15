@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 import pytest
 
@@ -66,12 +67,17 @@ async def test_utf8_long_line_pagination_and_complete_write(env):
         if result["next_offset"] is None:
             break
         args.update(offset=result["next_offset"], column=result["next_column"])
-    assert "".join(pages) == original
+    # Display is LF-normalized: the model never sees the on-disk CR bytes, and
+    # the result reports the original EOL instead.
+    assert "".join(pages) == original.replace("\r\n", "\n")
     assert result["totalLines"] == 3 and result["complete_observation"]
+    assert result["eol"] == "mixed" and result["eol_normalized"] is True
     empty = await call(tools, "write", {"file_path": "utf8.txt", "content": "", "expected_version": result["version"]})
     assert empty["ok"] and path.read_bytes() == b""
     read = await call(tools, "read", {"file_path": "utf8.txt"})
-    assert read["content"] == "" and read["lines"] == [] and read["totalLines"] == 0
+    assert read["content"] == "" and read["totalLines"] == 0
+    # Single payload: lines[] and content must never both be shipped.
+    assert "lines" not in read
 
 
 async def test_new_empty_file_and_strict_argument_types(env):
@@ -166,7 +172,9 @@ async def test_glob_files_only_anchor_basename_and_truncation(env):
     all_files = await call(tools, "glob", {"pattern": "**/*.txt"})
     assert len(all_files["paths"]) == 3 and not all_files["truncated"]
     anchored = await call(tools, "glob", {"pattern": "nested/*.txt"})
-    assert anchored["paths"] == [str(directory / "nested" / "b.txt")]
+    # Result paths are relative to the flow directory, so they can be fed back
+    # into read/write/edit without leaking host paths.
+    assert anchored["paths"] == ["nested/b.txt"]
     assert not (await call(tools, "glob", {"pattern": "../*"}))["ok"]
 
 
@@ -281,7 +289,7 @@ async def test_symlink_to_other_flow_denied(env):
         result = await call(tools, name, {"file_path": "link", "content": "bad", "old_string": "secret", "new_string": "bad"})
         assert result["code"] == "permission_denied"
     result = await call(tools, "glob", {"pattern": "*"})
-    assert str(directory / "link") not in result["paths"]
+    assert result["paths"] == [], result
     assert other.read_bytes() == b"secret"
 
 
@@ -375,3 +383,367 @@ async def test_excluded_workspace_keeps_traversal_and_shared_gate(excluded_env):
 
     assert traversal["code"] == "permission_denied", traversal
     assert tools.is_shared_write("write", {"file_path": str(workspace / "a.txt")}) is False
+
+
+# ── 读取载荷与输出预算（P0-1） ────────────────────────────────────────
+
+
+def _tab_crlf_lines(count: int = 2000) -> str:
+    return ("\t" * 8 + "x" * 22 + "\r\n") * count
+
+
+async def test_read_returns_one_payload_within_output_budget(env):
+    """一个 64 KB / 2000 行的 tab 缩进 CRLF 文件：不再返回 lines[]+content 双份。"""
+    _, tools, directory = env
+    payload = _tab_crlf_lines()
+    (directory / "big.txt").write_bytes(payload.encode("utf-8"))
+
+    result = await call(tools, "read", {"file_path": "big.txt"})
+
+    assert result["ok"], result
+    assert "lines" not in result and "content" in result
+    encoded = len(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+    assert encoded <= module.DEFAULT_MAX_OUTPUT_BYTES
+    baseline = len("\n".join(f"{i + 1:6}\t{line.rstrip()}"
+                            for i, line in enumerate(result["content"].split("\n"))).encode("utf-8"))
+    assert encoded <= 1.5 * baseline
+    assert result["content"] == payload.replace("\r\n", "\n")
+
+
+async def test_read_pages_self_limit_under_a_small_output_budget(env):
+    """小预算下每一页都必须过得了 runtime 的输出闸门，且分页仍能拼回全文。"""
+    service, _, directory = env
+    payload = _tab_crlf_lines()
+    (directory / "big.txt").write_bytes(payload.encode("utf-8"))
+    tools = AgentFileTools(service, max_output_bytes=4096)
+
+    args, pages, guard = {"file_path": "big.txt"}, [], 0
+    while True:
+        guard += 1
+        assert guard < 200, "pagination did not converge"
+        result = await call(tools, "read", args)
+        assert result["ok"], result
+        assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 4096
+        pages.append(result["content"])
+        if result["next_offset"] is None:
+            break
+        args.update(offset=result["next_offset"], column=result["next_column"])
+
+    assert "".join(pages) == payload.replace("\r\n", "\n")
+    assert result["complete_observation"] is True
+
+
+async def test_undeliverable_read_page_never_registers_an_observation(env, monkeypatch):
+    """读页交付不出去时不得登记观察，避免模型没看到内容却被标记为已读。"""
+    service, _, directory = env
+    path = directory / "huge.txt"
+    path.write_bytes(b"x" * 5000)
+    tools = AgentFileTools(service)
+    monkeypatch.setattr(tools, "max_output_bytes", 100)
+
+    result = await call(tools, "read", {"file_path": "huge.txt"})
+
+    assert result["code"] == "output_limit", result
+    assert tools._observation(("alice", "group:1", os.path.normcase(str(path)))) is None
+    assert (await call(tools, "write", {"file_path": "huge.txt", "content": "x"}))["code"] == "read_required"
+
+
+# ── 换行（EOL）语义（P0-2） ───────────────────────────────────────────
+
+
+async def test_crlf_file_accepts_lf_old_string_and_stays_crlf(env):
+    _, tools, directory = env
+    path = directory / "crlf.py"
+    path.write_bytes(b"def a():\r\n    return 1\r\n\r\ndef b():\r\n    return 2\r\n")
+    read = await call(tools, "read", {"file_path": "crlf.py"})
+
+    assert "\r" not in read["content"]
+    assert read["eol"] == "crlf" and read["eol_normalized"] is True
+
+    edit = await call(tools, "edit", {"file_path": "crlf.py",
+                                      "old_string": "def a():\n    return 1\n",
+                                      "new_string": "def a():\n    return 10\n"})
+
+    assert edit["ok"], edit
+    assert edit["eol"] == "crlf" and edit["eol_normalized"] is True
+    assert path.read_bytes() == b"def a():\r\n    return 10\r\n\r\ndef b():\r\n    return 2\r\n"
+
+
+async def test_write_keeps_the_existing_line_endings(env):
+    _, tools, directory = env
+    path = directory / "crlf.txt"
+    path.write_bytes(b"old\r\nline\r\n")
+    await call(tools, "read", {"file_path": "crlf.txt"})
+
+    result = await call(tools, "write", {"file_path": "crlf.txt", "content": "one\ntwo\n"})
+
+    assert result["ok"], result
+    assert result["eol"] == "crlf" and result["eol_normalized"] is True
+    assert path.read_bytes() == b"one\r\ntwo\r\n"
+
+
+async def test_mixed_eol_file_stays_byte_exact_and_reports_mixed(env):
+    _, tools, directory = env
+    path = directory / "mixed.txt"
+    path.write_bytes(b"one\r\ntwo\nthree\rfour\n")
+    read = await call(tools, "read", {"file_path": "mixed.txt"})
+
+    assert read["eol"] == "mixed" and read["eol_normalized"] is True and "eol_note" in read
+    # 逐字节精确（CR 也参与匹配）时才命中，且不还原、不批量改写行尾。
+    hit = await call(tools, "edit", {"file_path": "mixed.txt",
+                                     "old_string": "one\r\ntwo", "new_string": "ONE\r\nTWO"})
+    assert hit["ok"] and hit["eol"] == "mixed" and "eol_note" in hit, hit
+    assert path.read_bytes() == b"ONE\r\nTWO\nthree\rfour\n"
+    miss = await call(tools, "edit", {"file_path": "mixed.txt", "old_string": "three\nfour", "new_string": "x"})
+    assert miss["code"] == "no_match" and "mixed" in miss["hint"], miss
+    assert path.read_bytes() == b"ONE\r\nTWO\nthree\rfour\n"
+
+
+# ── 非 UTF-8 / 二进制闭环（P0-3） ────────────────────────────────────
+
+
+async def test_non_utf8_reports_actionable_not_utf8_for_read_edit_and_write(env):
+    _, tools, directory = env
+    path = directory / "latin.txt"
+    path.write_bytes("caf\u00e9 na\u00efve\n".encode("cp1252"))
+
+    for name, args in (("read", {}),
+                       ("edit", {"old_string": "caf", "new_string": "caf2"}),
+                       ("write", {"content": "x"})):
+        result = await call(tools, name, {"file_path": "latin.txt", **args})
+        assert result["code"] == "not_utf8", (name, result)
+        assert "hint" in result and "read" in result["hint"].lower()
+
+    assert path.read_bytes() == "caf\u00e9 na\u00efve\n".encode("cp1252")
+
+
+async def test_binary_and_image_reads_return_metadata_only(env):
+    _, tools, directory = env
+    (directory / "blob.bin").write_bytes(b"\x00\x01\x02hello\x00")
+    (directory / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+
+    binary = await call(tools, "read", {"file_path": "blob.bin"})
+    image = await call(tools, "read", {"file_path": "pic.png"})
+
+    assert binary["ok"] and binary["type"] == "binary" and binary["size"] == 9
+    assert "content" not in binary and binary["note"]
+    assert image["ok"] and image["type"] == "image" and image["format"] == "PNG"
+    assert "content" not in image
+    # 非文本读取不构成"已读"，不能被后续整文件覆盖利用。
+    assert (await call(tools, "write", {"file_path": "blob.bin", "content": "x"}))["code"] == "read_required"
+
+
+# ── 编辑回执 / 诊断 / 多段（P1-1、P1-2、P1-4） ───────────────────────
+
+
+async def test_edit_receipt_carries_numbered_diff_snippet(env):
+    _, tools, directory = env
+    path = directory / "receipt.py"
+    path.write_bytes(b"one\ntwo\nthree\nfour\nfive\nsix\nseven\n")
+    await call(tools, "read", {"file_path": "receipt.py"})
+
+    edit = await call(tools, "edit", {"file_path": "receipt.py", "old_string": "four", "new_string": "FOUR"})
+
+    assert edit["ok"], edit
+    assert edit["changed_lines"] == [{"start": 4, "end": 4}]
+    assert "+    4|FOUR" in edit["diff"]
+    assert "     3|three" in edit["diff"]
+    assert edit["match_mode"] == "exact" and edit["replacements"] == 1
+    assert path.read_bytes() == b"one\ntwo\nthree\nFOUR\nfive\nsix\nseven\n"
+
+
+async def test_large_replacement_diff_is_bounded(env):
+    _, tools, directory = env
+    path = directory / "big.txt"
+    path.write_bytes("".join(f"line{index}\n" for index in range(400)).encode("utf-8"))
+    await call(tools, "read", {"file_path": "big.txt"})
+    old = "".join(f"line{index}\n" for index in range(250))
+    new = "".join(f"LINE{index}\n" for index in range(250))
+
+    edit = await call(tools, "edit", {"file_path": "big.txt", "old_string": old, "new_string": new})
+
+    assert edit["ok"], edit
+    assert edit["diff_truncated"] is True
+    assert len(edit["diff"].split("\n")) <= module.DIFF_MAX_LINES
+    assert path.read_text(encoding="utf-8").startswith("LINE0\n")
+
+
+async def test_bulk_replace_all_applies_without_building_a_diff_map(env):
+    _, tools, directory = env
+    path = directory / "bulk.txt"
+    path.write_bytes(b"x\n" * 3000)
+    await call(tools, "read", {"file_path": "bulk.txt"})
+
+    edit = await call(tools, "edit", {"file_path": "bulk.txt", "old_string": "x", "new_string": "y",
+                                      "replace_all": True})
+
+    assert edit["ok"] and edit["replacements"] == 3000, edit
+    assert edit["diff_truncated"] is True and "diff" not in edit
+    assert path.read_bytes() == b"y\n" * 3000
+    # 小规模 replace_all 仍然给逐处 diff 片段。
+    small = directory / "small.txt"
+    small.write_bytes(b"x\nx\nx\n")
+    await call(tools, "read", {"file_path": "small.txt"})
+    receipt = await call(tools, "edit", {"file_path": "small.txt", "old_string": "x", "new_string": "y",
+                                        "replace_all": True})
+    assert receipt["replacements"] == 3 and receipt["changed_lines"] == [{"start": 1, "end": 3}]
+    assert "+    1|y" in receipt["diff"]
+
+
+async def test_no_match_names_candidate_lines_and_ambiguity_names_occurrences(env):
+    _, tools, directory = env
+    path = directory / "diag.py"
+    path.write_bytes(b"def a():\n    return 1\n\ndef b():\n    return 2\n")
+    await call(tools, "read", {"file_path": "diag.py"})
+
+    miss = await call(tools, "edit", {"file_path": "diag.py",
+                                      "old_string": "def b():\n    return 99\n", "new_string": "x"})
+
+    assert miss["code"] == "no_match"
+    assert '4: "def b():"' in miss["error"]
+    assert "hint" in miss
+    assert path.read_bytes() == b"def a():\n    return 1\n\ndef b():\n    return 2\n"
+
+    (directory / "dup.py").write_bytes(b"x = 1\ny = 2\nx = 1\n")
+    await call(tools, "read", {"file_path": "dup.py"})
+    ambiguous = await call(tools, "edit", {"file_path": "dup.py", "old_string": "x = 1", "new_string": "x = 9"})
+    assert ambiguous["code"] == "ambiguous_match"
+    assert "lines 1, 3" in ambiguous["error"], ambiguous
+
+
+async def test_whitespace_tolerance_matches_once_and_reports_mode(env):
+    _, tools, directory = env
+    path = directory / "indent.py"
+    path.write_bytes(b"def a():\n    return 1\n\ndef b():\n    return 2\n")
+    await call(tools, "read", {"file_path": "indent.py"})
+
+    edit = await call(tools, "edit", {"file_path": "indent.py",
+                                      "old_string": "def b():\n  return 2\n",
+                                      "new_string": "def b():\n    return 22\n"})
+
+    assert edit["ok"], edit
+    assert edit["match_mode"] == "trim"
+    assert path.read_bytes() == b"def a():\n    return 1\n\ndef b():\n    return 22\n"
+
+
+async def test_tolerant_match_keeps_the_matched_lines_line_endings(env):
+    """容错匹配只改内容，不顺手把命中行的行尾从 CRLF 改成 LF。"""
+    _, tools, directory = env
+    path = directory / "mixed_indent.txt"
+    path.write_bytes(b"a\r\n  value\r\n  other\r\nb\n")
+    await call(tools, "read", {"file_path": "mixed_indent.txt"})
+
+    edit = await call(tools, "edit", {"file_path": "mixed_indent.txt",
+                                      "old_string": "value\nother", "new_string": "VALUE\nOTHER"})
+
+    assert edit["ok"] and edit["match_mode"] == "trim", edit
+    # 命中末行的 CRLF 被保留（未被容器统一改写），其余字节原样不动。
+    assert path.read_bytes() == b"a\r\nVALUE\nOTHER\r\nb\n"
+
+
+async def test_tolerant_match_does_not_relax_uniqueness(env):
+    _, tools, directory = env
+    path = directory / "twice.py"
+    path.write_bytes(b"  value\n  value\n  value\n")
+    await call(tools, "read", {"file_path": "twice.py"})
+
+    result = await call(tools, "edit", {"file_path": "twice.py", "old_string": "value\nvalue", "new_string": "x"})
+
+    assert result["code"] == "ambiguous_match", result
+    assert path.read_bytes() == b"  value\n  value\n  value\n"
+
+
+async def test_multi_edit_applies_in_order_and_is_all_or_nothing(env):
+    _, tools, directory = env
+    path = directory / "multi.py"
+    path.write_bytes(b"alpha\nbeta\ngamma\ndelta\n")
+    await call(tools, "read", {"file_path": "multi.py"})
+
+    edit = await call(tools, "edit", {"file_path": "multi.py", "edits": [
+        {"old_string": "alpha", "new_string": "ALPHA"},
+        {"old_string": "gamma", "new_string": "GAMMA"},
+        {"old_string": "delta", "new_string": "DELTA"}]})
+
+    assert edit["ok"] and edit["replacements"] == 3, edit
+    assert edit["changed_lines"] == [{"start": 1, "end": 1}, {"start": 3, "end": 4}]
+    assert path.read_bytes() == b"ALPHA\nbeta\nGAMMA\nDELTA\n"
+    before = path.read_bytes()
+    broken = await call(tools, "edit", {"file_path": "multi.py", "edits": [
+        {"old_string": "beta", "new_string": "BETA"},
+        {"old_string": "missing", "new_string": "x"}]})
+    assert broken["code"] == "no_match"
+    assert path.read_bytes() == before
+    mixed = await call(tools, "edit", {"file_path": "multi.py", "old_string": "beta", "new_string": "B",
+                                       "edits": [{"old_string": "beta", "new_string": "B"}]})
+    assert mixed["code"] == "invalid_argument"
+
+
+async def test_edit_rejects_identical_and_unknown_arguments(env):
+    _, tools, directory = env
+    path = directory / "same.py"
+    path.write_bytes(b"value\n")
+    await call(tools, "read", {"file_path": "same.py"})
+
+    identical = await call(tools, "edit", {"file_path": "same.py", "old_string": "value", "new_string": "value"})
+    assert identical["code"] == "invalid_argument", identical
+    unknown = await call(tools, "edit", {"file_path": "same.py",
+                                         "edits": [{"old_string": "value", "new_string": "v", "extra": 1}]})
+    assert unknown["code"] == "invalid_argument"
+    assert path.read_bytes() == b"value\n"
+
+
+# ── 目录语义 / 越界偏移 / 结果路径（P2-1、P2-2、P2-4） ───────────────
+
+
+async def test_directory_read_and_offset_past_eof_are_explicit(env):
+    _, tools, directory = env
+    (directory / "sub").mkdir()
+    (directory / "lines.txt").write_bytes(b"a\nb\nc\n")
+
+    directory_read = await call(tools, "read", {"file_path": "sub"})
+    eof = await call(tools, "read", {"file_path": "lines.txt", "offset": 99})
+
+    assert directory_read["code"] == "is_directory" and "glob" in directory_read["hint"]
+    assert eof["code"] == "offset_beyond_eof" and "3 lines" in eof["error"]
+
+
+async def test_result_paths_stay_relative_to_the_flow_directory(env):
+    _, tools, directory = env
+    (directory / "sub").mkdir()
+    (directory / "sub" / "deep.txt").write_bytes(b"deep\n")
+
+    read = await call(tools, "read", {"file_path": "sub/deep.txt"})
+    globbed = await call(tools, "glob", {"pattern": "**/*.txt"})
+    grepped = await call(tools, "grep", {"pattern": "deep", "include": "*.txt"})
+    shared = await call(tools, "write", {"file_path": "shared:docs/note.md", "content": "shared"})
+
+    assert read["path"] == "sub/deep.txt"
+    assert globbed["paths"] == ["sub/deep.txt"] and globbed["root"] == "."
+    assert grepped["matches"][0]["path"] == "sub/deep.txt" and grepped["root"] == "."
+    # shared: 结果必须按 shared: 形式回填，绝对路径在 flow 解析里是被拒绝的。
+    assert shared["path"] == "shared:docs/note.md"
+    assert str(directory) not in json.dumps(globbed)
+
+
+# ── 搜索忽略规则（P1-3） ─────────────────────────────────────────────
+
+
+async def test_search_skips_dependency_dirs_and_root_gitignore(env):
+    _, tools, directory = env
+    (directory / "node_modules").mkdir()
+    (directory / "node_modules" / "fake.js").write_text("var x;", encoding="utf-8")
+    (directory / ".venv" / "lib").mkdir(parents=True)
+    (directory / ".venv" / "lib" / "dep.py").write_text("x = 1", encoding="utf-8")
+    (directory / "keep.py").write_text("keep = 1", encoding="utf-8")
+    (directory / "drop.log").write_text("log", encoding="utf-8")
+    (directory / "secret").mkdir()
+    (directory / "secret" / "hidden.py").write_text("hidden = 1", encoding="utf-8")
+    (directory / ".gitignore").write_text("*.log\nsecret/\n# comment\n", encoding="utf-8")
+
+    python_files = await call(tools, "glob", {"pattern": "**/*.py"})
+    logs = await call(tools, "glob", {"pattern": "**/*.log"})
+
+    assert python_files["paths"] == ["keep.py"], python_files["paths"]
+    assert logs["paths"] == []
+    assert python_files["ok"] and python_files["truncation_reasons"] == []
+

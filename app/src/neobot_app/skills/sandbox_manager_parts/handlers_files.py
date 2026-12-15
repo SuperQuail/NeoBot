@@ -21,63 +21,26 @@ async def _handle_read_file(self: SandboxManagerSkill, args: dict) -> str:
     if not rel_path:
         return _json({"ok": False, "error": "缺少 path"})
     try:
-        from neobot_app.runtime.sandbox_service import (
-            MAX_BASE64_BYTES,
-            detect_file_type,
-        )
+        from neobot_app.runtime.sandbox_service import MAX_BASE64_BYTES
 
         chat_flow_id = (args.get("chat_flow_id") or "").strip() or None
-        path = self._sandbox.resolve_read_path(rel_path, chat_flow_id)
-
-        info = detect_file_type(path)
-        ftype = info["type"]
-        fmt = info.get("format")
-        size = info["size"]
-
-        if ftype == "error":
-            return _json({"ok": False, "error": f"无法读取文件: {rel_path}"})
-
-        if ftype == "image":
-            return _json({
-                "ok": True,
-                "type": "image",
-                "format": fmt,
-                "size": size,
-                "note": (
-                    f"这是 {fmt} 图片文件（{size} 字节），内容不会直接以文本/base64 返回。"
-                    "请使用 image_parse 工具分析图片内容；发送图片请使用 send_file。"
-                ),
-            })
-
-        if ftype == "binary":
-            return _json({
-                "ok": True,
-                "type": "binary",
-                "format": fmt,
-                "size": size,
-                "note": (
-                    f"这是 {fmt} 二进制文件（{size} 字节），无法以文本读取。"
-                    "发送此文件请使用 send_chat_file；分析内容请委托 background_trigger__submit_problem。"
-                ),
-            })
-
         # UTF-8 is decoded from the COMPLETE bounded file, then paginated.
         # This correctly handles a multibyte character straddling the old 64KiB cut.
+        # Image/binary/directory routing lives in AgentFileTools so the legacy and
+        # native paths share one implementation (and one wording).
         result = await self._file_tools.execute_legacy(
             "read", {**args, "file_path": rel_path}, owner=self._file_owner, chat_flow_id=chat_flow_id)
-        if result.get("ok"):
+        if result.get("ok") or result.get("code") != "not_utf8":
             return _json(result)
         # Unknown binary is only a preview; never register it as a complete read.
+        path = self._sandbox.resolve_read_path(rel_path, chat_flow_id)
         with path.open("rb") as stream:
             preview = stream.read(MAX_BASE64_BYTES)
-        try:
-            preview.decode("utf-8")
-        except UnicodeDecodeError:
-            return _json({"ok": True, "type": "unknown_binary",
-                          "content_base64": base64.b64encode(preview).decode(),
-                          "size": size, "truncated": size > len(preview),
-                          "note": "二进制预览；发送文件请使用 send_chat_file。"})
-        return _json(result)
+        size = path.stat().st_size
+        return _json({"ok": True, "type": "unknown_binary",
+                      "content_base64": base64.b64encode(preview).decode(),
+                      "size": size, "truncated": size > len(preview),
+                      "note": "二进制预览；发送文件请使用 send_chat_file。"})
     except Exception as e:
         return _json({"ok": False, "error": str(e)})
 

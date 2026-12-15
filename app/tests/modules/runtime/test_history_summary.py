@@ -429,3 +429,34 @@ def test_max_message_id_reads_entry_messages() -> None:
     ]
     assert max_message_id(entries) == 9
     assert max_message_id([]) is None
+
+
+# ── 工具调用与思考：规则要求折进总结 ────────────────────────────────
+
+
+def test_summary_rules_require_folding_tool_calls_and_reasoning() -> None:
+    """rolling 规则要把 transcript 里的工具调用行（参数/结果/思考）折进总结。
+
+    压完就不再渲染，总结是那批消息唯一的活口：规则里必须点名工具调用行的形态与
+    「必须折进来」，否则模型会把它们当噪声丢掉。
+    """
+    rules = history_summary.HISTORY_SUMMARY_RULES
+    assert "[工具调用]" in rules
+    assert "参数" in rules and "结果" in rules and "思考" in rules
+    assert "{target_chars}" in rules  # 预算占位符仍在（由 summarize_history_attempt 填充）
+
+
+@pytest.mark.asyncio
+async def test_summary_request_carries_tool_call_transcript() -> None:
+    """工具调用 transcript 原样进压缩请求，且规则段落同时在场。"""
+    provider = _Provider({"role": "assistant", "content": "## Key Technical Concepts\n- 查了天气"})
+    transcript = (
+        "[工具调用] web_search 成功 · 参数={\"query\": \"天气\"} · "
+        "结果={\"ok\": true} · 思考=先查天气再决定"
+    )
+    await summarize_history(provider, transcript=transcript, target_chars=4000)
+
+    prompt = provider.calls[0][-1]["content"]
+    assert transcript in prompt
+    assert "[工具调用]" in prompt
+    assert "4000" in prompt

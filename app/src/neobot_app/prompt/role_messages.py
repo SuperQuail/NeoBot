@@ -15,6 +15,13 @@
 assistant.tool_calls + tool 成功回执，模型能看到「自己发过哪张图/语音/长回复」以及
 当时的参数与产物索引；元数据随队列条目一起裁剪，不会留下没有聊天记录的孤儿工具上下文。
 
+**工具调用的参数/结果/思考一律原样回放**(见 _render_tool_call_history):
+非发送工具（web_search / read_file / 技能加载…）同样回放**完整**的 arguments 与
+result，不再裁剪成「工具名 + 成败」—— 最近 ``history_compaction_keep_messages``
+（默认 200）条历史是原文保留区，只有被历史总结覆盖的更早消息才会进压缩。产生这次
+调用的那一轮 assistant 思考写在 assistant 消息的 ``extensions["reasoning"]``（内部
+载体，绝不进协议顶层字段；回放落点由 provider 能力声明决定）。
+
 **没有元数据的 assistant 正文统一改写为 send_reply 工具调用**(见 _as_send_reply_tool_history):
 历史里 assistant 只带正文，等于用例子教模型不用工具也能说话；现在每条历史发言换成
 assistant.tool_calls(send_reply) + 同 id 的 tool 回执，正文仍在 arguments 里。
@@ -202,7 +209,23 @@ def _as_send_reply_tool_history(messages: list[dict[str, Any]]) -> list[dict[str
     return converted
 
 
-def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index: int) -> list[dict[str, Any]]:
+def _reasoning_extensions(reasoning: Any) -> dict[str, Any]:
+    """队列条目里的思考内容 → 消息的**内部载体** ``extensions``。
+
+    绝不写进消息顶层（``reasoning_content`` / ``thinking`` 之类的键会让 OpenAI 兼容
+    端点直接 400）：统一走 ``extensions["reasoning"]`` 这个中立载体，下一轮要不要
+    回放、落到哪个字段，由 provider 能力声明决定（见 ``neobot_chat.reasoning_replay``）。
+    没有思考就返回空 dict（不产生空壳字段）。
+    """
+    text = str(reasoning or "").strip()
+    if not text:
+        return {}
+    return {"reasoning": {"text": text}}
+
+
+def _render_self_sent_tool_history(
+    tool_call: Any, *, msg_id: int | None, index: int
+) -> list[dict[str, Any]]:
     """把带工具元数据的 self-sent 消息重建为 assistant.tool_calls + tool 回执。
 
     这些条目由发送层在真实发出后写入（send_reply 的图片/文字、speak、
@@ -211,26 +234,33 @@ def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index:
 
     call_id 用消息 id（负数合成 id，天然唯一且稳定）：同一队列快照在任意时刻
     重建都得到同样的字节，不破坏前缀缓存。
+
+    本轮 assistant 的思考内容写进 assistant 消息的 ``extensions["reasoning"]``
+    （内部载体，不进协议顶层字段），保证管线重建后思考仍在这条历史里。
     """
     name = str(getattr(tool_call, "name", "") or "send_reply")
     arguments = dict(getattr(tool_call, "arguments", None) or {})
     result = dict(getattr(tool_call, "result", None) or {"ok": True})
     call_id = str(getattr(tool_call, "call_id", "") or "") or f"history_{msg_id if msg_id is not None else index}"
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+        ],
+    }
+    extensions = _reasoning_extensions(getattr(tool_call, "reasoning", ""))
+    if extensions:
+        assistant["extensions"] = extensions
     return [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": json.dumps(arguments, ensure_ascii=False),
-                    },
-                }
-            ],
-        },
+        assistant,
         {
             "role": "tool",
             "tool_call_id": call_id,
@@ -240,32 +270,47 @@ def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index:
     ]
 
 
-def _render_compact_tool_history(tool_call: Any, *, index: int) -> list[dict[str, Any]]:
-    """非发送工具调用的 compact 重建：只留工具名与成败，不回放参数/结果。
+def _render_tool_call_history(tool_call: Any, *, index: int) -> list[dict[str, Any]]:
+    """非发送工具调用（``TOOL_CALL`` 条目）的重建：**完整**参数/结果 + 思考。
 
-    参数/结果完整保存在队列条目与存储里，供调试面板/审计使用；聊天管线里回放
-    它们既占上下文也容易把模型带偏（搜索结果、文件内容与当前对话无关）。
+    与 self-sent 条目一样按原样回放：最近 ``history_compaction_keep_messages``（默认
+    200）条以内的历史一律保留原文，只有被总结覆盖的更早消息才会进压缩。因此这里
+    不再做「只留工具名 + 成败」的裁剪 —— 那样会让最近窗口里的工具调用丢失全部
+    参数与结果，而它们恰恰仍在模型的上下文里、正是判断「这个工具调过没、参数是
+    什么」的依据。
+
+    思考同样写进 ``extensions["reasoning"]``（内部载体）；``ok`` 通过 result 的
+    ``ok`` 字段体现（成功/失败都可判）。
     """
     name = str(getattr(tool_call, "name", "") or "tool")
     ok = bool(getattr(tool_call, "ok", True))
+    arguments = dict(getattr(tool_call, "arguments", None) or {})
+    result = dict(getattr(tool_call, "result", None) or {"ok": ok})
     call_id = str(getattr(tool_call, "call_id", "") or "") or f"history_tool_{index}"
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+        ],
+    }
+    extensions = _reasoning_extensions(getattr(tool_call, "reasoning", ""))
+    if extensions:
+        assistant["extensions"] = extensions
     return [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": "{}"},
-                }
-            ],
-        },
+        assistant,
         {
             "role": "tool",
             "tool_call_id": call_id,
             "name": name,
-            "content": json.dumps({"ok": ok}, ensure_ascii=False),
+            "content": json.dumps(result, ensure_ascii=False),
         },
     ]
 
@@ -495,8 +540,8 @@ def _build_from_entries(
             if text:
                 messages.append(_user_message(text))
         elif entry.kind == QueueEntryType.TOOL_CALL and entry.tool_call is not None:
-            # 非发送工具调用：compact 的 assistant.tool_calls + tool 回执
-            messages.extend(_render_compact_tool_history(entry.tool_call, index=i))
+            # 非发送工具调用：完整的 assistant.tool_calls + tool 回执（参数/结果/思考）
+            messages.extend(_render_tool_call_history(entry.tool_call, index=i))
 
         if (
             last_reply_message_id is not None

@@ -177,6 +177,15 @@ class AgentAgnoTurnMixin:
         # magpie 网关自己记账（含缓存命中），NeoBot 从这里起不再重复记录。
         magpie_provider = is_magpie_provider(self._provider)
 
+        # ── 本轮开始前的队列条目身份 ──
+        # 本轮的工具调用 / 自身发言在工具执行期间就入队了，而模型思考要等本 run 结束
+        # 才拿到（Agno 把 ``reasoning_content`` 放在 assistant 消息上）。这里记下
+        # 「跑之前队列里已经有什么」，跑完据此把思考回填到**本轮新增**的条目上
+        # （见 ``_attach_turn_reasoning``）。
+        queue_reasoning_before = self._reasoning_identity_snapshot(
+            queue, queue_copy, queue_key
+        )
+
         async def observe(request: list[dict], response: dict) -> None:
             # 视觉职责只在本文件里：构建 vision_context + 切换 native_vision_active，
             # 请求里的图片不再做扫描式表情确认（确认归 emoji 工具自身）。
@@ -290,6 +299,17 @@ class AgentAgnoTurnMixin:
         commit_reviews = getattr(reply_toolset.executor, "commit_emoji_reviews", None)
         if callable(commit_reviews):
             commit_reviews()
+        # ── 本轮 assistant 的思考落进会话历史 ──
+        # 思考跟着本轮新入队的工具调用 / 自身发言一起进队列，管线重建后
+        # role_messages 能把它还原成 ``extensions.reasoning``，4 小时静默压缩的
+        # transcript 也能读到它（见 message/queue_parts/text.py 的 verbose 渲染）。
+        self._attach_turn_reasoning(
+            queue,
+            queue_copy,
+            queue_key,
+            reasoning=self._turn_reasoning(new_messages, result),
+            known_identities=queue_reasoning_before,
+        )
         messages.extend(new_messages)
         # 水位线推进到「本轮发过的 + Agno 刚产出的」末尾：这些都已经在 session 里，
         # 下一轮只发之后新增的部分（提醒块、新消息、图片附录…）。
@@ -327,3 +347,93 @@ class AgentAgnoTurnMixin:
         if state.cancelled or event.state == ReplyState.CANCELLED:
             return "cancelled", native_vision_active, names, result.raw_response
         return "vision_lost" if vision_lost else "continue", native_vision_active, names, result.raw_response
+
+    # ── 模型思考（reason content）进历史 ────────────────────────────
+
+    @staticmethod
+    def _reasoning_identity_snapshot(
+        queue: MessageQueue, queue_copy: MessageQueue, queue_key: str
+    ) -> set[str]:
+        """本轮开始前两个队列的条目身份快照（去重成一份）。
+
+        认不出的队列（测试替身）视为空快照：不认识的条目一个都不改。
+        """
+        known: set[str] = set()
+        for candidate in (queue, queue_copy):
+            entries = getattr(candidate, "entry_identities", None)
+            if not callable(entries):
+                continue
+            try:
+                known.update(entries(queue_key) or ())
+            except Exception:  # 替身队列读不出身份：当作没有快照
+                continue
+        return known
+
+    @staticmethod
+    def _turn_reasoning(new_messages: list[dict], result: Any) -> str:
+        """本轮新产出消息里的思考文本（reason content），没有就返回空串。
+
+        取 ``extensions`` 的中立载体（``extensions["reasoning"]``）或 provider 自己的
+        命名空间（DeepSeek 的 ``reasoning_content`` / Anthropic 的 ``thinking``）——
+        统一走 ``neobot_chat.reasoning_replay.extract_reasoning``，不在这里另立一套键名。
+        先看本轮新产出的 assistant 消息，缺失时回退到原始响应。
+        """
+        from neobot_chat.reasoning_replay import extract_reasoning
+
+        def first(messages: list[dict]) -> str:
+            for message in messages:
+                if str(message.get("role") or "") != "assistant":
+                    continue
+                text, _redacted = extract_reasoning(message.get("extensions"))
+                if text:
+                    return str(text)
+            return ""
+
+        found = first(list(new_messages or ()))
+        if found:
+            return found
+        response = getattr(result, "raw_response", None)
+        if isinstance(response, dict) and isinstance(response.get("extensions"), dict):
+            text, _redacted = extract_reasoning(response.get("extensions"))
+            if text:
+                return str(text)
+        return ""
+
+    def _attach_turn_reasoning(
+        self,
+        queue: Any,
+        queue_copy: Any,
+        queue_key: str,
+        *,
+        reasoning: str,
+        known_identities: set[str] | None = None,
+    ) -> int:
+        """把本轮思考写进本轮新入队的工具调用 / 自身发言条目（返回附着条数）。
+
+        思考只在**进程内队列**里：与历史总结一样不落盘（重启即丢），但管线因寿命
+        耗尽 / 挂起恢复 / 静默销毁而重建时仍在——角色消息重建与压缩 transcript 都
+        读得到。写失败只记日志：思考丢了不该影响回复本身。
+        """
+        text = str(reasoning or "").strip()
+        if not text:
+            return 0
+        attached = 0
+        for candidate in (queue, queue_copy):
+            attach = getattr(candidate, "attach_turn_reasoning", None)
+            if not callable(attach):
+                continue
+            try:
+                attached += int(
+                    attach(queue_key, text, known_identities=known_identities or ())
+                    or 0
+                )
+            except Exception as exc:  # 兜底：思考入历史失败不影响回复
+                logger = getattr(self, "_logger", None)
+                if logger is not None:
+                    logger.warning(
+                        "模型思考未写入会话上下文",
+                        queue_key=queue_key,
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                    )
+        return attached

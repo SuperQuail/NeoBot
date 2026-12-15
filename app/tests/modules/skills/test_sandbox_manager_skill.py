@@ -340,6 +340,24 @@ async def test_read_file_empty_file_returns_empty(make_sandbox):
     assert result["size"] == 0
 
 
+async def test_read_file_non_utf8_returns_preview_and_directory_is_explicit(make_sandbox):
+    """非 UTF-8 走 base64 预览；目录读取给结构化原因，不再各自维护一套分流文案。"""
+    sandbox = make_sandbox()
+    skill = _make_skill(sandbox)
+    latin = "caf\u00e9\n".encode("cp1252")
+    await sandbox.write_file(sandbox.resolve_path("latin.txt", "g1"), latin)
+    (sandbox.get_temp_dir("g1") / "folder").mkdir(parents=True, exist_ok=True)
+
+    preview = _json_result(await skill.execute("read_file", {"path": "latin.txt", "chat_flow_id": "g1"}))
+    directory = _json_result(await skill.execute("read_file", {"path": "folder", "chat_flow_id": "g1"}))
+
+    assert preview["ok"] is True and preview["type"] == "unknown_binary"
+    assert base64.b64decode(preview["content_base64"]) == latin
+    assert preview["truncated"] is False and preview["size"] == len(latin)
+    assert directory["ok"] is False and directory["code"] == "is_directory"
+    assert "glob" in directory["hint"]
+
+
 async def test_write_file_ok_and_pipeline_key_fallback(make_sandbox):
     """正常路径：write_file 写入临时目录，chat_flow_id 缺省时可回退使用 pipeline_key。"""
     sandbox = make_sandbox()

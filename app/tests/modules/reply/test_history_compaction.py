@@ -13,7 +13,9 @@
 4. **不落盘**：总结只存在进程内存里，重启（新建 store / 新建实例）即丢；
 5. **滚动更新**：不重启时每次压缩都带上内存里的旧总结一起再压；
 6. **失败不丢消息**：上游超时标 ``timeout``、一般失败标 ``failed``，旧总结与全部
-   未覆盖消息（含淘汰缓冲）一律保留。
+   未覆盖消息（含淘汰缓冲）一律保留；
+7. **工具调用与思考**：被压掉的老消息里，工具调用的参数/结果与那轮 assistant 的
+   思考内容都进 transcript（随后进总结）；最近 200 条的重建结果**逐字节不变**。
 """
 
 from __future__ import annotations
@@ -26,7 +28,8 @@ from types import SimpleNamespace
 from neobot_adapter.model.basic import PostMessageMessagesender
 from neobot_adapter.model.message import GroupMessage, MessageSegment
 from neobot_app.config.schemas.bot import BotConfig
-from neobot_app.message.queue import MessageQueue
+from neobot_app.message.queue import MessageQueue, QueueEntryType, SelfSentToolCall
+from neobot_app.prompt.role_messages import build_role_messages
 from neobot_app.reply.event import ReplyEvent, ReplyState
 from neobot_app.reply.orchestrator_parts.agent_pipeline import AgentPipelineMixin
 from neobot_app.reply.orchestrator_parts.agent_prompt import AgentPromptMixin
@@ -190,6 +193,90 @@ def _queue(count: int, *, max_size: int = 200, start: int = 1) -> MessageQueue:
             occurred_at=1_700_000_000,
         )
     return queue
+
+
+#: 混合队列里的 Bot 账号（自身发言要能认成 assistant 才能重建工具历史）
+BOT_QQ = 10001
+
+
+def _bot_message(message_id: int, text: str) -> GroupMessage:
+    return GroupMessage(
+        message_id=message_id,
+        user_id=BOT_QQ,
+        group_id=int(QUEUE_KEY),
+        sender=PostMessageMessagesender(user_id=BOT_QQ, nickname="Bot"),
+        message=[MessageSegment(type="text", data={"text": text})],
+        raw_message=text,
+    )
+
+
+def _mixed_queue(*, old: int = 120, recent: int = 200, max_size: int = 100) -> MessageQueue:
+    """混合消息流：普通消息 + 非发送工具调用 + 自身发言，每条都带唯一标记。
+
+    - 最早 ``old`` 条带 ``old-`` 标记（会被压进总结）：其中既有 ``TOOL_CALL`` 条目
+      （参数 / 结果 / 思考），也有带工具元数据的自身发言（send_reply + 思考）；
+    - 之后 ``recent`` 条带 ``new-`` 标记（最近 200 条，必须原样保留）。
+
+    ``max_size`` 小于总权重，所以最早的条目会被挤进**淘汰缓冲** —— 压缩候选同时
+    来自缓冲与窗口。
+    """
+    queue = MessageQueue(
+        max_size=max_size,
+        timestamp_interval_seconds=3600,
+        bot_account=BOT_QQ,
+    )
+    counter = 0
+    for batch, tag in ((old, "old"), (recent, "new")):
+        for _ in range(batch):
+            counter += 1
+            slot = counter % 3
+            at = 1_700_000_000 + counter
+            if slot == 0:
+                queue.push_tool_call(
+                    QUEUE_KEY,
+                    SelfSentToolCall(
+                        name="web_search",
+                        arguments={"query": f"{tag}-arg-{counter}"},
+                        result={"ok": True, "value": f"{tag}-result-{counter}"},
+                        ok=True,
+                        compact=True,
+                        call_id=f"call-{tag}-{counter}",
+                        reasoning=f"{tag}-think-{counter}",
+                    ),
+                    occurred_at=at,
+                )
+            elif slot == 1:
+                queue.push(
+                    QUEUE_KEY,
+                    _bot_message(-counter, f"{tag}-say-{counter}"),
+                    tool_call=SelfSentToolCall(
+                        name="send_reply",
+                        arguments={"text": f"{tag}-say-{counter}"},
+                        result={"ok": True, "message_id": str(counter)},
+                        ok=True,
+                        call_id=f"say-{tag}-{counter}",
+                        reasoning=f"{tag}-say-think-{counter}",
+                    ),
+                    occurred_at=at,
+                )
+            else:
+                queue.push(
+                    QUEUE_KEY,
+                    _group_message(counter, f"{tag}-msg-{counter}"),
+                    occurred_at=at,
+                )
+    return queue
+
+
+def _ordered_entries(queue: MessageQueue) -> list:
+    """该会话全量条目（淘汰缓冲 + 队列窗口，最旧在前），不含时间戳条目。"""
+    ordered = [*queue.pending_evicted_entries(QUEUE_KEY), *queue.entries(QUEUE_KEY)]
+    return [entry for entry in ordered if entry.kind != QueueEntryType.TIMESTAMP]
+
+
+def _rebuilt(view: MessageQueue) -> list[dict]:
+    """渲染视图的角色消息重建（与生产同一条 ``build_role_messages``）。"""
+    return build_role_messages(view, QUEUE_KEY, bot_account=BOT_QQ)
 
 
 def _push(queue: MessageQueue, first_id: int, count: int) -> None:
@@ -743,6 +830,186 @@ async def test_keep_messages_is_configurable() -> None:
     assert record.covered_count == 210
     await _prepare(stub, queue)
     assert _rendered_ids(stub) == list(range(211, 261))
+
+
+# ── 工具调用（arguments/results）与思考内容进总结、最近 200 条原样保留 ──
+
+
+async def test_compaction_transcript_carries_old_tool_calls_and_reasoning() -> None:
+    """>200 条混合消息：总结输入含老工具调用的参数/结果与思考，最近 200 条一条不进。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _mixed_queue(old=120, recent=200)
+
+    started = stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    assert started is True
+    await _drain(stub)
+
+    record = store.load(QUEUE_KEY)
+    assert record is not None
+    assert record.covered_count == 120  # 320 - 200
+
+    transcript = provider.transcripts
+    # 非发送工具调用的完整信息（工具名 + 参数 + 结果 + 思考）都在总结输入里
+    assert "[工具调用] web_search 成功" in transcript
+    for counter in (3, 6, 9, 120):
+        assert f"old-arg-{counter}" in transcript
+        assert f"old-result-{counter}" in transcript
+        assert f"old-think-{counter}" in transcript
+    # 自身发言（send_reply）的正文、参数与思考同样进总结
+    for counter in (1, 4, 7, 118):
+        assert f"old-say-{counter}" in transcript
+        assert f"old-say-think-{counter}" in transcript
+    assert "[工具调用] send_reply 成功" in transcript
+    # 普通老消息照常可见
+    assert "old-msg-2" in transcript
+
+    # 最近 200 条（第 121..320 条）的任何内容都不在压缩输入里
+    for counter in range(121, 321):
+        tag = f"{counter}"
+        assert f"new-arg-{tag}" not in transcript
+        assert f"new-result-{tag}" not in transcript
+        assert f"new-think-{tag}" not in transcript
+        assert f"new-say-{tag}" not in transcript
+        assert f"new-say-think-{tag}" not in transcript
+        assert f"new-msg-{tag}" not in transcript
+
+
+async def test_recent_200_messages_rebuild_byte_identical_after_compaction() -> None:
+    """压缩只作用于最早那批：最近 200 条的重建结果（含工具调用/思考）逐字节不变。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _mixed_queue(old=120, recent=200)
+
+    # 压缩前先把「最新 200 条」的角色消息重建出来当基准
+    ordered = _ordered_entries(queue)
+    recent_entries = ordered[-KEEP:]
+    recent_identities = [queue.entry_identity(entry) for entry in recent_entries]
+    recent_before = _rebuilt(queue.view_with_entries(QUEUE_KEY, recent_entries))
+    # 思考已经在重建结果里（内部载体 extensions，不在协议顶层字段）
+    assert any(
+        (message.get("extensions") or {}).get("reasoning", {}).get("text", "").startswith("new-")
+        for message in recent_before
+    )
+    assert not any("reasoning_content" in message for message in recent_before)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    # 渲染视图里剩下的正是最近 200 条，顺序与身份完全一致
+    await _prepare(stub, queue)
+    assert stub.render_queue is not None
+    rendered = [
+        entry
+        for entry in stub.render_queue.entries(QUEUE_KEY)
+        if entry.kind != QueueEntryType.TIMESTAMP
+    ]
+    assert [stub.render_queue.entry_identity(entry) for entry in rendered] == recent_identities
+
+    # 逐字节一致：工具调用的参数/结果与思考一个字都没改
+    assert _rebuilt(stub.render_queue) == recent_before
+
+
+async def test_compaction_transcript_clips_oversized_tool_payloads() -> None:
+    """老消息里的超长参数/结果/思考在总结输入里被限长（换回压缩可用的大小）。"""
+    provider = _Provider()
+    store = HistorySummaryStore()
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _queue(KEEP + 1, max_size=KEEP + 1)
+    # 最早那一条换成超长工具调用（只有它会被压）
+    queue.clear(QUEUE_KEY)
+    queue.push_tool_call(
+        QUEUE_KEY,
+        SelfSentToolCall(
+            name="read_file",
+            arguments={"path": "p" * 20_000},
+            result={"ok": True, "value": "r" * 20_000},
+            ok=True,
+            compact=True,
+            call_id="call_big",
+            reasoning="思" * 20_000,
+        ),
+        occurred_at=1_700_000_000,
+    )
+    _push(queue, 1, KEEP)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+
+    transcript = provider.transcripts
+    assert "[工具调用] read_file 成功" in transcript
+    assert "…" in transcript  # 被截断而不是原样塞进去
+    assert len(transcript) < 10_000
+
+
+async def test_rolling_compaction_carries_previous_summary_and_new_old_tool_detail() -> None:
+    """第二次压缩：请求里既有旧总结，也有这一批老工具调用的参数/结果/思考。"""
+    store = HistorySummaryStore()
+    provider = _Provider(content=OLD_SUMMARY)
+    stub = _Stub(provider=provider, store=store, config=_config())
+    queue = _mixed_queue(old=120, recent=200, max_size=100)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+    assert store.load(QUEUE_KEY) is not None
+
+    # 再来 30 条：上一批最近 200 里最旧的 30 条被挤出窗口、变成新的「老消息」
+    for offset in range(30):
+        counter = 320 + offset + 1
+        queue.push(
+            QUEUE_KEY,
+            _group_message(counter, f"fresh-msg-{counter}"),
+            occurred_at=1_700_000_500 + offset,
+        )
+
+    provider.calls.clear()
+    provider.content = NEW_SUMMARY
+    assert stub._schedule_history_compaction(_event(), queue, QUEUE_KEY) is True
+    await _drain(stub)
+
+    transcript = provider.transcripts
+    assert OLD_SUMMARY in transcript  # 滚动：旧总结进本次请求
+    # 新一批被压掉的老消息里含工具调用与思考（第 121..150 条）
+    for counter in (123, 126):
+        assert f"new-arg-{counter}" in transcript
+        assert f"new-result-{counter}" in transcript
+        assert f"new-think-{counter}" in transcript
+    # 已经压过的更老内容不重复压
+    for counter in (3, 6):
+        assert f"old-arg-{counter}" not in transcript
+    # 最新 200 条仍然一条都不进
+    for counter in range(151, 321):
+        assert f"new-arg-{counter}" not in transcript
+    # 新来的 30 条消息本身就是最近 200 条的一部分
+    assert "fresh-msg-321" not in transcript
+
+    second = store.load(QUEUE_KEY)
+    assert second is not None and second.summary == NEW_SUMMARY
+    # 身份没因思考变化而漂移：覆盖数 = 第一批 120 + 这批 30
+    assert second.covered_count == 150
+
+
+async def test_reasoning_never_enters_top_level_message_fields() -> None:
+    """思考走 extensions 内部载体：协议顶层字段一个都不许出现（否则 provider 400）。"""
+    store = HistorySummaryStore()
+    stub = _Stub(provider=_Provider(), store=store, config=_config())
+    queue = _mixed_queue(old=120, recent=200)
+
+    stub._schedule_history_compaction(_event(), queue, QUEUE_KEY)
+    await _drain(stub)
+    await _prepare(stub, queue)
+
+    assert stub.render_queue is not None
+    messages = _rebuilt(stub.render_queue)
+    assert any(
+        (message.get("extensions") or {}).get("reasoning", {}).get("text", "").startswith("new-")
+        for message in messages
+    )
+    forbidden = {"reasoning", "reasoning_content", "thinking", "redacted_reasoning_content"}
+    for message in messages:
+        assert not (forbidden & set(message)), message
 
 
 # ── 无本地超时（结构性保证） ────────────────────────────────────────

@@ -105,10 +105,23 @@ class SelfSentToolCall:
     result: Dict[str, Any] = field(default_factory=dict)
     #: 工具是否成功（失败/超时也记一条，但显示上不暴露内容）
     ok: bool = True
-    #: compact 显示：只回放 name + 成败，不回放参数/结果（非发送工具用）
+    #: 记录来源标记：非发送工具（web_search / read_file …）由工具执行路径记的条目为
+    #: True，发送类工具（send_reply / speak …）的完整 self-sent 记录为 False。
+    #:
+    #: **不再决定回放详略**：聊天历史一律回放完整参数/结果（见
+    #: ``prompt/role_messages.py``），字段保留只为落库契约与旧记录兼容。
     compact: bool = False
     #: 模型给的 tool_call id（同一次调用可对齐 assistant.tool_calls 与 tool 回执）
     call_id: str = ""
+    #: 产生这次工具调用的那一轮 assistant 的**思考内容**（reason content）
+    #:
+    #: 管线重建后要还原成消息的**内部载体** ``extensions["reasoning"]``（绝不写进消息
+    #: 顶层字段：``reasoning_content`` 之类的键会让 OpenAI 兼容端点直接 400，回放落点由
+    #: provider 能力声明决定，见 ``neobot_chat.reasoning_replay``）。
+    #:
+    #: 只在进程内队列里存在（不落库、不落盘）：管线的历史压缩总结同样是纯内存的，
+    #: 两者同生共死。没有思考的条目保持空串。
+    reasoning: str = ""
     #: 不进模型上下文的内部元数据（如重启去重用的原文哈希）。
     meta: Dict[str, Any] = field(default_factory=dict)
 
