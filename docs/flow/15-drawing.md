@@ -3,7 +3,7 @@ flow: 15-drawing
 covers:
   - app/src/neobot_app/drawing/
 verified_against: a46bb0f2
-verified_hash: 15e2c9d98433
+verified_hash: eaa9d6831e7c
 ---
 
 # 15 绘画子系统：提交判据 · 参考图接口分派 · 落盘清理 · 通知回执

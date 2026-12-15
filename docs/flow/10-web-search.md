@@ -4,7 +4,7 @@ covers:
   - app/src/neobot_app/web_search/
   - app/src/neobot_app/web_search_package.py
 verified_against: a46bb0f2
-verified_hash: e116809c59fb
+verified_hash: 724abd06fcc2
 ---
 
 # 10 联网搜索：HTTP(Bing) → 浏览器脚本化 → DuckDuckGo 三级回退

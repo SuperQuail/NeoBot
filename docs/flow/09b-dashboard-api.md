@@ -12,7 +12,7 @@ covers:
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/plugins.py
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/_common.py
 verified_against: a46bb0f2
-verified_hash: 85b354a38885
+verified_hash: 41e7cb3eb79c
 ---
 
 # 09b 面板接口面：api.py 的端点分组 · 权限级别 · 错误码语义
