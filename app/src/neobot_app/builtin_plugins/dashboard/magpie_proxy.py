@@ -76,7 +76,13 @@ class MagpiePageProxy:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession(
                 auto_decompress=True,
-                timeout=aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=None),
+                # Magpie 会在空闲时回收连接；禁用上游 keep-alive，避免复用已关闭
+                # 连接导致代理偶发 ServerDisconnectedError/502「页面暂不可用」。
+                connector=aiohttp.TCPConnector(
+                    limit=100,
+                    force_close=True,
+                ),
+                timeout=aiohttp.ClientTimeout(total=None, sock_connect=5, sock_read=120),
             )
         return self._session
 
@@ -193,7 +199,19 @@ class MagpiePageProxy:
                         await response.write(chunk)
                 await response.write_eof()
                 return response
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+            logger = getattr(self.console, "logger", None)
+            if logger is not None:
+                try:
+                    logger.warning(
+                        "Magpie 页面代理请求失败",
+                        method=request.method,
+                        path=path,
+                        error_type=type(exc).__name__,
+                        error=str(exc)[:300],
+                    )
+                except Exception:
+                    pass
             return web.Response(
                 text="Magpie 页面暂不可用",
                 status=502,
