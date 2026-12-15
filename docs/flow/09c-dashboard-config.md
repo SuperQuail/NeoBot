@@ -11,8 +11,8 @@ covers:
   - app/src/neobot_app/config/chat_writer.py
   - app/src/neobot_app/config/hot_reload.py
   - app/src/neobot_app/config/loader/backup.py
-verified_against: d1f9600f
-verified_hash: 9aa9476b8a0b
+verified_against: 3e445558
+verified_hash: 7f213d7154ed
 ---
 
 # 09c 面板配置编辑：三条写入通道 · diff 与掩码 · 前端编辑器数据流

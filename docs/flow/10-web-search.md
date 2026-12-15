@@ -3,7 +3,7 @@ flow: 10-web-search
 covers:
   - app/src/neobot_app/web_search/
   - app/src/neobot_app/web_search_package.py
-verified_against: d525a5b
+verified_against: 3e445558
 verified_hash: e116809c59fb
 ---
 

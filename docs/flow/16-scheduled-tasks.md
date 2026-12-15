@@ -6,7 +6,7 @@ covers:
   - app/src/neobot_app/runtime/notifications.py
   - app/src/neobot_app/runtime/temp_cleaner.py
   - app/src/neobot_app/builtin_plugins/speaking_schedule/
-verified_against: d525a5b
+verified_against: 3e445558
 verified_hash: f10dc4879c9b
 ---
 

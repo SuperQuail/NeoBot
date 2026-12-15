@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/reply/tool_parts/reply_tools.py
   - app/src/neobot_app/reply/output_guard.py
   - app/src/neobot_app/reply/vision_context.py
-verified_against: 2d7925b
-verified_hash: b3aba6fe4d84
+verified_against: 3e445558
+verified_hash: 5bf141fdff83
 ---
 
 # 03b 回复管线的工具面：模型看到什么工具 · 谁执行 · 结果怎么回灌

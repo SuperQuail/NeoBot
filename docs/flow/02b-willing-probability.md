@@ -3,8 +3,8 @@ flow: 02b-willing-probability
 covers:
   - app/src/neobot_app/willing/
   - app/src/neobot_app/runtime/event_pipeline.py
-verified_against: d525a5b
-verified_hash: a800919a1b77
+verified_against: 3e445558
+verified_hash: 65bf49356abb
 ---
 
 # 02b 回复意愿：概率到底怎么算出来的（逐步精确）

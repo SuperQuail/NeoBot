@@ -5,8 +5,8 @@ covers:
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/agents/
   - app/src/neobot_app/agent_tools/invocation.py
-verified_against: 8d6c467a
-verified_hash: eb57ccc27997
+verified_against: 3e445558
+verified_hash: bc372e4bea93
 ---
 
 # 04 Agent 循环：工具迭代 / 轮次上限 / 失败语义 / 自修复
