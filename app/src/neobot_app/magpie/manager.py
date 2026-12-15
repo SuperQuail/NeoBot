@@ -42,6 +42,7 @@ class MagpieManager:
         self._web_key = ""
         self._ready = False
         self._error = ""
+        self._download_progress: dict[str, Any] | None = None
         self._enabled = self.root / "autostart"
 
     @property
@@ -139,20 +140,29 @@ class MagpieManager:
             "web_port": self.web_port,
             "mirrors": [{"id": k, "label": v[0]} for k, v in releases.MIRRORS.items()],
             "busy": self._lock.locked(),
+            "download": dict(self._download_progress) if self._download_progress else None,
             "error": error,
         }
+
+    def _set_download_progress(self, progress: dict[str, Any]) -> None:
+        self._download_progress = dict(progress)
 
     async def install(self, mirror: str = "auto") -> dict[str, Any]:
         async with self._lock:
             if self.running:
                 raise RuntimeError("请先停止 Magpie")
             self._error = ""
+            self._download_progress = None
             try:
-                await releases.download(self.binary, mirror)
+                await releases.download(
+                    self.binary, mirror, on_progress=self._set_download_progress
+                )
             except (ValueError, RuntimeError) as exc:
                 self._error = str(exc)
             except OSError:
                 self._error = "安装失败，请检查目录权限与磁盘空间"
+            finally:
+                self._download_progress = None
         return await self.status()
 
     def _environment(self) -> dict[str, str]:

@@ -42,6 +42,7 @@ import {
   modelLabel,
   modelNameOf,
   multiRefs,
+  planMagpieConversion,
   roleType,
   selectionsEqual,
   singleRef,
@@ -281,6 +282,10 @@ function AssignPanel() {
     (meta: RoleMeta): Candidate[] => candidatesByRole.get(meta.role) || [],
     [candidatesByRole],
   );
+  const conversionPlan = useMemo(
+    () => planMagpieConversion(library, magpie.catalog),
+    [library, magpie.catalog],
+  );
 
   // 每个用途的「已保存引用」「当前选择」与校验结果一次算完，渲染只读结果。
   const evaluated = useMemo(
@@ -454,6 +459,60 @@ function AssignPanel() {
   const gatewayInstalledIdle = !!gatewayStatus?.installed && !gatewayStatus.running;
   const hasGateway = !!magpie.catalog?.models?.length;
   const showDetail = !narrow || chosenRole;
+  const convertDisabledReason = !gatewayReady
+    ? '请先启动 Magpie 并等待模型目录加载'
+    : dirty
+      ? '请先保存或放弃当前分配草稿'
+      : busy
+        ? '当前有操作进行中'
+        : conversionPlan.items.length === 0
+          ? '没有可自动匹配到 Magpie 目录的原生模型'
+          : '';
+
+  const convertToMagpie = () => {
+    if (readOnly || convertDisabledReason || !conversionPlan.items.length) return;
+    return runOperation('convert', async () => {
+      let revision = data?.revision;
+      let done = 0;
+      let failure = '';
+      for (const item of conversionPlan.items) {
+        const result = await api.modelsLibrarySave({
+          action: 'upsert',
+          entry: item.entry,
+          revision,
+        });
+        if (!result.ok) {
+          failure =
+            result.status === 409
+              ? '模型库已被其他会话修改，请重新读取后再转换'
+              : result.error || '转换模型失败';
+          break;
+        }
+        revision = result.data?.revision ?? revision;
+        done += 1;
+      }
+      const refreshed = await api.configModels();
+      if (!refreshed.ok || !refreshed.data) {
+        const readFailure = refreshed.error || '转换后重新读取模型库失败';
+        setError(failure || readFailure);
+        notify(done ? `已转换 ${done} 个模型，但刷新列表失败：${readFailure}` : readFailure, 'err');
+        return;
+      }
+      applyData(refreshed.data);
+      if (failure) {
+        setError(failure);
+        notify(done ? `已转换 ${done} 个模型，后续失败：${failure}` : failure, 'err');
+        return;
+      }
+      setError('');
+      notify(
+        conversionPlan.skipped.length
+          ? `已转换为 Magpie 托管：${done} 个；${conversionPlan.skipped.length} 个未匹配目录已跳过`
+          : `已转换为 Magpie 托管：${done} 个模型`,
+        'ok',
+      );
+    });
+  };
 
   const statusOf = (entry: (typeof evaluated)[number]) => {
     if (entry.missing.length) return { text: '引用缺失', tone: 'is-warn' as const };
@@ -719,7 +778,15 @@ function AssignPanel() {
           )}
           {gatewayOpen && (
             <div className="assignment-gateway">
-              <MagpiePanel control={magpie} readOnly={readOnly} />
+              <MagpiePanel
+                control={magpie}
+                readOnly={readOnly}
+                onConvertNative={convertToMagpie}
+                convertibleCount={conversionPlan.items.length}
+                skippedCount={conversionPlan.skipped.length}
+                converting={busy === 'convert'}
+                convertDisabledReason={convertDisabledReason}
+              />
             </div>
           )}
           {detailPane || (

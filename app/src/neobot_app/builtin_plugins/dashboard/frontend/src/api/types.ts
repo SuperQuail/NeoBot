@@ -41,6 +41,7 @@ export type {
 export type {
   MagpieMirror,
   MagpieStatus,
+  MagpieDownloadProgress,
   MagpieCatalogModel,
   MagpieCatalog,
   MagpieInstallBody,

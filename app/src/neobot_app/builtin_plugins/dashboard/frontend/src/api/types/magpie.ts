@@ -6,6 +6,18 @@ export interface MagpieMirror {
   label: string;
 }
 
+export interface MagpieDownloadProgress {
+  phase: 'connecting' | 'downloading' | 'verifying' | string;
+  mirror: string;
+  mirror_label?: string;
+  attempt?: number;
+  attempts?: number;
+  downloaded: number;
+  total: number;
+  percent: number;
+  speed_bps?: number;
+}
+
 export interface MagpieStatus {
   installed: boolean;
   running: boolean;
@@ -15,6 +27,8 @@ export interface MagpieStatus {
   mirrors: MagpieMirror[];
   /** 安装（后台下载）或启停操作进行中 */
   busy: boolean;
+  /** 下载进度；仅在安装下载期间存在 */
+  download?: MagpieDownloadProgress | null;
   error: string;
 }
 

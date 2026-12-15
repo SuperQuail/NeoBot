@@ -18,6 +18,7 @@ vi.mock('../api/endpoints', () => ({
     magpieStatus: vi.fn(),
     magpieCatalog: vi.fn(),
     magpieInstall: vi.fn(),
+    magpieCancel: vi.fn(),
     magpieStart: vi.fn(),
     magpieStop: vi.fn(),
     magpieOpen: vi.fn(),
@@ -512,5 +513,56 @@ describe('AssignPanel 用途分配', () => {
     await user.clear(search);
     await user.type(search, '不存在的模型');
     expect(within(pane).getAllByText('没有匹配的模型，换个关键词或来源筛选试试。').length).toBeGreaterThan(0);
+  });
+
+  it('一键把能匹配目录的原生模型原地转换为 Magpie 托管并保留引用名', async () => {
+    const user = userEvent.setup();
+    mockStatus({ installed: true, running: true, version: '0.9.1' });
+    vi.mocked(api.magpieCatalog).mockResolvedValue(
+      ok({
+        error: '',
+        models: [{ id: 'demo/chat-basic', name: 'chat-basic', provider: 'demo' }],
+      }) as never,
+    );
+    const updated: ModelsPayload = structuredClone(PAYLOAD);
+    updated.revision = '00000000000000000000000000000011';
+    updated.library![0] = {
+      ...updated.library![0],
+      provider: 'magpie',
+      model_name: 'demo/chat-basic',
+      is_magpie: true,
+      source: 'magpie',
+    };
+    vi.mocked(api.configModels)
+      .mockResolvedValueOnce(ok(structuredClone(PAYLOAD)))
+      .mockResolvedValue(ok(structuredClone(updated)));
+    vi.mocked(api.modelsLibrarySave).mockResolvedValue(
+      ok({ revision: updated.revision, models: updated }) as never,
+    );
+    render(<AssignPanel />);
+    await ready();
+    await user.click(screen.getByRole('button', { name: /^Magpie/ }));
+    const panel = await screen.findByRole('region', { name: 'Magpie 本地网关' });
+    const convert = await within(panel).findByRole('button', {
+      name: '一键转为 Magpie 托管（1）',
+    });
+    expect(convert).toBeEnabled();
+    await user.click(convert);
+
+    await waitFor(() => expect(api.modelsLibrarySave).toHaveBeenCalledTimes(1));
+    expect(api.modelsLibrarySave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'upsert',
+        revision: PAYLOAD.revision,
+        entry: expect.objectContaining({
+          model_ref: 'main',
+          provider: 'magpie',
+          model_name: 'demo/chat-basic',
+        }),
+      }),
+    );
+    await waitFor(() =>
+      expect(within(panel).queryByRole('button', { name: /一键转为 Magpie 托管（1）/ })).not.toBeInTheDocument(),
+    );
   });
 });

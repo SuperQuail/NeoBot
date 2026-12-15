@@ -1,13 +1,30 @@
 // pages/config/MagpiePanel.tsx —— Magpie 本地网关：下载、镜像、启停与独立页面入口
 // 只展示状态与下发动作；安装是后台下载，展示期间轮询到 busy=false 才报告最终结果。
 import { useEffect, useState } from 'react';
-import { ExternalLink, Loader2, Play, Square, TriangleAlert } from 'lucide-react';
+import { ExternalLink, Loader2, Play, RefreshCw, Square, TriangleAlert, X } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import InlineAlert from '../../components/ui/InlineAlert';
 import SelectControl from '../../components/ui/SelectControl';
 import { MAGPIE_FALLBACK_PORT, type MagpieControl } from './useMagpieControl';
 
 const AUTO_MIRROR = 'auto';
+
+function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+}
+
+function formatSpeed(value: number | undefined): string {
+  if (!value || !Number.isFinite(value) || value <= 0) return '';
+  return `${formatBytes(value)}/s`;
+}
 
 function statusText(control: MagpieControl): { label: string; tone: string } {
   const status = control.status;
@@ -21,9 +38,19 @@ function statusText(control: MagpieControl): { label: string; tone: string } {
 export default function MagpiePanel({
   control,
   readOnly,
+  onConvertNative,
+  convertibleCount = 0,
+  skippedCount = 0,
+  converting = false,
+  convertDisabledReason = '',
 }: {
   control: MagpieControl;
   readOnly: boolean;
+  onConvertNative?: () => void;
+  convertibleCount?: number;
+  skippedCount?: number;
+  converting?: boolean;
+  convertDisabledReason?: string;
 }) {
   const { status } = control;
   const [mirror, setMirror] = useState(AUTO_MIRROR);
@@ -33,6 +60,22 @@ export default function MagpiePanel({
   const state = statusText(control);
   const installing = control.action === 'install' || (!!status?.busy && !status.running);
   const locked = readOnly || control.busy || !!status?.busy;
+  const download = status?.download || null;
+  const progressPercent = download
+    ? Math.min(100, Math.max(0, Number.isFinite(download.percent) ? download.percent : 0))
+    : 0;
+  const mirrorLabel = download?.mirror_label || download?.mirror || '';
+  const attemptText =
+    download?.attempts && download.attempts > 1 && download.attempt
+      ? `（镜像 ${download.attempt}/${download.attempts}）`
+      : '';
+  const downloadTitle = !download
+    ? '正在后台下载并校验 Magpie，完成后会自动更新状态，可停留在此页等待。'
+    : download.phase === 'verifying'
+      ? '下载完成，正在校验 SHA-256…'
+      : download.phase === 'connecting'
+        ? `正在连接 ${mirrorLabel || '下载源'}${attemptText}…`
+        : `正在从 ${mirrorLabel || '下载源'} 下载${attemptText}…`;
 
   // 镜像列表刷新后，已下线的选项回落到自动选择，避免提交一个后端不认识的镜像 id。
   useEffect(() => {
@@ -43,6 +86,10 @@ export default function MagpiePanel({
   const start = async () => {
     setOpenError('');
     await control.start();
+  };
+  const cancel = async () => {
+    setOpenError('');
+    await control.cancel();
   };
   const stop = async () => {
     setOpenError('');
@@ -111,9 +158,37 @@ export default function MagpiePanel({
         </dl>
 
         {installing && (
-          <div className="magpie-progress" role="status">
-            <Loader2 size={16} className="magpie-spinner" aria-hidden="true" />
-            <span>正在后台下载并校验 Magpie，完成后会自动更新状态，可停留在此页等待。</span>
+          <div className="magpie-progress" role="status" aria-live="polite">
+            <div className="magpie-progress-head">
+              <Loader2 size={16} className="magpie-spinner" aria-hidden="true" />
+              <span>{downloadTitle}</span>
+            </div>
+            <div
+              className={`magpie-progress-track${download ? '' : ' is-indeterminate'}`}
+              role="progressbar"
+              aria-label="Magpie 下载进度"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(progressPercent)}
+            >
+              <span
+                className="magpie-progress-fill"
+                style={download ? { width: `${progressPercent}%` } : undefined}
+              />
+            </div>
+            {download && (
+              <div className="magpie-progress-meta">
+                <span>{progressPercent.toFixed(1)}%</span>
+                {download.total > 0 && (
+                  <span>
+                    {formatBytes(download.downloaded)} / {formatBytes(download.total)}
+                  </span>
+                )}
+                {download.phase === 'downloading' && formatSpeed(download.speed_bps) && (
+                  <span>{formatSpeed(download.speed_bps)}</span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -140,6 +215,16 @@ export default function MagpiePanel({
                 {installing ? <Loader2 size={16} className="magpie-spinner" aria-hidden="true" /> : null}
                 {installing ? '正在下载…' : '下载并安装'}
               </Button>
+              {installing && (
+                <Button
+                  variant="danger"
+                  disabled={readOnly || control.action === 'cancel' || !status?.busy}
+                  onClick={() => void cancel()}
+                >
+                  <X size={16} aria-hidden="true" />
+                  {control.action === 'cancel' ? '正在取消…' : '取消下载'}
+                </Button>
+              )}
             </div>
           ) : null}
 
@@ -175,6 +260,35 @@ export default function MagpiePanel({
             默认自动从多个镜像挑选可用下载源；也可以指定镜像。下载完成后需要手动启动，再回到本页选择模型。
           </p>
         )}
+
+        <div className="magpie-convert">
+          <Button
+            disabled={
+              readOnly ||
+              converting ||
+              !onConvertNative ||
+              !convertibleCount ||
+              !!convertDisabledReason
+            }
+            onClick={() => onConvertNative?.()}
+            title={convertDisabledReason || `将 ${convertibleCount} 个原生模型转为 Magpie 托管`}
+          >
+            {converting ? (
+              <Loader2 size={16} className="magpie-spinner" aria-hidden="true" />
+            ) : (
+              <RefreshCw size={15} aria-hidden="true" />
+            )}
+            {converting
+              ? '转换中…'
+              : convertibleCount
+                ? `一键转为 Magpie 托管（${convertibleCount}）`
+                : '一键转为 Magpie 托管'}
+          </Button>
+          <span className="magpie-hint">
+            {convertDisabledReason ||
+              `自动匹配 Magpie 目录，将原生模型原地改为网关托管，保留引用名与现有分配${skippedCount ? `；另有 ${skippedCount} 个未匹配模型会跳过` : ''}。`}
+          </span>
+        </div>
 
         {control.actionError && (
           <InlineAlert

@@ -35,6 +35,7 @@ class MagpieControl:
             "installed": state["installed"], "running": state["running"],
             "version": state["version"], "web_port": self.web_port,
             "busy": self.downloading or state["busy"],
+            "download": state.get("download"),
             "error": self._error or state.get("error", ""),
             "mirrors": [{"id": m["id"], "label": m["label"]} for m in state["mirrors"]],
         }
@@ -42,10 +43,24 @@ class MagpieControl:
     async def _install(self, mirror: str) -> None:
         try:
             await self.manager.install(mirror)
+        except asyncio.CancelledError:
+            self._error = ""
+            raise
         except Exception:
             self._error = "下载或校验失败，请更换镜像后重试"
 
+    async def cancel(self) -> dict[str, Any]:
+        task = self._download
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._download = None
+        self._error = ""
+        return await self.status()
+
     async def change(self, operation: str, mirror: str) -> web.Response:
+        if operation == "cancel":
+            return _json_ok(await self.cancel())
         if self._operation.locked() or self.downloading:
             return _json_error("Magpie 正在操作中，请稍后重试", status=409)
         async with self._operation:
@@ -102,6 +117,8 @@ class MagpieMixin:
                 }:
                     return _json_error("远程管理请先通过本机隧道访问面板和 Magpie 端口", status=403)
                 return _json_ok(url=url)
+            if operation == "cancel":
+                return _json_ok(await control.cancel())
             payload = await self._read_json(request)
             mirror = payload.get("mirror", "auto")
             if not isinstance(mirror, str):

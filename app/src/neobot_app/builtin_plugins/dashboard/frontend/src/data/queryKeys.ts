@@ -88,9 +88,9 @@ export const POLL = {
   editor: 30_000,
   /** 运行状态：5s（待机状态变化要能马上看到） */
   power: 5_000,
-  /** Magpie 状态：5s 常驻；安装是后台下载，安装期间由页面加快到 1.5s。 */
+  /** Magpie 状态：5s 常驻；安装是后台下载，安装期间由页面加快到 750ms 以平滑展示进度条。 */
   magpie: 5_000,
-  magpieBusy: 1_500,
+  magpieBusy: 750,
   /** Magpie 模型目录：30s（目录本身变化不频繁）。 */
   magpieCatalog: 30_000,
   /** 编辑类初次查询不直接轮询，后续由 useAutoRefresh 保护草稿。 */

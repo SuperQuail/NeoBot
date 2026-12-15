@@ -41,7 +41,8 @@ def mock_http(monkeypatch):
         url = str(request.url)
         requested.append(url)
         assert url in responses, f"Unexpected HTTP request: {url}"
-        return responses[url]
+        response = responses[url]
+        return response(request) if callable(response) else response
 
     client_type = httpx.AsyncClient
     transport = httpx.MockTransport(respond)
@@ -92,6 +93,163 @@ def test_install_bad_digest_preserves_previous_binary(tmp_path, mock_http):
     assert "SHA-256" in status["error"]
     assert manager.binary.read_bytes() == previous
     assert not list(manager.root.glob("*.part"))
+
+
+def test_download_sends_stable_user_agent(tmp_path, mock_http):
+    manager = MagpieManager(tmp_path)
+    responses, _ = mock_http
+    seen: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("user-agent", ""))
+        return httpx.Response(200, content=_PAYLOAD)
+
+    responses[_GHFAST] = respond
+    status = asyncio.run(manager.install("ghfast"))
+
+    assert status["installed"] is True
+    assert seen and all(seen), seen
+    assert all("httpx" not in value.lower() for value in seen)
+
+
+def test_download_reports_progress_for_mirror(tmp_path, mock_http):
+    manager = MagpieManager(tmp_path)
+    responses, _ = mock_http
+    responses[_GHFAST] = httpx.Response(200, content=_PAYLOAD)
+    events: list[dict] = []
+
+    asyncio.run(releases.download(manager.binary, "ghfast", on_progress=events.append))
+
+    assert events[0]["phase"] == "connecting"
+    assert events[0]["mirror"] == "ghfast"
+    assert events[0]["attempt"] == 1 and events[0]["attempts"] == 1
+    assert events[0]["total"] == len(_PAYLOAD)
+    downloading = [item for item in events if item["phase"] == "downloading"]
+    assert downloading[-1]["downloaded"] == len(_PAYLOAD)
+    assert downloading[-1]["percent"] == 100.0
+    assert events[-1]["phase"] == "verifying"
+    assert events[-1]["downloaded"] == len(_PAYLOAD)
+
+
+def test_auto_progress_tracks_mirror_attempts(tmp_path, mock_http):
+    manager = MagpieManager(tmp_path)
+    responses, _ = mock_http
+    responses[_OFFICIAL] = httpx.Response(503)
+    responses[_GHFAST] = httpx.Response(200, content=_PAYLOAD)
+    events: list[dict] = []
+
+    asyncio.run(releases.download(manager.binary, "auto", on_progress=events.append))
+
+    connecting = [item for item in events if item["phase"] == "connecting"]
+    assert [(item["mirror"], item["attempt"], item["attempts"]) for item in connecting] == [
+        ("official", 1, 3),
+        ("ghfast", 2, 3),
+    ]
+
+
+def test_download_uses_parallel_ranges_and_reassembles(tmp_path, mock_http, monkeypatch):
+    payload = bytes(range(256)) * (4 * 1024 * 1024 // 256)
+    key = "linux-amd64"
+    monkeypatch.setattr(releases, "platform_key", lambda: key)
+    monkeypatch.setitem(
+        releases._ASSETS,
+        key,
+        (len(payload), hashlib.sha256(payload).hexdigest()),
+    )
+    ranges: list[tuple[str, str]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        header = request.headers.get("range")
+        assert header is not None, str(request.url)
+        ranges.append((str(request.url), header))
+        bounds = header.removeprefix("bytes=")
+        start_text, end_text = bounds.split("-", 1)
+        start, end = int(start_text), int(end_text)
+        return httpx.Response(
+            206,
+            content=payload[start : end + 1],
+            headers={"Content-Range": f"bytes {start}-{end}/{len(payload)}"},
+        )
+
+    responses, _ = mock_http
+    responses[_GHFAST] = respond
+    manager = MagpieManager(tmp_path)
+    events: list[dict] = []
+
+    asyncio.run(releases.download(manager.binary, "ghfast", on_progress=events.append))
+
+    assert len(ranges) == releases.DOWNLOAD_PARALLELISM
+    assert all(url == _GHFAST for url, _ in ranges)
+    assert manager.binary.read_bytes() == payload
+    assert events[-1]["phase"] == "verifying"
+    assert events[-1]["percent"] == 100.0
+    assert events[-1]["downloaded"] == len(payload)
+
+
+def test_install_cancel_clears_progress(tmp_path, monkeypatch):
+    manager = MagpieManager(tmp_path)
+    started = asyncio.Event()
+
+    async def fake_download(target, mirror, on_progress=None):
+        on_progress({"phase": "downloading", "mirror": "ghfast", "percent": 10.0})
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(releases, "download", fake_download)
+
+    async def exercise() -> None:
+        task = asyncio.create_task(manager.install("ghfast"))
+        await started.wait()
+        assert (await manager.status())["download"]["percent"] == 10.0
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        state = await manager.status()
+        assert state["busy"] is False
+        assert state["download"] is None
+
+    asyncio.run(exercise())
+
+
+def test_install_exposes_download_progress_until_finished(tmp_path, monkeypatch):
+    manager = MagpieManager(tmp_path)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fake_download(target, mirror, on_progress=None):
+        assert mirror == "ghfast" and on_progress is not None
+        on_progress(
+            {
+                "phase": "downloading",
+                "mirror": "ghfast",
+                "mirror_label": releases.MIRRORS["ghfast"][0],
+                "attempt": 1,
+                "attempts": 1,
+                "downloaded": 425,
+                "total": 1000,
+                "percent": 42.5,
+                "speed_bps": 128.0,
+            }
+        )
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(releases, "download", fake_download)
+
+    async def exercise() -> None:
+        task = asyncio.create_task(manager.install("ghfast"))
+        await started.wait()
+        status = await manager.status()
+        assert status["busy"] is True
+        assert status["download"]["percent"] == 42.5
+        assert status["download"]["downloaded"] == 425
+        release.set()
+        await task
+        done = await manager.status()
+        assert done["busy"] is False
+        assert done["download"] is None
+
+    asyncio.run(exercise())
 
 
 @pytest.fixture

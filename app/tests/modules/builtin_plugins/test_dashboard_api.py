@@ -240,6 +240,11 @@ async def test_magpie_management_guard_and_download(panel, monkeypatch) -> None:
     state = {
         "running": False, "installed": False, "version": "", "busy": False,
         "error": "", "mirrors": [{"id": "official", "label": "官方"}],
+        "download": {
+            "phase": "connecting", "mirror": "official", "mirror_label": "官方",
+            "attempt": 1, "attempts": 1, "downloaded": 0, "total": 100, "percent": 0.0,
+            "speed_bps": 0.0,
+        },
         "private": "internal-only",
     }
     finish = asyncio.Event()
@@ -263,6 +268,8 @@ async def test_magpie_management_guard_and_download(panel, monkeypatch) -> None:
             assert (await client.get(prefix + "catalog")).status_code == 403
         status = await client.get(prefix + "status")
         assert status.json()["web_port"] == 9982 and "internal-only" not in status.text
+        assert status.json()["download"]["mirror"] == "official"
+        assert status.json()["download"]["attempts"] == 1
         assert (await client.post(prefix + "install", json={"mirror": "bad"})).status_code == 400
         manager.install.assert_not_called()
         response = await client.post(prefix + "install", json={})
@@ -274,6 +281,41 @@ async def test_magpie_management_guard_and_download(panel, monkeypatch) -> None:
         failed = await client.get(prefix + "status")
         assert failed.json()["error"] and "internal-only" not in failed.text
         assert not failed.json()["busy"]
+
+
+async def test_magpie_download_can_be_cancelled(panel, monkeypatch) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    server, _, base, _ = panel
+    token, csrf = await _login(base)
+    prefix = base + "/api/magpie/"
+    control = server.magpie
+    state = {
+        "running": False, "installed": False, "version": "", "busy": False,
+        "error": "", "mirrors": [{"id": "official", "label": "官方"}],
+        "download": None,
+    }
+    started = asyncio.Event()
+
+    async def download(mirror):
+        started.set()
+        await asyncio.Event().wait()
+
+    manager = AsyncMock()
+    manager.status.return_value = state
+    manager.install.side_effect = download
+    monkeypatch.setattr(control, "manager", manager)
+    async with httpx.AsyncClient() as client:
+        client.headers["X-Token"] = token
+        client.headers["X-CSRF-Token"] = csrf
+        response = await client.post(prefix + "install", json={})
+        assert response.status_code == 200 and response.json()["busy"] is True
+        await asyncio.wait_for(started.wait(), timeout=2)
+        cancelled = await client.post(prefix + "cancel", json={})
+        assert cancelled.status_code == 200
+        assert cancelled.json()["busy"] is False
+        assert control._download is None
 
 
 def _password_change_body(**overrides) -> dict:

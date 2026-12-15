@@ -23,6 +23,7 @@ export interface MagpieControl {
   busy: boolean;
   refresh: () => Promise<void>;
   install: (mirror: string) => Promise<void>;
+  cancel: () => Promise<void>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
   open: () => Promise<void>;
@@ -132,6 +133,11 @@ export function useMagpieControl(enabled = true): MagpieControl {
     [run],
   );
 
+  const cancel = useCallback(
+    () => run('cancel', () => api.magpieCancel(), () => '已取消 Magpie 下载'),
+    [run],
+  );
+
   const start = useCallback(
     () => run('start', () => api.magpieStart(), () => 'Magpie 已启动'),
     [run],
@@ -198,6 +204,7 @@ export function useMagpieControl(enabled = true): MagpieControl {
     busy: !!action,
     refresh,
     install,
+    cancel,
     start,
     stop,
     open,

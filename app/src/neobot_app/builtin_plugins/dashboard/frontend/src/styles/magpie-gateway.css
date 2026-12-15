@@ -89,8 +89,7 @@
   font-size: 11px;
 }
 .magpie-progress {
-  display: flex;
-  align-items: center;
+  display: grid;
   gap: 8px;
   padding: 10px 12px;
   border-radius: var(--radius-control);
@@ -98,6 +97,40 @@
   line-height: 1.6;
   color: var(--info);
   background: var(--info-soft);
+}
+.magpie-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.magpie-progress-head span {
+  overflow-wrap: anywhere;
+}
+.magpie-progress-track {
+  position: relative;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--info) 18%, transparent);
+}
+.magpie-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--info);
+  transition: width 0.25s ease;
+}
+.magpie-progress-track.is-indeterminate .magpie-progress-fill {
+  width: 35%;
+  animation: magpie-indeterminate 1.2s ease-in-out infinite;
+}
+.magpie-progress-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .magpie-spinner {
   animation: magpie-spin 1s linear infinite;
@@ -107,9 +140,21 @@
     transform: rotate(360deg);
   }
 }
+@keyframes magpie-indeterminate {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .magpie-spinner {
+  .magpie-spinner,
+  .magpie-progress-track.is-indeterminate .magpie-progress-fill {
     animation: none;
+  }
+  .magpie-progress-fill {
+    transition: none;
   }
 }
 .magpie-actions {
@@ -117,6 +162,17 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px 20px;
+}
+.magpie-convert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding-top: 2px;
+}
+.magpie-convert .magpie-hint {
+  flex: 1;
+  min-width: min(260px, 100%);
 }
 .magpie-install,
 .magpie-run {

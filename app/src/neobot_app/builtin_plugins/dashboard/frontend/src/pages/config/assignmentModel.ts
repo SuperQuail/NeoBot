@@ -5,7 +5,7 @@
 //   2. 网关挂钩：把某个用途的选择落成模型库条目（openai_compatible + @magpie）；
 //   3. 引用名：只含字母、数字、下划线、点和短横线，保存时据此识别可自动生成。
 import type { AssignDraft, AssignSourceFilter, AssignTarget, Selection } from './assignTypes';
-import type { MagpieCatalog, ModelItem, ModelsPayload } from '../../api/types';
+import type { MagpieCatalog, MagpieCatalogModel, ModelItem, ModelsPayload } from '../../api/types';
 
 /** Magpie 本地网关的契约（后端按来源识别，不读真实密钥） */
 export const MAGPIE_BASE_URL = 'http://127.0.0.1:9983/v1';
@@ -340,4 +340,134 @@ export function missingCandidate(ref: string, selection?: Selection): Candidate 
     source: selection?.source || 'native',
     display_name: ref,
   };
+}
+
+const PROVIDER_ALIASES: Record<string, string> = {
+  '硅基流动': 'siliconflow',
+  siliconflow: 'siliconflow',
+  '深度求索': 'deepseek',
+  deepseek: 'deepseek',
+  '火山引擎': 'volcengine',
+  '火山': 'volcengine',
+  huoshan: 'volcengine',
+  volcengine: 'volcengine',
+  '阿里云': 'dashscope',
+  '通义': 'dashscope',
+  dashscope: 'dashscope',
+  '智谱': 'zhipu',
+  zhipu: 'zhipu',
+  '月之暗面': 'moonshot',
+  moonshot: 'moonshot',
+  google: 'gemini',
+  gemini: 'gemini',
+  openai: 'openai',
+  anthropic: 'anthropic',
+};
+
+function normalizeProviderLabel(value: unknown): string {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  return PROVIDER_ALIASES[raw] || PROVIDER_ALIASES[raw.replace(/[\s_-]+/g, '')] || raw.replace(/[\s_-]+/g, '');
+}
+
+export interface MagpieConversionItem {
+  model_ref: string;
+  from_provider: string;
+  from_model_name: string;
+  to_model_name: string;
+  to_provider: string;
+  to_label: string;
+  entry: Record<string, unknown>;
+}
+
+export interface MagpieConversionPlan {
+  items: MagpieConversionItem[];
+  skipped: ModelItem[];
+}
+
+/**
+ * 为「一键转为 Magpie 托管」生成模型库原地更新计划。
+ *
+ * 只在 Magpie 目录里能唯一匹配到模型 id 时才转换：
+ * - 完整 id 相同最优先；
+ * - 否则按 `/` 后的模型名匹配，并优先同供应商；
+ * - 多个不同 id 并列匹配时跳过，避免把模型改错。
+ * 已托管的模型不参与；引用名、model_type、display_name 与已有 settings 保留。
+ */
+export function planMagpieConversion(
+  library: ModelItem[],
+  catalog: MagpieCatalog | null,
+): MagpieConversionPlan {
+  const catalogModels = (catalog?.models || []).filter(
+    (model) => !!model?.id && !GROUP_ROUTE.test(String(model.id)),
+  );
+  const items: MagpieConversionItem[] = [];
+  const skipped: ModelItem[] = [];
+  for (const model of library) {
+    if (isMagpieModel(model)) continue;
+    const ref = String(model.model_ref ?? '').trim();
+    const modelName = modelNameOf(model).trim();
+    if (!ref || !modelName) {
+      skipped.push(model);
+      continue;
+    }
+    const wanted = modelName.toLowerCase();
+    const nativeProvider = normalizeProviderLabel(model.provider);
+    const scored: Array<{ candidate: MagpieCatalogModel; score: number }> = [];
+    for (const candidate of catalogModels) {
+      const id = String(candidate.id || '').trim();
+      const idLower = id.toLowerCase();
+      const exact = idLower === wanted;
+      const tail = idLower.split('/').pop() || '';
+      const suffix = tail === wanted;
+      if (!exact && !suffix) continue;
+      const catalogProvider = normalizeProviderLabel(
+        candidate.provider || id.split('/')[0] || '',
+      );
+      const providerMatch = !!nativeProvider && nativeProvider === catalogProvider;
+      scored.push({
+        candidate,
+        score: (exact ? 100 : 0) + (providerMatch ? 50 : 10),
+      });
+    }
+    if (!scored.length) {
+      skipped.push(model);
+      continue;
+    }
+    scored.sort((left, right) => right.score - left.score);
+    const topScore = scored[0].score;
+    const best = scored.filter((item) => item.score === topScore);
+    const uniqueIds = new Set(best.map((item) => String(item.candidate.id)));
+    if (uniqueIds.size !== 1) {
+      skipped.push(model);
+      continue;
+    }
+    const matched = best[0].candidate;
+    const baseEntry =
+      typeof model.entry === 'object' && model.entry
+        ? { ...(model.entry as Record<string, unknown>) }
+        : {};
+    const displayName = String(
+      model.display_name || baseEntry.display_name || modelLabel(model),
+    );
+    const entry: Record<string, unknown> = {
+      ...baseEntry,
+      model_ref: ref,
+      model_type: String(model.model_type || baseEntry.model_type || 'chat'),
+      display_name: displayName,
+      provider: MAGPIE_PROVIDER,
+      model_name: matched.id,
+      ...(matched.context_window ? { context_window: matched.context_window } : {}),
+    };
+    items.push({
+      model_ref: ref,
+      from_provider: String(model.provider || ''),
+      from_model_name: modelName,
+      to_model_name: matched.id,
+      to_provider: matched.provider || String(matched.id).split('/')[0] || MAGPIE_PROVIDER,
+      to_label: magpieLabel(matched, matched.id),
+      entry,
+    });
+  }
+  return { items, skipped };
 }

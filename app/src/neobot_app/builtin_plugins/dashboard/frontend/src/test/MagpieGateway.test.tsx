@@ -17,6 +17,7 @@ vi.mock('../api/endpoints', () => ({
     magpieStatus: vi.fn(),
     magpieCatalog: vi.fn(),
     magpieInstall: vi.fn(),
+    magpieCancel: vi.fn(),
     magpieStart: vi.fn(),
     magpieStop: vi.fn(),
     magpieOpen: vi.fn(),
@@ -94,6 +95,92 @@ describe('Magpie 网关面板', () => {
     // 安装完成 → 可启动；下载完成后按钮文案恢复为「启动」
     await waitFor(() => expect(screen.getByRole('button', { name: '启动' })).toBeEnabled());
     expect(screen.queryByRole('button', { name: '下载并安装' })).not.toBeInTheDocument();
+  });
+
+  it('下载中展示进度条、字节数、速度与镜像次序', async () => {
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({
+        ...STATUS,
+        busy: true,
+        download: {
+          phase: 'downloading',
+          mirror: 'ghfast',
+          mirror_label: 'ghfast.top',
+          attempt: 1,
+          attempts: 3,
+          downloaded: 50 * 1024 * 1024,
+          total: 100 * 1024 * 1024,
+          percent: 50,
+          speed_bps: 2 * 1024 * 1024,
+        },
+      }),
+    );
+
+    await openGateway();
+
+    const bar = await screen.findByRole('progressbar', { name: 'Magpie 下载进度' });
+    expect(bar).toHaveAttribute('aria-valuenow', '50');
+    expect(screen.getByText(/正在从 ghfast\.top 下载（镜像 1\/3）/)).toBeInTheDocument();
+    expect(screen.getByText('50.0%')).toBeInTheDocument();
+    expect(screen.getByText('50.0 MB / 100 MB')).toBeInTheDocument();
+    expect(screen.getByText('2.0 MB/s')).toBeInTheDocument();
+  });
+
+  it('下载完成校验阶段展示校验态与 100% 进度', async () => {
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({
+        ...STATUS,
+        busy: true,
+        download: {
+          phase: 'verifying',
+          mirror: 'ghproxy',
+          mirror_label: 'gh-proxy.com',
+          attempt: 2,
+          attempts: 3,
+          downloaded: 1024,
+          total: 1024,
+          percent: 100,
+          speed_bps: 0,
+        },
+      }),
+    );
+
+    await openGateway();
+
+    const bar = await screen.findByRole('progressbar', { name: 'Magpie 下载进度' });
+    expect(bar).toHaveAttribute('aria-valuenow', '100');
+    expect(screen.getByText('下载完成，正在校验 SHA-256…')).toBeInTheDocument();
+    expect(screen.getByText('100.0%')).toBeInTheDocument();
+    expect(screen.getByText('1.0 KB / 1.0 KB')).toBeInTheDocument();
+  });
+
+  it('下载中可点击取消下载并调用取消接口', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({
+        ...STATUS,
+        busy: true,
+        download: {
+          phase: 'downloading',
+          mirror: 'ghfast',
+          mirror_label: 'ghfast.top',
+          attempt: 1,
+          attempts: 1,
+          downloaded: 1,
+          total: 2,
+          percent: 50,
+          speed_bps: 1024,
+        },
+      }),
+    );
+    vi.mocked(api.magpieCancel).mockResolvedValue(ok({ ...STATUS, busy: false }));
+
+    await openGateway();
+    const cancel = await screen.findByRole('button', { name: '取消下载' });
+    expect(cancel).toBeEnabled();
+    await user.click(cancel);
+
+    await waitFor(() => expect(api.magpieCancel).toHaveBeenCalledTimes(1));
   });
 
   it('下载失败时原位展示后端返回的错误', async () => {
