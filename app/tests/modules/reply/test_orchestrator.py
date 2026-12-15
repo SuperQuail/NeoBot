@@ -2300,7 +2300,6 @@ async def test_native_vision_tool_images_and_live_fallback(monkeypatch, degrade)
 
     no_suspend = AsyncMock(return_value=([], None))
     monkeypatch.setattr(orch, "_suspend_private_chat", no_suspend)
-    monkeypatch.setattr(orch, "_get_private_chat_max_tokens", lambda: 7000)
     event = orch.start_reply(
         message=_make_private_message(), queue=MessageQueue(),
         queue_key="123456", decision=_make_decision(),
@@ -2328,7 +2327,8 @@ async def test_native_vision_tool_images_and_live_fallback(monkeypatch, degrade)
     assert all(encoded not in messages[i]["content"] for i in tool_positions)
     assert all("data:image/" not in messages[i]["content"] for i in tool_positions)
     if not degrade:
-        no_suspend.assert_not_awaited()  # image appendix counts toward context lifetime
+        # 旧的私聊 token 预算已移除；正常回复结束后统一进入挂起等待新消息。
+        no_suspend.assert_awaited_once()
     if degrade:
         restored = {t["function"]["name"] for t in provider.calls[2][1]}
         assert "image_parse__parse_image" in restored
@@ -2989,31 +2989,32 @@ def test_render_tool_package_index_lists_tools_directly():
     assert _render_tool_package_index(None) == ""
 
 
-async def test_private_history_compact_uses_dsh_checkpoint():
-    """私聊超限压缩使用 DSH 检查点，而不是直接结束会话。"""
+async def test_context_limit_compact_uses_shared_checkpoint():
+    """上下文达到模型窗口 80% 时执行共享压缩检查点（不再有私聊 token 预算）。"""
     provider = _ScriptedProvider(
         [{"content": "## Primary Request and Intent\n- 用户想继续聊天\n\n## Critical Context\n- 保留偏好：喜欢猫"}]
     )
     orch = _make_orchestrator(provider=provider)
+    provider.context_window = 7000  # 初始占用超过 80%，压缩后回落到 60% 以下
     messages = [{"role": "system", "content": "system"}]
     for index in range(30):
         messages.append(
-            {"role": "user" if index % 2 == 0 else "assistant", "content": f"m{index}"}
+            {
+                "role": "user" if index % 2 == 0 else "assistant",
+                "content": f"m{index} " + "x" * 120,
+            }
         )
     event = SimpleNamespace(
         event_id="evt",
         conversation_ref=SimpleNamespace(kind="private", id="123456"),
     )
-    recorded: list[str] = []
-    orch._record_debug = lambda stage, event, **kw: recorded.append(stage)  # type: ignore[method-assign]
-    compacted = await orch._compact_private_history(
-        messages, event=event, queue_key="123456"
+    action = await orch._apply_context_limit(
+        event, messages, queue_key="123456", stage="test"
     )
-    assert compacted is True
+    assert action in ("summarized", "reasoning_dropped", "full_summary")
     assert any(
         "<compacted-summary>" in str(item.get("content") or "") for item in messages
     )
-    assert "private_context_compacted" in recorded
     await orch.shutdown()
 
 

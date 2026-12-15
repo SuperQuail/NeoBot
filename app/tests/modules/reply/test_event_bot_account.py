@@ -191,7 +191,6 @@ async def test_private_pipeline_tail_uses_event_bot_account(monkeypatch):
     orch = _orchestrator(_config(99999), None)
     orch._logger = NullLogger()
     orch._estimate_tokens = lambda messages: 1
-    orch._get_private_chat_max_tokens = lambda: 1_000_000
 
     async def _suspend(queue, queue_copy, queue_key):
         return [object()], None

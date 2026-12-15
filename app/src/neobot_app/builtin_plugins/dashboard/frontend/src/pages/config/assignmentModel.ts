@@ -144,12 +144,14 @@ export function buildCandidates(
       provider: group ? MAGPIE_PROVIDER : model.provider || id.split('/')[0] || MAGPIE_PROVIDER,
       model_type: expected || 'chat',
       source: group ? 'magpie-group' : 'magpie',
+      context_window: model.context_window || 0,
       entry: {
         model_ref: ref,
         model_type: expected || 'chat',
         display_name: label,
         provider: MAGPIE_PROVIDER,
         model_name: id,
+        ...(model.context_window ? { context_window: model.context_window } : {}),
       },
     });
   }
@@ -302,6 +304,9 @@ export function gatewayEntries(
           display_name: candidate.display_name || target.model_id,
           provider: MAGPIE_PROVIDER,
           model_name: target.model_id,
+          ...(candidate.context_window
+            ? { context_window: candidate.context_window }
+            : {}),
         },
       });
     }

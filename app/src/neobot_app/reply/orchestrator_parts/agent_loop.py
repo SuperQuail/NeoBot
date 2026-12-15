@@ -173,6 +173,18 @@ class AgentLoopMixin:
                         pipeline_key=pipeline_key,
                         silent_remaining=silent_remaining,
                     )
+                # 上下文窗口阈值（模型提供的 context_window）：
+                # 80% 自动总结 → 仍 >60% 丢弃 reasoning → 仍 >60% 完整总结。
+                await self._apply_context_limit(
+                    event,
+                    messages,
+                    queue=queue,
+                    queue_key=queue_key,
+                    queue_copy=queue_copy,
+                    stage="agent_loop",
+                    state=state,
+                )
+
                 # 回复前注入：RUNTIME_DATA → REMINDER（防重复 / 沉默提醒）→ TIME。
                 # TIME 是 terminal 块，组合器保证它位于消息列表最后一条。
                 #

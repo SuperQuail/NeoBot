@@ -270,6 +270,20 @@ class AgnoSessionStore:
             return 0
         return known_prefix_length(window, signatures)
 
+    async def clear_session(self, session_id: str) -> bool:
+        """删除 Agno 会话历史（上下文被重写后让 session 从新上下文重建）。"""
+        if not self.enabled:
+            return False
+        if not self.path.exists():
+            return False
+        db = self.db
+        if db is None:
+            return False
+        try:
+            return bool(await db.delete_session(session_id=session_id))
+        except Exception:  # noqa: BLE001 - 清理失败按未清理处理
+            return False
+
     async def history_signatures(self, session_id: str) -> list[tuple[str, str, tuple[str, ...], str]]:
         """会话已存的历史消息指纹（按时间顺序）。"""
         from agno.db.base import SessionType

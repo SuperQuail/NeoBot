@@ -67,7 +67,7 @@ def _read_attr(source: Any, name: str) -> Optional[str]:
 async def fetch_catalog(manager: Any = None) -> Dict[str, Any]:
     """读取网关模型目录。
 
-    返回 ``{"models": [{"id", "name", "provider"}], "error": str}``：
+    返回 ``{"models": [{"id", "name", "provider", "context_window"}], "error": str}``：
     成功时 ``error`` 为空串；任何失败都只体现在 ``error`` 里，不抛异常。
 
     **没启动时一个请求都不发**：先问 magpie 自己的 ``GET /api/hello``
@@ -137,14 +137,14 @@ def _hello_endpoint(base_url: str) -> str:
     return f"{root}/api/hello"
 
 
-def _parse_models(payload: Any) -> List[Dict[str, str]]:
+def _parse_models(payload: Any) -> List[Dict[str, Any]]:
     data: Any = payload
     if isinstance(data, dict):
         data = data.get("data") or data.get("models") or []
     if not isinstance(data, list):
         return []
 
-    models: List[Dict[str, str]] = []
+    models: List[Dict[str, Any]] = []
     seen: set[str] = set()
     for item in data:
         if not isinstance(item, dict):
@@ -158,9 +158,33 @@ def _parse_models(payload: Any) -> List[Dict[str, str]]:
                 "id": model_id,
                 "name": _display_name(item, model_id),
                 "provider": _provider_of(item, model_id),
+                "context_window": _context_window_of(item),
             }
         )
     return models
+
+
+def _context_window_of(item: Dict[str, Any]) -> int:
+    """``/v1/models`` 条目里的上下文窗口（tokens）；缺失/非法按 0（未知）。"""
+    for field in ("context_window", "context_length", "max_context_tokens"):
+        value = item.get(field)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float)):
+            number = int(value)
+        elif isinstance(value, str):
+            text = value.strip().replace("_", "").replace(",", "")
+            if not text:
+                continue
+            try:
+                number = int(float(text))
+            except ValueError:
+                continue
+        else:
+            continue
+        if number > 0:
+            return number
+    return 0
 
 
 def _display_name(item: Dict[str, Any], model_id: str) -> str:

@@ -49,7 +49,6 @@ def test_chat_getters_fall_back_to_schema_defaults() -> None:
     schema = Chat()
     orchestrator = _bare_orchestrator(SimpleNamespace(chat=SimpleNamespace()))
     assert orchestrator._get_cooldown_seconds() == schema.reply_cooldown_seconds == 0
-    assert orchestrator._get_private_chat_max_tokens() == schema.private_chat_max_tokens
     assert orchestrator._get_silent_nudge_settings() == (
         schema.silent_nudge_enabled,
         schema.silent_nudge_first_rounds,
@@ -60,12 +59,9 @@ def test_chat_getters_fall_back_to_schema_defaults() -> None:
 
 
 def test_chat_getters_honour_explicit_values() -> None:
-    config = SimpleNamespace(
-        chat=SimpleNamespace(reply_cooldown_seconds=0, private_chat_max_tokens=1234)
-    )
+    config = SimpleNamespace(chat=SimpleNamespace(reply_cooldown_seconds=0))
     orchestrator = _bare_orchestrator(config)
     assert orchestrator._get_cooldown_seconds() == 0
-    assert orchestrator._get_private_chat_max_tokens() == 1234
 
 
 # ── poll_interval_seconds ───────────────────────────────────────────

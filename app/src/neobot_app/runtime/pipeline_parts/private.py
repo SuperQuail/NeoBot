@@ -182,6 +182,23 @@ class _PipelinePrivateMixin:
                         user_id=user_id,
                         message_count=len(result.data.messages),
                     )
+                    # 初次预热若超过模型上下文窗口阈值（80%），立即触发一次自动总结。
+                    context_check = getattr(
+                        self._reply_orchestrator,
+                        "apply_context_limit_after_warmup",
+                        None,
+                    )
+                    if callable(context_check):
+                        try:
+                            await context_check(
+                                self._friend_queue, user_id, kind="private"
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 预热总结失败不阻断
+                            self._logger.warning(
+                                "私聊预热上下文阈值检查失败",
+                                user_id=user_id,
+                                error=f"{type(exc).__name__}: {exc}",
+                            )
             except asyncio.TimeoutError:
                 self._logger.warning(
                     "私聊预热超时",

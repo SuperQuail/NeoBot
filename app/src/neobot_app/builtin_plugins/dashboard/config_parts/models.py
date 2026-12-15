@@ -147,6 +147,9 @@ def models_view(config: Any = None) -> dict[str, Any]:
                         )
                     ),
                     "native_vision": bool(getattr(definition, "native_vision", False)),
+                    "context_window": int(
+                        getattr(definition, "context_window", 0) or 0
+                    ),
                     # 对 Magpie 条目这两个开关都空转（代理被加载期强制关闭、余额查询
                     # 拿不到上游 Key），面板不把它们当成有效能力展示
                     "use_system_proxy": bool(

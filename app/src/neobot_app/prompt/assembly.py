@@ -22,8 +22,9 @@
 - 历史总结（history compaction，跨管线滚动）：``agent_prompt.py::_history_compaction_view``
   —— 超过阈值/发生队列淘汰时把最早的 60% 消息与旧总结压成新总结，
   被覆盖的消息不再渲染，未覆盖的照常渲染（见 ``runtime/history_summary.py``）；
-- 私聊历史压缩：``orchestrator_parts/generate.py::_compact_private_history``
-  （历史被检查点替换后，旧的头部已经不在了；下一次模型调用以新历史为前缀）。
+- 上下文窗口阈值压缩：``agent_prompt.py::_apply_context_limit``
+  —— 达到模型上下文限制的 80% 时压缩较早消息；仍超过 60% 时丢弃 reasoning，
+  继续超过则完整总结全部消息（不保留原始上下文）。
 """
 
 from __future__ import annotations

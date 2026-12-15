@@ -287,10 +287,6 @@ class EnhancedChat(Chat):
         default=14400,
         metadata={"description": "私聊回复后挂起等待秒数；超时无新消息则销毁并重建管线，默认14400秒（4小时）"},
     )
-    private_chat_max_tokens: Optional[int] = field(
-        default=250000,
-        metadata={"description": "私聊会话最大token数；超过后重启聊天管线（默认 250K）"},
-    )
     private_chat_dynamic_warmup: Optional[bool] = field(
         default=True,
         metadata={"description": "首次收到私聊消息时是否动态预热历史消息"},

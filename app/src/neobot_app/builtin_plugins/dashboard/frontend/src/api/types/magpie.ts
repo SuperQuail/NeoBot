@@ -23,6 +23,8 @@ export interface MagpieCatalogModel {
   id: string;
   name: string;
   provider: string;
+  /** 模型上下文窗口（tokens）；0 或缺失表示未知 */
+  context_window?: number;
 }
 
 export interface MagpieCatalog {

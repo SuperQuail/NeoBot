@@ -188,6 +188,13 @@ class ModelDefinition:
             "自动回退到 vision_model（无需手选回退模型）"
         },
     )
+    context_window: int = field(
+        default=0,
+        metadata={
+            "description": "模型上下文窗口（tokens）：来自模型目录（Magpie /v1/models 的 "
+            "context_window），用于上下文占用阈值与自动总结；0 表示未知",
+        },
+    )
     use_system_proxy: bool = field(
         default=False,
         metadata={

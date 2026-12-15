@@ -78,7 +78,6 @@ async def _pipeline(monkeypatch, emojis, responses, *, native=True, skills=False
         manager.register(ImageContextSkill(emoji_service=emojis))
         orch._skill_manager = manager
     monkeypatch.setattr(orch, "_suspend_private_chat", AsyncMock(return_value=([], None)))
-    monkeypatch.setattr(orch, "_get_private_chat_max_tokens", lambda: 7000)
     monkeypatch.setattr(orch, "_get_native_vision_total_image_threshold", lambda: 10)
     try:
         event = orch.start_reply(

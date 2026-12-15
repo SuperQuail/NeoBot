@@ -25,9 +25,8 @@ CONFIG_TEXT = (
     'api_key = "ASK-SECRET"\n'
 )
 
-#: 字段名命中密钥正则、实际是数值的 7 个字段
+#: 字段名命中密钥正则、实际是数值的 6 个字段
 NUMERIC_PATHS = (
-    ("chat", "private_chat_max_tokens"),
     ("models", "registry", "pricing", "input_price_per_mtokens"),
     ("models", "registry", "pricing", "output_price_per_mtokens"),
     ("models", "registry", "pricing", "cache_hit_price_per_mtokens"),

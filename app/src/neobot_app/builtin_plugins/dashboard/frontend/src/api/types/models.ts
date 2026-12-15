@@ -17,6 +17,8 @@ export interface ModelItem {
   registered?: boolean;
   assigned?: boolean;
   native_vision?: boolean;
+  /** 模型上下文窗口（tokens），来自模型目录；0/缺失=未知 */
+  context_window?: number;
   /** 是否 Magpie 网关托管的条目（后端 models_view 判定，前端不再自行推断） */
   is_magpie?: boolean;
   /** 候选来源标记：magpie = 网关托管，native = 原生模型库 */

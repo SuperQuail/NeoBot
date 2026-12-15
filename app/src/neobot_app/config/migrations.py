@@ -767,6 +767,7 @@ _RETIRED_CHAT_KEYS_V117: tuple[str, ...] = (
     "cache_hit_price_difference",
     "history_compaction_threshold_messages",
     "history_compaction_ratio",
+    "private_chat_max_tokens",
 )
 
 

@@ -133,12 +133,6 @@ class SettingsMixin:
             if timeout > 0:
                 return timeout
         return 120.0
-    def _get_private_chat_max_tokens(self) -> int:
-        if self._config is not None:
-            val = getattr(self._config.chat, "private_chat_max_tokens", None)
-            if isinstance(val, int) and val > 0:
-                return val
-        return _chat_default("private_chat_max_tokens")
     def _get_private_chat_new_message_collect_seconds(self) -> float:
         if self._config is not None:
             val = getattr(

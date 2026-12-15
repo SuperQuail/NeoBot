@@ -238,30 +238,13 @@ class AgentPipelineMixin:
         native_vision_active: bool,
         vision_context: ReplyVisionContext,
     ) -> bool:
-        """私聊 token 守护与挂起恢复；返回 False 表示结束会话。
+        """私聊挂起恢复；返回 False 表示结束会话。
 
         私聊只在挂起静默超时（``private_chat_suspend_wait_seconds``，默认 4 小时）
-        或 token 守护（compact 失败）时结束会话。静默超时销毁前同样触发一次后台
-        历史压缩（非阻塞、按 queue_key 单飞，见 ``_schedule_history_compaction``）。
+        时结束会话。上下文过长检查（模型上下文窗口 80%/60% 升级链）在模型调用前
+        统一由 ``_apply_context_limit`` 完成，这里不再维护 token 预算守卫。静默
+        超时销毁前同样触发一次后台历史压缩（非阻塞、按 queue_key 单飞）。
         """
-        # Count the image appendix too; the automatic image budget must not
-        # bypass the existing total-context lifetime guard.
-        estimated_tokens = self._estimate_tokens(
-            vision_context.request_messages(messages) if native_vision_active else messages
-        )
-        # Token 超限 → 先做 compact 检查点；失败才结束会话。
-        if estimated_tokens >= self._get_private_chat_max_tokens():
-            self._logger.debug(
-                "私聊token超限，尝试 compact",
-                event="reply.compacting",
-                chat_flow_id=f"private:{queue_key}",
-                event_id=event.event_id,
-                queue_key=queue_key,
-                estimated_tokens=estimated_tokens,
-            )
-            if not await self._compact_private_history(messages, event=event, queue_key=queue_key):
-                return False
-
         # 私聊挂起，等待新消息或后台通知
         self._logger.debug(
             "私聊会话挂起等待新消息或通知",

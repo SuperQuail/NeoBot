@@ -85,7 +85,7 @@ def test_fetch_catalog_reads_provider_and_display_name(monkeypatch) -> None:
                     "object": "list",
                     "data": [
                         {"id": "deepseek/deepseek-chat", "display_name": "深度求索",
-                         "owned_by": "deepseek"},
+                         "owned_by": "deepseek", "context_window": 1048576},
                         {"id": "group/daily-coding", "display_name": "日常",
                          "owned_by": "magpie"},
                         {"id": "group/daily-coding", "display_name": "重复", "owned_by": "x"},
@@ -101,8 +101,18 @@ def test_fetch_catalog_reads_provider_and_display_name(monkeypatch) -> None:
 
     assert result["error"] == ""
     assert result["models"] == [
-        {"id": "deepseek/deepseek-chat", "name": "深度求索", "provider": "deepseek"},
-        {"id": "group/daily-coding", "name": "日常", "provider": "magpie"},
+        {
+            "id": "deepseek/deepseek-chat",
+            "name": "深度求索",
+            "provider": "deepseek",
+            "context_window": 1048576,
+        },
+        {
+            "id": "group/daily-coding",
+            "name": "日常",
+            "provider": "magpie",
+            "context_window": 0,
+        },
     ]
     # /api/hello 在网关根上，不在 /v1 下面
     assert client.requested[0] == "http://127.0.0.1:9983/api/hello"

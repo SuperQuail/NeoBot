@@ -249,6 +249,44 @@ async def compact_messages(
     }
 
 
+async def compact_all_messages(
+    provider: Any,
+    messages: list[dict[str, Any]],
+    *,
+    preamble: str = "Conversation to compact:",
+) -> dict[str, Any] | None:
+    """完整总结全部聊天消息，不保留原始上下文（只留 system 与一条检查点）。
+
+    用于上下文阈值升级链的最后一级：丢弃 reasoning 后仍超过 60% 窗口时，
+    把除 system 外的**全部**消息压成一条检查点消息。失败返回 ``None``（调用方
+    保持原上下文，不丢消息）。与 :func:`compact_messages` 一样不设本地截止时间。
+    """
+    if provider is None or not callable(getattr(provider, "chat", None)):
+        return None
+    system_messages = [m for m in messages if m.get("role") == "system"]
+    conversation = [m for m in messages if m.get("role") != "system"]
+    if not conversation:
+        return None
+    transcript = _render_transcript(conversation)
+    if len(transcript.strip()) < 20:
+        return None
+    outcome = await request_compact(
+        provider,
+        transcript=transcript,
+        preamble=preamble,
+    )
+    summary = str(outcome.text or "").strip()
+    if len(summary) < 20:
+        return None
+    checkpoint = checkpoint_message(summary)
+    return {
+        "messages": system_messages + [checkpoint],
+        "removed": len(conversation),
+        "summary": summary,
+        "checkpoint": checkpoint["content"],
+    }
+
+
 def archive_compact_guide() -> str:
     """档案压缩复用同一份 compact 指令的结构与标记约定。"""
     return (

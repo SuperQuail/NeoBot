@@ -1,8 +1,9 @@
 """0.11.6 -> 0.11.7：删除管线寿命 / 历史总结改造后失效的 [chat] 配置键。
 
-被删的 7 个键（上一轮把「按回复次数销毁管线」换成「一直挂起到静默超时」后就没有
+被删的 8 个键（上一轮把「按回复次数销毁管线」换成「一直挂起到静默超时」后就没有
 读者了，成本续用判定与配套的 CacheCalculator 也一并删除；历史总结改成语义
-「保留最近 N 条、销毁时压掉更早的全部」后，阈值 + 比例这套切分法同样失效）：
+「保留最近 N 条、销毁时压掉更早的全部」后，阈值 + 比例这套切分法同样失效；
+私聊不再维护 token 预算守卫，`private_chat_max_tokens` 也一并删除）：
 
 - ``group_chat_reply_lifespan``
 - ``cost_pipeline_enabled`` / ``cost_pipeline_threshold``
@@ -43,6 +44,7 @@ _RETIRED = (
     "cache_hit_price_difference",
     "history_compaction_threshold_messages",
     "history_compaction_ratio",
+    "private_chat_max_tokens",
 )
 
 
@@ -68,6 +70,7 @@ def _old_chat(**extra: Any) -> dict[str, Any]:
         "cache_hit_price_difference": 120,
         "history_compaction_threshold_messages": 500,
         "history_compaction_ratio": 0.6,
+        "private_chat_max_tokens": 250000,
         "group_chat_suspend_wait_seconds": 14400,
     }
     chat.update(extra)
@@ -90,7 +93,7 @@ def test_the_seven_retired_keys_are_removed() -> None:
     assert new["chat"]["group_chat_suspend_wait_seconds"] == 14400
 
 
-def test_retired_key_list_is_exactly_the_documented_seven() -> None:
+def test_retired_key_list_is_exactly_the_documented_eight() -> None:
     assert set(_RETIRED_CHAT_KEYS_V117) == set(_RETIRED)
 
 
@@ -167,6 +170,7 @@ def test_removed_values_are_written_to_the_snapshot(_isolated) -> None:
         "cache_hit_price_difference": 120,
         "history_compaction_threshold_messages": 500,
         "history_compaction_ratio": 0.6,
+        "private_chat_max_tokens": 250000,
     }
 
 

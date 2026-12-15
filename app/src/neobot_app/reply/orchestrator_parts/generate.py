@@ -7,108 +7,18 @@ from typing import Any
 from neobot_app.prompt.assembly import assemble_initial_messages
 from neobot_app.prompt.context import Scope
 from neobot_app.reply.event import ReplyEvent, ReplyState
-from neobot_app.reply.vision_context import append_image_context, labelled_tool_images, visible_content_length
+from neobot_app.reply.vision_context import append_image_context, labelled_tool_images
 from neobot_app.statistics.tracker import get_usage_tracker
 from ._runtime import asyncio
 from .prompt_blocks import tail_round_messages
 
 
 class GenerateMixin:
-    async def _compact_private_history(
-        self,
-        messages: list[dict],
-        *,
-        event: Any,
-        queue_key: str,
-    ) -> bool:
-        """私聊超限时把较早历史压成 DSH 风格检查点；失败返回 False。
-
-        这是**管线重建点**之一：压缩后 ``messages`` 的前缀被检查点替换，等价于
-        重新开一段历史。消息编号不跟着重置——检查点正文里已经引用了旧编号，
-        回退会撞号（见 prompt/session_numbering.py）。
-        """
-        from neobot_app.runtime.compact import compact_messages
-
-        original = len(messages)
-        max_tokens = self._get_private_chat_max_tokens()
-        # 一次 compact 后仍可能超限（检查点本身较大）；最多再压两轮。
-        for attempt in range(3):
-            retain = 8 if attempt == 0 else max(2, 8 // (attempt + 1))
-            try:
-                # 不传截止时间：压缩能跑多久由模型 provider 自己的超时决定
-                result = await compact_messages(
-                    self._provider,
-                    messages,
-                    retain=retain,
-                )
-            except Exception as exc:
-                self._logger.warning(
-                    "私聊上下文压缩失败",
-                    event="reply.compact_failed",
-                    chat_flow_id=f"private:{queue_key}",
-                    event_id=event.event_id,
-                    queue_key=queue_key,
-                    error=f"{type(exc).__name__}: {exc}",
-                )
-                return False
-            if not result:
-                self._logger.warning(
-                    "私聊上下文压缩未产生有效检查点",
-                    event="reply.compact_failed",
-                    chat_flow_id=f"private:{queue_key}",
-                    event_id=event.event_id,
-                    queue_key=queue_key,
-                    attempt=attempt + 1,
-                )
-                return False
-            messages[:] = result["messages"]
-            estimated = self._estimate_tokens(messages)
-            self._logger.info(
-                "私聊上下文已压缩",
-                event="reply.compacted",
-                chat_flow_id=f"private:{queue_key}",
-                event_id=event.event_id,
-                queue_key=queue_key,
-                attempt=attempt + 1,
-                removed_messages=result.get("removed", 0),
-                messages_before=original,
-                messages_after=len(messages),
-                estimated_tokens=estimated,
-                max_tokens=max_tokens,
-            )
-            self._record_debug(
-                "private_context_compacted",
-                event,
-                queue_key=queue_key,
-                attempt=attempt + 1,
-                removed=result.get("removed", 0),
-                before=original,
-                after=len(messages),
-                estimated_tokens=estimated,
-                max_tokens=max_tokens,
-            )
-            if estimated < max_tokens:
-                return True
-        self._logger.warning(
-            "私聊上下文压缩后仍超限",
-            event="reply.compact_failed",
-            chat_flow_id=f"private:{queue_key}",
-            event_id=event.event_id,
-            queue_key=queue_key,
-            estimated_tokens=estimated,
-            max_tokens=max_tokens,
-        )
-        return False
-
     @staticmethod
     def _estimate_tokens(messages: list[dict]) -> int:
-        total_chars = sum(
-            len(str({key: value for key, value in m.items() if key != "content"}))
-            + visible_content_length(m.get("content"))
-            for m in messages
-        )
-        # 中文为主：1 字符 ≈ 1.3-1.5 token；用 /0.75 做偏保守估计
-        return int(total_chars / 0.75)
+        from neobot_app.runtime.context_limit import estimate_messages_tokens
+
+        return estimate_messages_tokens(messages)
 
     def _history_queue_for_event(self, event: ReplyEvent) -> tuple[Any, str]:
         """common 模式的 (队列, 队列键)：agent 模式由调用方直接传，这里从事件反查。"""
@@ -181,6 +91,16 @@ class GenerateMixin:
             tail_context=tail_context,
             history_summary=history_summary,
         )
+        # 上下文窗口阈值：群聊/私聊、agent/common 共用同一套判定。
+        context_limit = getattr(self, "_apply_context_limit", None)
+        if callable(context_limit):
+            await context_limit(
+                event,
+                messages,
+                queue=history_queue,
+                queue_key=history_queue_key,
+                stage="common",
+            )
         common_image_parts: list[dict] = []
         if getattr(self._provider, "native_vision", False) is True:
             from neobot_app.skills.image_context_skill import ImageContextSkill

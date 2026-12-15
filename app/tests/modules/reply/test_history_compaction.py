@@ -156,9 +156,6 @@ class _Stub(AgentPromptMixin, AgentPipelineMixin):
     def _get_private_chat_suspend_wait_seconds(self) -> int:
         return 300
 
-    def _get_private_chat_max_tokens(self) -> int:
-        return 10**9
-
     def _estimate_tokens(self, messages) -> int:
         return 0
 

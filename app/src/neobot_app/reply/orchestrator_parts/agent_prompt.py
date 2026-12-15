@@ -91,6 +91,312 @@ class AgentPromptMixin:
             return
         getattr(logger, level, logger.info)(message, **fields)
 
+    # ── 上下文窗口阈值策略（群聊 / 私聊 / 预热共用）──────────────────
+
+    def _context_window_limit(self) -> int:
+        """当前模型提供的上下文窗口大小（tokens）；未知返回 0。"""
+        from neobot_app.runtime.context_limit import resolve_context_window
+
+        return resolve_context_window(getattr(self, "_provider", None))
+
+    def _context_tokens(self, messages: list[dict]) -> int:
+        """估算消息列表的 token 数；优先使用编排器已有的估算实现（便于测试注入）。"""
+        estimator = getattr(self, "_estimate_tokens", None)
+        if callable(estimator):
+            try:
+                return int(estimator(messages))
+            except Exception:  # noqa: BLE001 - 回退共享估算
+                pass
+        from neobot_app.runtime.context_limit import estimate_messages_tokens
+
+        return estimate_messages_tokens(messages)
+
+    def _persist_context_full_summary(
+        self,
+        event: Any,
+        queue: Any,
+        queue_key: str,
+        summary: str,
+    ) -> bool:
+        """完整总结后把总结写进内存存储并覆盖当前全部队列条目（不保留原文）。"""
+        if queue is None or not str(queue_key or ""):
+            return False
+        try:
+            from neobot_app.runtime.history_summary import (
+                build_record,
+                max_message_id,
+                merge_covered_keys,
+            )
+
+            pending = []
+            getter = getattr(queue, "pending_evicted_entries", None)
+            if callable(getter):
+                pending = list(getter(queue_key) or ())
+            window = list(queue.entries(queue_key) or ())
+            all_entries = pending + window
+            identities: list[str] = []
+            for entry in all_entries:
+                if self._is_timestamp_entry(entry):
+                    continue
+                identity_getter = getattr(queue, "entry_identity", None)
+                identity = (
+                    str(identity_getter(entry) or "")
+                    if callable(identity_getter)
+                    else ""
+                )
+                if identity:
+                    identities.append(identity)
+            previous = None
+            load = getattr(self, "_load_history_summary", None)
+            if callable(load):
+                try:
+                    previous = load(event, queue_key)
+                except Exception:
+                    previous = None
+            covered = merge_covered_keys(
+                getattr(previous, "covered_keys", ()) if previous is not None else (),
+                identities,
+            )
+            record = build_record(
+                queue_key=queue_key,
+                summary=summary,
+                covered_keys=covered,
+                max_covered_message_id=max_message_id(all_entries),
+                covered_count=len(covered),
+            )
+            store = None
+            store_getter = getattr(self, "_history_summary_store", None)
+            if callable(store_getter):
+                store = store_getter()
+            saved = bool(store.save(record)) if store is not None else False
+            drop = getattr(queue, "drop_evicted_entries", None)
+            if callable(drop) and identities:
+                drop(queue_key, identities)
+            return saved
+        except Exception as exc:  # noqa: BLE001 - 持久化失败不影响当前回复
+            self._history_log(
+                "warning",
+                "完整上下文总结写入失败",
+                event="reply.context_limit_persist_failed",
+                event_id=getattr(event, "event_id", None),
+                queue_key=queue_key,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return False
+
+    async def _reset_agno_history_after_rewrite(
+        self, queue_key: str, state: Any = None
+    ) -> None:
+        """上下文被压缩/剥 reasoning/完整总结后，清掉旧的 Agno 会话并重置水位线。"""
+        if state is not None:
+            try:
+                setattr(state, "agno_sent_through", None)
+            except Exception:  # noqa: BLE001 - 状态替身不强求可写
+                pass
+        if not str(queue_key or ""):
+            return
+        try:
+            from neobot_app.reply.agno_adapter.session import (
+                get_session_store,
+                session_id_for,
+            )
+
+            store = get_session_store()
+            if store.enabled:
+                await store.clear_session(session_id_for(queue_key))
+        except Exception as exc:  # noqa: BLE001 - 会话清理失败不阻塞回复
+            self._history_log(
+                "warning",
+                "上下文重写后清理 Agno 会话失败",
+                event="reply.context_limit_session_clear_failed",
+                queue_key=queue_key,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+
+    async def _apply_context_limit(
+        self,
+        event: Any,
+        messages: list[dict],
+        *,
+        queue: Any = None,
+        queue_key: str = "",
+        queue_copy: Any = None,
+        persist_summary: bool = False,
+        stage: str = "",
+        state: Any = None,
+    ) -> str:
+        """按模型上下文窗口执行 80% / 60% 升级链；返回最终动作名。
+
+        1. 占用 >=80%：用共享压缩（较早消息 → 检查点，保留最近 8 条）自动总结一次；
+        2. 压缩后仍 >60%：移除上下文与队列历史里的全部 reasoning block；
+        3. 仍 >60%：把全部聊天消息压成一条完整总结，不保留原始上下文。
+        """
+        from neobot_app.runtime.context_limit import (
+            should_auto_summarize,
+            should_drop_reasoning,
+            strip_reasoning_blocks,
+            strip_reasoning_from_queue,
+        )
+
+        window = self._context_window_limit()
+        if window <= 0:
+            return "unknown"
+        tokens = self._context_tokens(messages)
+        if not should_auto_summarize(tokens, window):
+            return "ok"
+        event_id = getattr(event, "event_id", None)
+        self._history_log(
+            "info",
+            "上下文占用达到阈值，触发自动总结",
+            event="reply.context_limit_summarize",
+            event_id=event_id,
+            queue_key=queue_key,
+            stage=stage,
+            tokens=tokens,
+            context_window=window,
+        )
+        summary_text = ""
+        compacted = None
+        try:
+            from neobot_app.runtime.compact import compact_messages
+
+            compacted = await compact_messages(
+                getattr(self, "_provider", None), messages, retain=8
+            )
+        except Exception as exc:  # noqa: BLE001 - 压缩失败继续按原上下文判定
+            self._history_log(
+                "warning",
+                "上下文阈值自动总结失败，继续检查后续阈值",
+                event="reply.context_limit_summarize_failed",
+                event_id=event_id,
+                queue_key=queue_key,
+                stage=stage,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        if compacted:
+            messages[:] = compacted["messages"]
+            await self._reset_agno_history_after_rewrite(queue_key, state)
+            summary_text = str(compacted.get("summary") or "")
+            if persist_summary and queue is not None and summary_text:
+                self._persist_context_full_summary(
+                    event, queue, queue_key, summary_text
+                )
+        tokens = self._context_tokens(messages)
+        if not should_drop_reasoning(tokens, window):
+            if event is not None:
+                self._record_debug(
+                    "context_limit_summarized",
+                    event,
+                    queue_key=queue_key,
+                    context_stage=stage,
+                    tokens=tokens,
+                    context_window=window,
+                )
+            return "summarized"
+
+        removed = strip_reasoning_blocks(messages)
+        removed += strip_reasoning_from_queue(queue, queue_key)
+        if queue_copy is not None and queue_copy is not queue:
+            removed += strip_reasoning_from_queue(queue_copy, queue_key)
+        if removed:
+            await self._reset_agno_history_after_rewrite(queue_key, state)
+        self._history_log(
+            "info",
+            "上下文压缩后仍超过 60%，丢弃全部 reasoning block",
+            event="reply.context_limit_drop_reasoning",
+            event_id=event_id,
+            queue_key=queue_key,
+            stage=stage,
+            tokens=tokens,
+            context_window=window,
+            removed=removed,
+        )
+        tokens = self._context_tokens(messages)
+        if not should_drop_reasoning(tokens, window):
+            return "reasoning_dropped"
+
+        full = None
+        try:
+            from neobot_app.runtime.compact import compact_all_messages
+
+            full = await compact_all_messages(
+                getattr(self, "_provider", None), messages
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._history_log(
+                "warning",
+                "上下文完整总结失败，保留当前上下文",
+                event="reply.context_limit_full_summary_failed",
+                event_id=event_id,
+                queue_key=queue_key,
+                stage=stage,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        if not full:
+            return "full_summary_failed"
+        messages[:] = full["messages"]
+        await self._reset_agno_history_after_rewrite(queue_key, state)
+        full_summary = str(full.get("summary") or "")
+        self._persist_context_full_summary(event, queue, queue_key, full_summary)
+        self._history_log(
+            "info",
+            "丢弃 reasoning 后仍超过 60%，已完整总结全部聊天消息",
+            event="reply.context_limit_full_summary",
+            event_id=event_id,
+            queue_key=queue_key,
+            stage=stage,
+            tokens=tokens,
+            context_window=window,
+            summary_chars=len(full_summary),
+        )
+        return "full_summary"
+
+    async def apply_context_limit_after_warmup(
+        self,
+        queue: Any,
+        queue_key: str,
+        *,
+        kind: str = "private",
+    ) -> str:
+        """私聊/群聊初次预热后检查模型上下文限制；超阈值直接触发一次总结。"""
+        if getattr(self, "_closed", False):
+            return "closed"
+        try:
+            from neobot_app.prompt.role_messages import build_role_messages
+
+            role_messages = build_role_messages(queue, queue_key)
+        except Exception as exc:  # noqa: BLE001 - 预热检查失败不影响后续消息
+            self._history_log(
+                "warning",
+                "预热上下文估算失败，跳过阈值检查",
+                event="reply.context_limit_warmup_failed",
+                queue_key=queue_key,
+                kind=kind,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return "error"
+        messages: list[dict] = [{"role": "system", "content": ""}] + list(
+            role_messages or ()
+        )
+        action = await self._apply_context_limit(
+            None,
+            messages,
+            queue=queue,
+            queue_key=queue_key,
+            persist_summary=True,
+            stage=f"{kind}_warmup",
+        )
+        if action not in ("ok", "unknown"):
+            self._history_log(
+                "info",
+                "预热上下文阈值检查完成",
+                event="reply.context_limit_warmup_checked",
+                queue_key=queue_key,
+                kind=kind,
+                action=action,
+            )
+        return action
+
     def _history_compaction_tasks(self) -> dict[str, Any]:
         """该编排器在跑的后台历史压缩任务：queue_key -> Task（单飞依据）。"""
         tasks = getattr(self, self._HISTORY_COMPACTION_TASKS_ATTR, None)
