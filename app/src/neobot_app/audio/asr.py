@@ -25,6 +25,7 @@ from neobot_contracts.ports.logging import Logger, NullLogger
 from neobot_app.audio.ffmpeg_install import FFmpegTools, ensure_ffmpeg
 from neobot_app.config.schemas.bot import ASR as ASRConfig
 from neobot_app.config.schemas.env import EnvConfig
+from neobot_app.utils.http import httpx_verify_for_url
 
 #: 注入点：测试传一个不联网的 resolver，生产走 ensure_ffmpeg。
 FFmpegResolver = Callable[[], Awaitable[FFmpegTools | None]]
@@ -66,6 +67,7 @@ class ASRService:
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 timeout=httpx.Timeout(float(config.timeout_seconds), connect=10.0),
                 transport=transport,
+                verify=httpx_verify_for_url(self._base_url, trust_env=False),
             )
             if self._base_url
             else None

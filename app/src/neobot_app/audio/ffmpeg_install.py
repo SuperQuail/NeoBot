@@ -24,6 +24,7 @@ import httpx
 from neobot_contracts.ports.logging import Logger, NullLogger
 
 from neobot_app.core.constants import DATA_DIR
+from neobot_app.utils.http import shared_ssl_context
 
 #: BtbN 的 master 版 win64 gpl 包（自带 ffmpeg/ffprobe）。
 BTBN_URL = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
@@ -195,7 +196,9 @@ async def _probe_first_byte(url: str) -> bool:
     """GET stream，收到首个非空 chunk 即视为可用；不写盘、立刻释放连接。"""
     try:
         async with httpx.AsyncClient(
-            follow_redirects=True, timeout=httpx.Timeout(_PROBE_TIMEOUT)
+            follow_redirects=True,
+            timeout=httpx.Timeout(_PROBE_TIMEOUT),
+            verify=shared_ssl_context(trust_env=True),
         ) as client:
             async with client.stream("GET", url) as response:
                 if response.is_error:
@@ -213,6 +216,7 @@ async def _download(url: str, dest: Path) -> None:
         async with httpx.AsyncClient(
             follow_redirects=True,
             timeout=httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=30.0),
+            verify=shared_ssl_context(trust_env=True),
         ) as client:
             async with client.stream("GET", url) as response:
                 response.raise_for_status()

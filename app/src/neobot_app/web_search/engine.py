@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 from bs4 import BeautifulSoup
 
+from neobot_app.utils.http import httpx_verify_for_url, shared_ssl_context
 from neobot_app.web_search.models import SearchResponse, SearchResult
 from neobot_app.web_search.urls import host_of, normalize_for_dedup, normalize_result_url
 from neobot_app.web_search.validate import (
@@ -120,6 +121,7 @@ class BingSearchEngine(BaseSearchEngine):
                 follow_redirects=True,
                 headers=dict(BROWSER_HEADERS),
                 limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+                verify=shared_ssl_context(trust_env=True),
             )
             self._client = client
             self._warmed = False
@@ -489,7 +491,10 @@ class DeepSeekSearchEngine(BaseSearchEngine):
             "need_content": False,
         }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                verify=httpx_verify_for_url(self.endpoint, trust_env=True),
+            ) as client:
                 resp = await client.post(
                     self.endpoint,
                     json=payload,

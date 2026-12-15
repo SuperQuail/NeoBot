@@ -71,7 +71,14 @@ async def _handle_download_file(self: SandboxManagerSkill, args: dict) -> str:
 
     try:
         import httpx
-        async with httpx.AsyncClient(timeout=float(timeout_seconds), follow_redirects=False) as client:
+
+        from neobot_app.utils.http import httpx_verify_for_url
+
+        async with httpx.AsyncClient(
+            timeout=float(timeout_seconds),
+            follow_redirects=False,
+            verify=httpx_verify_for_url(url, trust_env=True),
+        ) as client:
             data = await _download_with_redirects(client, url)
 
         # 检查沙箱总容量

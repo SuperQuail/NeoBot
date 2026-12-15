@@ -13,6 +13,7 @@ from neobot_chat import get_registered_model
 from neobot_app.config.schemas.bot import TTS as TTSConfig
 from neobot_app.core import DATA_DIR
 from neobot_app.utils.file_helper import create_audio_segment
+from neobot_app.utils.http import httpx_verify_for_url
 
 
 _REFERENCE_VOICE_NAME = "neo-default-voice"
@@ -67,6 +68,10 @@ class TTSService:
                 connect=min(self._model.settings.timeout_seconds, 10.0),
             ),
             trust_env=bool(getattr(self._model, "use_system_proxy", False)),
+            verify=httpx_verify_for_url(
+                self._model.base_url,
+                trust_env=bool(getattr(self._model, "use_system_proxy", False)),
+            ),
         )
 
     @property

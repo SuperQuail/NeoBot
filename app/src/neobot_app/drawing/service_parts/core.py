@@ -16,6 +16,7 @@ from neobot_contracts.ports.logging import Logger, NullLogger
 from neobot_contracts.ports.unit_of_work import UnitOfWorkFactory
 
 from neobot_app.core import DATA_DIR
+from neobot_app.utils.http import httpx_verify_for_url, shared_ssl_context
 from neobot_app.drawing.config import (
     DrawServiceConfig,
 )
@@ -89,12 +90,17 @@ class CoreMixin:
                 headers={"Authorization": f"Bearer {model.api_key}"},
                 timeout=httpx.Timeout(model_timeout, connect=min(model_timeout, 10.0)),
                 trust_env=bool(getattr(model, "use_system_proxy", False)),
+                verify=httpx_verify_for_url(
+                    model.base_url,
+                    trust_env=bool(getattr(model, "use_system_proxy", False)),
+                ),
             )
         self._model = self._models.get(self._default_model_name)
         self._client = self._clients.get(self._default_model_name)
         # 用户可控 URL 下载使用无凭据 client，避免 API Key 外发
         self._public_client = httpx.AsyncClient(
             timeout=httpx.Timeout(timeout, connect=min(timeout, 10.0)),
+            verify=shared_ssl_context(trust_env=True),
         )
         self._cleanup_task: asyncio.Task[None] | None = None
 

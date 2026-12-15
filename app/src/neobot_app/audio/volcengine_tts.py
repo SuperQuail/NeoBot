@@ -12,6 +12,7 @@ from neobot_app.config.schemas.bot import HuoShanTTS as HuoShanTTSConfig
 from neobot_app.config.schemas.bot import TTS as TTSConfig
 from neobot_app.core import DATA_DIR
 from neobot_app.utils.file_helper import create_audio_segment
+from neobot_app.utils.http import shared_ssl_context
 
 
 _VOLCENGINE_UID = "neo-bot-user"
@@ -54,6 +55,7 @@ class VolcengineTTSService:
         self._client = httpx.AsyncClient(
             headers=headers,
             timeout=httpx.Timeout(120.0, connect=10.0),
+            verify=shared_ssl_context(trust_env=True),
         )
 
     @property
