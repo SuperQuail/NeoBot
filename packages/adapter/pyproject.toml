@@ -1,6 +1,6 @@
 [project]
 name = "neobot-adapter"
-version = "2.3.0"
+version = "3.0.0-a1"
 description = "Add your description here"
 readme = "README.md"
 authors = [
