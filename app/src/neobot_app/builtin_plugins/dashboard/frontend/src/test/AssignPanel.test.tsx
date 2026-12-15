@@ -561,10 +561,15 @@ describe('AssignPanel 用途分配', () => {
     updated.revision = '00000000000000000000000000000011';
     updated.library![0] = {
       ...updated.library![0],
+      model_ref: 'demo-chat-basic',
       provider: 'magpie',
       model_name: 'demo/chat-basic',
       is_magpie: true,
       source: 'magpie',
+    };
+    updated.assignments = {
+      roles: { primary_chat_model: 'demo-chat-basic', vision_model: '' },
+      creator_image_models: ['image'],
     };
     vi.mocked(api.configModels)
       .mockResolvedValueOnce(ok(structuredClone(PAYLOAD)))
@@ -582,16 +587,37 @@ describe('AssignPanel 用途分配', () => {
     expect(convert).toBeEnabled();
     await user.click(convert);
 
-    await waitFor(() => expect(api.modelsLibrarySave).toHaveBeenCalledTimes(1));
-    expect(api.modelsLibrarySave).toHaveBeenCalledWith(
+    await waitFor(() => expect(api.modelsLibrarySave).toHaveBeenCalledTimes(2));
+    expect(api.modelsLibrarySave).toHaveBeenNthCalledWith(
+      1,
       expect.objectContaining({
         action: 'upsert',
         revision: PAYLOAD.revision,
         entry: expect.objectContaining({
-          model_ref: 'main',
+          model_ref: 'demo-chat-basic',
           provider: 'magpie',
           model_name: 'demo/chat-basic',
         }),
+      }),
+    );
+    await waitFor(() =>
+      expect(api.modelsAssignmentsSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          revision: updated.revision,
+          assignments: expect.objectContaining({
+            primary_chat_model: 'demo-chat-basic',
+            vision_model: '',
+            creator_image_models: ['image'],
+          }),
+        }),
+      ),
+    );
+    expect(api.modelsLibrarySave).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        action: 'delete',
+        model_ref: 'main',
+        revision: updated.revision,
       }),
     );
     await waitFor(() =>

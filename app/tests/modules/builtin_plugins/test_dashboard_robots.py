@@ -150,6 +150,18 @@ async def test_robots_header_covers_static_errors_redirects_and_extensions(panel
     assert cached.headers["X-Robots-Tag"] == POLICY
 
 
+async def test_stale_hashed_asset_falls_back_to_current_chunk(panel_factory) -> None:
+    _, client = await panel_factory()
+    assets = server_module._STATIC_DIR / "assets"
+    (assets / "Deploy-current1.js").write_text("export const current = true;", encoding="utf-8")
+
+    stale = await client.get("/assets/Deploy-oldhash1.js")
+    assert stale.status == 200
+    assert await stale.text() == "export const current = true;"
+    unknown = await client.get("/assets/Unknown-oldhash1.js")
+    assert unknown.status == 404
+
+
 @pytest.mark.parametrize("agent", ["Mozilla/5.0", "Googlebot/2.1", "ExampleCrawler/1.0"])
 async def test_robots_policy_does_not_change_authentication_or_block_user_agents(panel_factory, agent):
     _, client = await panel_factory()

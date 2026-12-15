@@ -283,8 +283,8 @@ function AssignPanel() {
     [candidatesByRole],
   );
   const conversionPlan = useMemo(
-    () => planMagpieConversion(library, magpie.catalog),
-    [library, magpie.catalog],
+    () => planMagpieConversion(library, magpie.catalog, data?.assignments),
+    [library, magpie.catalog, data?.assignments],
   );
 
   // 每个用途的「已保存引用」「当前选择」与校验结果一次算完，渲染只读结果。
@@ -476,6 +476,10 @@ function AssignPanel() {
       let done = 0;
       let failure = '';
       for (const item of conversionPlan.items) {
+        if (item.reuse) {
+          done += 1;
+          continue;
+        }
         const result = await api.modelsLibrarySave({
           action: 'upsert',
           entry: item.entry,
@@ -490,6 +494,38 @@ function AssignPanel() {
         }
         revision = result.data?.revision ?? revision;
         done += 1;
+      }
+      // 先把调用方引用改到 Magpie 条目的新引用名，再删除旧原生条目。
+      if (!failure && conversionPlan.assignmentsChanged) {
+        const assigned = await api.modelsAssignmentsSave({
+          assignments: conversionPlan.assignments,
+          revision,
+        });
+        if (!assigned.ok) {
+          failure =
+            assigned.status === 409
+              ? '模型库已被其他会话修改，请重新读取后再转换'
+              : assigned.error || '同步模型引用失败';
+        } else {
+          revision = assigned.data?.revision ?? revision;
+        }
+      }
+      if (!failure) {
+        for (const oldRef of conversionPlan.deleted_refs) {
+          const removed = await api.modelsLibrarySave({
+            action: 'delete',
+            model_ref: oldRef,
+            revision,
+          });
+          if (!removed.ok) {
+            failure =
+              removed.status === 409
+                ? '模型库已被其他会话修改，请重新读取后再转换'
+                : removed.error || `删除旧模型 ${oldRef} 失败`;
+            break;
+          }
+          revision = removed.data?.revision ?? revision;
+        }
       }
       const refreshed = await api.configModels();
       if (!refreshed.ok || !refreshed.data) {

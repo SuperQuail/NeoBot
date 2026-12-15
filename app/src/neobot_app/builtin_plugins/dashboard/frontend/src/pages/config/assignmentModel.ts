@@ -371,7 +371,12 @@ function normalizeProviderLabel(value: unknown): string {
 }
 
 export interface MagpieConversionItem {
+  /** 原来的原生条目引用名（转换成功后会被删除） */
+  from_ref: string;
+  /** 新 Magpie 条目的引用名；assignments 会同步改为引用它 */
   model_ref: string;
+  /** true 表示命中了已有 Magpie 条目，无需新建/覆盖 */
+  reuse: boolean;
   from_provider: string;
   from_model_name: string;
   to_model_name: string;
@@ -383,26 +388,42 @@ export interface MagpieConversionItem {
 export interface MagpieConversionPlan {
   items: MagpieConversionItem[];
   skipped: ModelItem[];
+  /** 已把旧引用名替换为 Magpie 新引用名的 assignments（可直接提交保存） */
+  assignments: Record<string, unknown>;
+  assignmentsChanged: boolean;
+  /** 转换完成后需要删除的原生模型引用名 */
+  deleted_refs: string[];
 }
 
 /**
- * 为「一键转为 Magpie 托管」生成模型库原地更新计划。
+ * 为「一键转为 Magpie 托管」生成模型库 + 引用同步计划。
  *
  * 只在 Magpie 目录里能唯一匹配到模型 id 时才转换：
  * - 完整 id 相同最优先；
  * - 否则按 `/` 后的模型名匹配，并优先同供应商；
  * - 多个不同 id 并列匹配时跳过，避免把模型改错。
- * 已托管的模型不参与；引用名、model_type、display_name 与已有 settings 保留。
+ * 新条目按目录 id 生成 Magpie 引用名；同时把 assignments 中旧引用名替换成新
+ * 引用名（原引用再删除），确保角色引用真正指向 Magpie 来源。
  */
 export function planMagpieConversion(
   library: ModelItem[],
   catalog: MagpieCatalog | null,
+  assignments?: ModelsPayload['assignments'] | null,
 ): MagpieConversionPlan {
   const catalogModels = (catalog?.models || []).filter(
     (model) => !!model?.id && !GROUP_ROUTE.test(String(model.id)),
   );
+  const taken = new Set(library.map((item) => String(item.model_ref ?? '').trim()).filter(Boolean));
+  const existingMagpieByModel = new Map<string, string>();
+  for (const item of library) {
+    if (!isMagpieModel(item)) continue;
+    const name = modelNameOf(item).trim();
+    const ref = String(item.model_ref ?? '').trim();
+    if (name && ref && !existingMagpieByModel.has(name)) existingMagpieByModel.set(name, ref);
+  }
   const items: MagpieConversionItem[] = [];
   const skipped: ModelItem[] = [];
+  const refMap = new Map<string, string>();
   for (const model of library) {
     if (isMagpieModel(model)) continue;
     const ref = String(model.model_ref ?? '').trim();
@@ -443,6 +464,10 @@ export function planMagpieConversion(
       continue;
     }
     const matched = best[0].candidate;
+    const existingRef = existingMagpieByModel.get(matched.id);
+    const targetRef = existingRef || autoRefFor(matched.id, taken);
+    const reuse = !!existingRef;
+    if (!reuse) taken.add(targetRef);
     const baseEntry =
       typeof model.entry === 'object' && model.entry
         ? { ...(model.entry as Record<string, unknown>) }
@@ -452,7 +477,7 @@ export function planMagpieConversion(
     );
     const entry: Record<string, unknown> = {
       ...baseEntry,
-      model_ref: ref,
+      model_ref: targetRef,
       model_type: String(model.model_type || baseEntry.model_type || 'chat'),
       display_name: displayName,
       provider: MAGPIE_PROVIDER,
@@ -460,7 +485,9 @@ export function planMagpieConversion(
       ...(matched.context_window ? { context_window: matched.context_window } : {}),
     };
     items.push({
-      model_ref: ref,
+      from_ref: ref,
+      model_ref: targetRef,
+      reuse,
       from_provider: String(model.provider || ''),
       from_model_name: modelName,
       to_model_name: matched.id,
@@ -468,6 +495,44 @@ export function planMagpieConversion(
       to_label: magpieLabel(matched, matched.id),
       entry,
     });
+    refMap.set(ref, targetRef);
   }
-  return { items, skipped };
+
+  const flatAssignments: Record<string, unknown> = {};
+  if (assignments) {
+    for (const [role, value] of Object.entries(assignments.roles || {})) {
+      flatAssignments[role] = value;
+    }
+    if (Array.isArray(assignments.creator_image_models)) {
+      flatAssignments.creator_image_models = [...assignments.creator_image_models];
+    }
+  }
+  const nextAssignments: Record<string, unknown> = {};
+  for (const [role, value] of Object.entries(flatAssignments)) {
+    if (role === 'creator_image_models' && Array.isArray(value)) {
+      nextAssignments[role] = Array.from(
+        new Set(value.map((item) => refMap.get(String(item)) ?? String(item))),
+      );
+    } else if (typeof value === 'string') {
+      nextAssignments[role] = refMap.get(value) ?? value;
+    } else {
+      nextAssignments[role] = value;
+    }
+  }
+  const assignmentsChanged =
+    JSON.stringify(nextAssignments) !== JSON.stringify(flatAssignments);
+  const deleted_refs = Array.from(
+    new Set(
+      items
+        .map((item) => item.from_ref)
+        .filter((ref) => ref !== refMap.get(ref) && refMap.has(ref)),
+    ),
+  );
+  return {
+    items,
+    skipped,
+    assignments: nextAssignments,
+    assignmentsChanged,
+    deleted_refs,
+  };
 }
