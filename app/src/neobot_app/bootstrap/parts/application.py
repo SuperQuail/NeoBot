@@ -77,7 +77,6 @@ def create_application(*, owns_plugins: bool = True) -> NeoBotApplication:
     asr_service = state.asr_service
     avatar_store = state.avatar_store
     bili_runtime = state.bili_runtime
-    cache_calculator = state.cache_calculator
     chat_flow_registry = state.chat_flow_registry
     context_recorder = state.context_recorder
     creator_image_service = state.creator_image_service
@@ -147,7 +146,6 @@ def create_application(*, owns_plugins: bool = True) -> NeoBotApplication:
             ),
             "standby_service": (standby_service, "待机服务（只保留核心服务 / 软重启运行）"),
             "prompt_analyzer": (prompt_analyzer, "提示词分析（面板分析页）"),
-            "cache_calculator": (cache_calculator, "缓存命中计算器"),
             "skill_manager": (skill_manager, "Skill 管理器"),
             "markdown_skill_registry": (markdown_skill_registry, "Markdown Skill 注册表"),
             "agent_registry": (agent_registry, "Agent 注册表"),

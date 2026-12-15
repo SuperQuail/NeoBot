@@ -17,6 +17,25 @@ if TYPE_CHECKING:
 
 class AgentToolsetMixin:
 
+    def _reviewer_provider(self) -> Any:
+        """自动审查用 provider：agent.tools.reviewer_model 配了就用它，否则沿用主模型。
+
+        每轮回复都会装配一次工具集，这里按（引用名, 主模型 provider）缓存，
+        避免每条消息都新建一个 provider。
+        """
+        from neobot_app.agent_tools.review import (
+            resolve_reviewer_provider,
+            reviewer_model_ref,
+        )
+
+        key = (reviewer_model_ref(self._config), id(self._provider))
+        cache = getattr(self, "_reviewer_provider_cache", None)
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        provider = resolve_reviewer_provider(self._config, self._provider, logger=self._logger)
+        self._reviewer_provider_cache = (key, provider)
+        return provider
+
     def _agent_conversation_ids(self, event: ReplyEvent) -> tuple[str, str, str | None]:
         """本轮会话 kind/id 与当前用户 id（工具回调与工具集构建共用）。
 
@@ -133,6 +152,10 @@ class AgentToolsetMixin:
             agent_history=messages,
             skills_registry=self._markdown_skills,
             allowed_tools=allowed_tools,
+            tool_approval_required=list(
+                getattr(getattr(self._config, "chat", None), "tool_approval_required", None) or []
+            ),
+            tool_approval_handler=getattr(self, "_tool_approval_handler", None),
             official_platform=self._is_official_platform(event),
             wait_cooldown_seconds=self._get_wait_cooldown_seconds(),
             ai_reply_check=self._get_ai_reply_check(),            ai_reply_check_lightweight=self._get_ai_reply_check_lightweight(),
@@ -146,7 +169,7 @@ class AgentToolsetMixin:
             config=self._config,
             config_update_callback=self._config_update_callback,
             native_vision_provider=self._provider,
-            reviewer=self._provider,
+            reviewer=self._reviewer_provider(),
             auto_review=bool(
                 getattr(getattr(getattr(self._config, "agent", None), "tools", None), "auto_review", True)
             ),
@@ -232,13 +255,13 @@ class AgentToolsetMixin:
                 prob = 0.1
             try:
                 random_limit = int(
-                    getattr(self._config.chat, "emoji_random_candidate_count", 10)
+                    10
                 )
             except (TypeError, ValueError):
                 random_limit = 10
             try:
                 favorite_limit = int(
-                    getattr(self._config.chat, "emoji_favorite_limit", 10)
+                    10
                 )
             except (TypeError, ValueError):
                 favorite_limit = 10

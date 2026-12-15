@@ -29,8 +29,8 @@ _DYNAMIC: dict[str, dict[str, object]] = {
     "silent_nudge": {"silent_nudge": True},
     "no_tool_call_reminder": {"no_tool_call_reminder": True},
     "prev_no_tool_call_reminder": {"prev_no_tool_call_reminder": True},
-    "current_time": {"time_variant": "full"},
-    "current_time_short": {"time_variant": "short"},
+    "current_time": {"time_context": True},
+    "current_time_short": {"time_context_short": True},
 }
 
 #: agent 模式能力开关（skill / 工具包 / 原生视觉块依赖）。
@@ -80,6 +80,9 @@ def _run_stage(block: Block, composer: PromptComposer, ctx) -> tuple[bool, list[
     if block.stage is Stage.CONTEXT:
         build = composer.build_context(ctx)
         return block.id in build.rendered, [message["content"] for message in build.messages]
+    if block.stage is Stage.TAIL_DATA:
+        texts = [message["content"] for message in composer.build_tail_messages(ctx)]
+        return composer.render_block(block, ctx) in texts, texts
     if block.stage in (Stage.RUNTIME_DATA, Stage.REMINDER, Stage.TIME):
         messages = composer.inject([], ctx, RuntimeState())
         texts = [message["content"] for message in messages]

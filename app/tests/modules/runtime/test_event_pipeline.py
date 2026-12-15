@@ -328,7 +328,7 @@ def _fast_private_config() -> BotConfig:
     return BotConfig(
         bot=Bot(account=0),
         chat=Chat(
-            private_chat_dynamic_warmup=False, private_chat_reply_delay_seconds=0.0
+            private_chat_dynamic_warmup=False
         ),
     )
 
@@ -547,7 +547,6 @@ def _sleep_config() -> BotConfig:
         bot=Bot(account=0),
         chat=Chat(
             private_chat_dynamic_warmup=False,
-            private_chat_reply_delay_seconds=0.0,
             at_mention_reply_delay_seconds=0.0,
         ),
     )

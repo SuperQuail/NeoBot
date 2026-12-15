@@ -1,4 +1,4 @@
-"""全局 cot 提示词板块：默认位于 system 最前，子块由 [prompt_optimizations] 独立启停。
+"""全局 cot 提示词板块：默认位于 system 最前，由 [prompt_optimizations].cot_enabled 总控。
 
 文本逐字锁定用户给定内容（含标点），防止后续「润色」改动提示词语义。
 """
@@ -46,18 +46,18 @@ COT_PARTS = {
     "cot_outro": COT_OUTRO,
 }
 
-#: 子块开关 -> 块 id（intro/outro 只受总开关控制）。
-COT_SWITCHES = {
-    "at_mention_reply": "cot_at_mention",
-    "gentle_language": "gentle_language",
-    "avoid_bot_chat": "cot_avoid_bot_chat",
-    "complex_reply": "cot_complex_reply",
-    "no_bluffing": "cot_no_bluffing",
-    "no_game_topics": "cot_no_game_topics",
-    "no_echo_images": "cot_no_echo_images",
-    "cross_chat": "cot_cross_chat",
-    "valuable_reply": "cot_valuable_reply",
-}
+#: 已收编为常量的子块开关（PromptOptimizations 只保留 cot_enabled 总开关）。
+REMOVED_SUB_SWITCHES = (
+    "at_mention_reply",
+    "gentle_language",
+    "avoid_bot_chat",
+    "complex_reply",
+    "no_bluffing",
+    "no_game_topics",
+    "no_echo_images",
+    "cross_chat",
+    "valuable_reply",
+)
 
 
 def _system(store, scope: Scope, config: BotConfig | None = None) -> str:
@@ -86,30 +86,12 @@ def test_valuable_reply_sits_between_cross_chat_and_outro(prompt_store):
     assert text.index(COT_CROSS_CHAT) < text.index(COT_VALUABLE_REPLY) < text.index(COT_OUTRO)
 
 
-def test_cot_switches_are_declared_in_config():
-    """COT_SWITCHES 的每个开关都必须真的声明在 PromptOptimizations 里。
-
-    下面那条用例用 setattr 开关，对 dataclass 里不存在的字段也会静默成功，
-    所以「字段漏声明」这类问题要在这里单独兜一层。
-    """
+def test_prompt_optimizations_only_exposes_cot_master_switch():
+    """配置精简后 PromptOptimizations 只保留 cot_enabled 总开关。"""
     optimizations = BotConfig().prompt_optimizations
-    missing = [name for name in COT_SWITCHES if not hasattr(optimizations, name)]
-    assert not missing, f"PromptOptimizations 缺少开关字段: {missing}"
-
-
-@pytest.mark.parametrize(("field", "block_id"), COT_SWITCHES.items(), ids=lambda item: item)
-def test_each_switch_removes_only_its_subblock(field, block_id, prompt_store):
-    config = BotConfig()
-    setattr(config.prompt_optimizations, field, False)
-
-    text = _system(prompt_store, Scope.GROUP, config)
-
-    assert COT_PARTS[block_id] not in text
-    for other_id, expected in COT_PARTS.items():
-        if other_id != block_id:
-            assert expected in text, other_id
-    # 总开关仍开：cot 外壳还在
-    assert text.startswith("<cot>") and text.count("</cot>") == 1
+    assert optimizations.cot_enabled is True
+    for removed in REMOVED_SUB_SWITCHES:
+        assert not hasattr(optimizations, removed), removed
 
 
 def test_cot_enabled_false_removes_entire_block(prompt_store):

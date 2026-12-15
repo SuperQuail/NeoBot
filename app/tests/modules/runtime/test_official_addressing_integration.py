@@ -501,7 +501,7 @@ async def test_full_then_at_upgrade_while_replying_replies_once(monkeypatch) -> 
     orchestrator.active = True
     pipeline = _wired_pipeline(orchestrator=orchestrator, group_chat_chance=1.0)
     # 固定事件时间戳是过去时间，关掉 post-reply 的过期跳过以便验证回复去重
-    pipeline._config.chat.post_reply_message_timeout_seconds = 0.0
+    monkeypatch.setattr("neobot_app.runtime.pipeline_parts.willing._POST_REPLY_TIMEOUT_SECONDS", 0.0)
     pipeline._replying_queues.add("group-openid-1")
     full_event = _pipeline_event(_full_group_payload("随便聊聊", message_id="ROBOT1.0_e2e-pending"), mapper)
     at_event = _pipeline_event(_user_group_at_payload(" 随便聊聊", message_id="ROBOT1.0_e2e-pending"), mapper)
@@ -522,13 +522,13 @@ async def test_full_then_at_upgrade_while_replying_replies_once(monkeypatch) -> 
     assert not pipeline._post_reply_willing.get("group-openid-1")
 
 
-async def test_full_then_at_upgrade_while_replying_without_reply_still_guarantees_once() -> None:
+async def test_full_then_at_upgrade_while_replying_without_reply_still_guarantees_once(monkeypatch) -> None:
     """回复进行中：FULL 概率未命中不回复；AT 升级仍按 @ 必回一次。"""
     mapper = _mapper(bot_openid="")
     orchestrator = _ReplyOrchestratorSpy()
     orchestrator.active = True
     pipeline = _wired_pipeline(orchestrator=orchestrator)
-    pipeline._config.chat.post_reply_message_timeout_seconds = 0.0
+    monkeypatch.setattr("neobot_app.runtime.pipeline_parts.willing._POST_REPLY_TIMEOUT_SECONDS", 0.0)
     pipeline._replying_queues.add("group-openid-1")
     full_event = _pipeline_event(_full_group_payload("随便聊聊", message_id="ROBOT1.0_e2e-pending-miss"), mapper)
     at_event = _pipeline_event(_user_group_at_payload(" 随便聊聊", message_id="ROBOT1.0_e2e-pending-miss"), mapper)

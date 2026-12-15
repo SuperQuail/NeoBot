@@ -786,18 +786,19 @@ async def test_gentle_language_is_first_cot_subblock(tmp_path):
         assert prompt.count(GENTLE_MARKER) == 1  # 不重复插入
 
 
-async def test_gentle_language_can_be_disabled_by_config(tmp_path):
-    """prompt_optimizations.gentle_language = false 关闭该子块。"""
+async def test_cot_switch_disables_gentle_language(tmp_path):
+    """prompt_optimizations.cot_enabled = false 关闭整段。"""
     config = BotConfig()
-    config.prompt_optimizations.gentle_language = False
+    config.prompt_optimizations.cot_enabled = False
     builder = PromptBuilder(config, _FakeProfileService(), prompt_store=_default_store(tmp_path))
 
     group_prompt = await builder.build_group_chat_prompt(123456, _FakeQueue())
     friend_prompt = await builder.build_friend_chat_prompt(10086, _FakeQueue())
     assert GENTLE_MARKER not in group_prompt
     assert GENTLE_MARKER not in friend_prompt
-    # 总开关仍开：其余子块与 cot 标签保留
-    assert group_prompt.startswith("<cot>") and group_prompt.count("</cot>") == 1
+    # 总开关关闭：整段 cot 标签都不再注入
+    assert not group_prompt.startswith("<cot>")
+    assert group_prompt.count("</cot>") == 0
 
 
 async def test_gentle_language_can_be_disabled_by_prompt_section(tmp_path):

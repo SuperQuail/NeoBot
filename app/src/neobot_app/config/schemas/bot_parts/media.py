@@ -12,10 +12,6 @@ class GalleryConfig:
         default=10,
         metadata={"description": "图库容量上限；为0时禁用图库管理工具"},
     )
-    page_size: Optional[int] = field(
-        default=50,
-        metadata={"description": "图库列表每页显示数量；图片总数超过此值时分页展示"},
-    )
 
 
 @dataclass
@@ -30,10 +26,6 @@ class CreatorEmojiConfig:
         default=True,
         metadata={"description": "是否允许 Creator Agent 删除表情包（默认允许）"},
     )
-    page_size: int = field(
-        default=50,
-        metadata={"description": "表情包列表每页显示数量；总数超过此值时分页展示"},
-    )
 
 
 @dataclass
@@ -47,22 +39,6 @@ class BackgroundDrawConfig:
     cooldown_seconds: Optional[int] = field(
         default=60,
         metadata={"description": "绘图冷却秒数；同一管线上次绘图开始后此时间内不可再次提交"},
-    )
-    notification_retry_seconds: Optional[int] = field(
-        default=30,
-        metadata={"description": "绘图完成后通知主Agent，若无回应此秒数后重试"},
-    )
-    max_retries: Optional[int] = field(
-        default=1,
-        metadata={"description": "通知最大重试次数（不含首次）；默认1表示首次通知后重试1次"},
-    )
-    startup_grace_seconds: Optional[float] = field(
-        default=3.0,
-        metadata={"description": "后台绘图启动宽限期（秒）；此时间内若API报错则立即返回失败并取消冷却"},
-    )
-    max_tasks_per_pipeline: Optional[int] = field(
-        default=20,
-        metadata={"description": "每个聊天流最多保留的后台绘图任务数；超出后自动销毁最旧的非活跃任务"},
     )
 
 
@@ -111,18 +87,6 @@ class VisionDetect:
         default="./data/vision_detect/models.toml",
         metadata={"description": "模型索引文件（相对 data 目录，程序自动生成骨架）"},
     )
-    default_conf: float = field(
-        default=0.35,
-        metadata={"description": "默认置信度阈值（0.0-1.0），仅作为 models.toml [library] 段首次生成的初始值；运行期以 models.toml 中的配置为准"},
-    )
-    default_iou: float = field(
-        default=0.45,
-        metadata={"description": "默认 NMS IoU 阈值，仅作为 models.toml [library] 段首次生成的初始值"},
-    )
-    imgsz: int = field(
-        default=0,
-        metadata={"description": "默认输入尺寸（0 = 从模型自动推断），仅作为 models.toml [library] 段首次生成的初始值"},
-    )
     auto_refresh: bool = field(
         default=True,
         metadata={"description": "每次调用前检查模型目录/索引变化并热重载"},
@@ -138,37 +102,5 @@ class AvatarsConfig:
         metadata={
             "description": "是否启用用户头像的本地存储与惰性刷新；关闭后不做过期判定、"
             "不发起下载，已有头像仍可被卡片读取",
-        },
-    )
-    refresh_days: int = field(
-        default=7,
-        metadata={
-            "description": "头像过期天数：用户再次出现在聊天流且距上次获取超过该天数"
-            "才重新获取；未过期零网络开销",
-        },
-    )
-    fail_cooldown_seconds: int = field(
-        default=600,
-        metadata={
-            "description": "下载失败后的冷却秒数：冷却期内该用户再次发言不重试，"
-            "避免把一次失败放大成网络风暴",
-        },
-    )
-    max_concurrent: int = field(
-        default=2,
-        metadata={
-            "description": "头像下载的全局并发上限；超限的触发直接丢弃，该用户下次出现时自然重试",
-        },
-    )
-    max_bytes: int = field(
-        default=524288,
-        metadata={
-            "description": "单张头像的字节上限（默认 512 KiB）；超出不落盘并按获取失败处理",
-        },
-    )
-    keep_days: int = field(
-        default=90,
-        metadata={
-            "description": "长期未活跃用户的头像保留天数；超期清理文件并清空对应表字段",
         },
     )

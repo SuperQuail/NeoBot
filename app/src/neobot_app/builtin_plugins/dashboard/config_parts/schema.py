@@ -12,7 +12,6 @@ from typing import Annotated, Any, Union, get_args, get_origin, get_type_hints
 from pydantic import BaseModel, SecretBytes, SecretStr
 
 from neobot_app.config.loader.converter import _validate_type
-from neobot_app.config.model_params import extra_body_reserved_keys
 
 #: Union 的两种表现：typing.Union（Optional[int]）与 PEP 604（int | None）
 _UNION_ORIGINS = (Union, UnionType)
@@ -238,16 +237,6 @@ def _validate_payload(schema: type, data: Any, path: str, errors: list[dict[str,
         field_type = _resolved_field_types(schema).get(field_obj.name, field_obj.type)
         if raw is None and _is_optional(field_type):
             continue
-        if field_obj.name == "extra_body" and isinstance(raw, dict):
-            # spec(4) Part B：__ 前缀是内部键命名空间，用户自定义参数不得占用
-            reserved = extra_body_reserved_keys(raw)
-            if reserved:
-                errors.append(
-                    {
-                        "path": field_path,
-                        "message": "自定义参数不得使用 __ 开头（内部命名空间）: " + "、".join(reserved),
-                    }
-                )
         inner = _inner_types(field_type)
         if not inner:
             continue

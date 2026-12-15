@@ -1,10 +1,13 @@
-"""工具调用历史：记录全部工具，发送工具 full、非发送工具 compact。
+"""工具调用历史：记录全部工具，重建成完整参数/结果（+ 思考）的工具历史。
 
 修复前：只有发送类工具会把产物写回队列（send_reply 图片/文字、speak、
 send_long_reply、send_official_markdown），其它工具（联网搜索、读文件、技能加载…）
 执行完就丢；管线重置后模型看不到「刚才调过什么」，容易重复调用同样的工具。
-现在：非发送工具低权重入队为 QueueEntryType.TOOL_CALL（完整 args/result 保留在
-条目与存储里），聊天管线只 compact 回放「工具名 + 成败」；发送工具维持 full 显示。
+现在：非发送工具低权重入队为 QueueEntryType.TOOL_CALL（完整 args/result 留存在
+条目与存储里）；**队列文本渲染**（``to_text`` / diff / 增量编号串）仍只显示
+「工具名 + 成败」，而**角色消息重建**（``build_role_messages``）一律回放完整参数与
+结果 —— 最近 ``history_compaction_keep_messages``（默认 200）条历史是原文保留区，
+只有被历史总结覆盖的更早消息才会进压缩。
 """
 
 from __future__ import annotations
@@ -143,14 +146,6 @@ def _orchestrator(*, executor: _Executor | None = None) -> tuple[ReplyOrchestrat
     return orch, sender
 
 
-def _tool_call(name: str, arguments: dict, *, call_id: str = "call_1") -> dict:
-    return {
-        "id": call_id,
-        "type": "function",
-        "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
-    }
-
-
 def _tool_entries(queue: MessageQueue) -> list:
     return [entry for entry in queue.entries(GROUP_KEY) if entry.kind == QueueEntryType.TOOL_CALL]
 
@@ -187,17 +182,23 @@ async def _run_tool(
     call_id: str = "call_1",
     executor: _Executor | None = None,
 ) -> tuple[MessageQueue, MessageQueue, ReplyOrchestrator, _CapturingSender]:
+    """驱动唯一执行入口 :meth:`execute_reply_tool`，返回 (队列, 快照, 编排器, sender)。
+
+    生产链路上原本还有第二套（只服务测试的）工具执行路径，已随死代码一并删除；
+    这里直接调用 Agno 桥最终收敛到的单点入口，所以断言始终贴着活代码。
+    """
     orch, sender = _orchestrator(executor=executor)
     queue = MessageQueue(bot_account=BOT_QQ)
     queue_copy = queue.clone(GROUP_KEY)
-    await orch._agent_execute_tool_calls(
+    await orch.execute_reply_tool(
+        name,
+        arguments,
         event=_event(),
         queue=queue,
         queue_copy=queue_copy,
         queue_key=GROUP_KEY,
         iteration=0,
-        tool_calls=[_tool_call(name, arguments, call_id=call_id)],
-        messages=[],
+        tool_call_id=call_id,
         reply_toolset=_Toolset(executor or _Executor(result="ok")),
         tool_name_by_call_id={},
         tool_failure_streak={},
@@ -207,7 +208,7 @@ async def _run_tool(
     return queue, queue_copy, orch, sender
 
 
-# ── 非发送工具：成功/失败/超时 compact 入队 ────────────────────────
+# ── 非发送工具：成功/失败 compact 入队（异常路径含在内）────────────
 
 
 async def test_non_send_tool_success_is_recorded_compact() -> None:
@@ -232,7 +233,7 @@ async def test_non_send_tool_success_is_recorded_compact() -> None:
     assert [record.name for _, record in sender.tool_calls] == ["web_search"]
 
 
-async def test_non_send_tool_failure_is_recorded_without_leaking_content() -> None:
+async def test_non_send_tool_failure_is_recorded_with_full_history() -> None:
     queue, _queue_copy, _orch, _sender = await _run_tool(
         "web_search", {"query": _SECRET}, executor=_Executor(error=RuntimeError(_SECRET_RESULT))
     )
@@ -243,37 +244,16 @@ async def test_non_send_tool_failure_is_recorded_without_leaking_content() -> No
     # 完整失败信息仍保留在数据里，供调试面板/存储查看
     assert _SECRET_RESULT in str(record.result)
 
+    # 重建时按原样回放：参数与失败结果都在历史里，失败由回执的 ok 体现
     messages = _rebuilt(queue)
-    assert _calls(messages) == [("web_search", "{}")]
-    assert _tool_results(messages) == [{"ok": False}]
+    assert _calls(messages) == [
+        ("web_search", json.dumps({"query": _SECRET}, ensure_ascii=False))
+    ]
+    results = _tool_results(messages)
+    assert results == [record.result]
+    assert results[0]["ok"] is False
     rendered = json.dumps(messages, ensure_ascii=False)
-    assert _SECRET not in rendered and _SECRET_RESULT not in rendered
-
-
-async def test_non_send_tool_timeout_is_recorded_as_failure() -> None:
-    orch, _sender = _orchestrator(executor=_Executor(delay=5.0))
-    orch._get_model_response_timeout_seconds = lambda event: 0.01
-    orch._get_dependency_timeout_seconds = lambda: 0.01
-    queue = MessageQueue(bot_account=BOT_QQ)
-
-    await orch._agent_execute_tool_calls(
-        event=_event(),
-        queue=queue,
-        queue_copy=queue.clone(GROUP_KEY),
-        queue_key=GROUP_KEY,
-        iteration=0,
-        tool_calls=[_tool_call("web_search", {"query": "x"})],
-        messages=[],
-        reply_toolset=_Toolset(_Executor(delay=5.0)),
-        tool_name_by_call_id={},
-        tool_failure_streak={},
-        silent_remaining=lambda: None,
-        reset_silent_deadline=lambda extra: None,
-    )
-
-    record = _tool_entries(queue)[0].tool_call
-    assert record.ok is False
-    assert "超时" in str(record.result)
+    assert _SECRET in rendered and _SECRET_RESULT in rendered
 
 
 async def test_send_tools_are_not_recorded_twice() -> None:
@@ -283,10 +263,10 @@ async def test_send_tools_are_not_recorded_twice() -> None:
         assert _tool_entries(queue) == [], name
 
 
-# ── 重建：compact assistant.tool_calls + tool 回执 ────────────────
+# ── 重建：完整 assistant.tool_calls + tool 回执 ──────────────────
 
 
-def test_tool_call_entry_rebuilds_compact_history() -> None:
+def test_tool_call_entry_rebuilds_full_history() -> None:
     queue = MessageQueue(bot_account=BOT_QQ)
     queue.push_tool_call(
         GROUP_KEY,
@@ -301,11 +281,13 @@ def test_tool_call_entry_rebuilds_compact_history() -> None:
     )
 
     messages = _rebuilt(queue)
-    assert _calls(messages) == [("web_search", "{}")]
-    assert _tool_results(messages) == [{"ok": True}]
+    assert _calls(messages) == [
+        ("web_search", json.dumps({"query": _SECRET}, ensure_ascii=False))
+    ]
+    assert _tool_results(messages) == [{"ok": True, "value": _SECRET_RESULT}]
     assert messages[0]["tool_calls"][0]["id"] == messages[1]["tool_call_id"] == "call_9"
     rendered = json.dumps(messages, ensure_ascii=False)
-    assert _SECRET not in rendered and _SECRET_RESULT not in rendered
+    assert _SECRET in rendered and _SECRET_RESULT in rendered
 
 
 # ── 纯文本渲染：队列 to_text / diff / numbering ────────────────────
@@ -576,7 +558,7 @@ async def test_persist_tool_call_swallows_store_errors() -> None:
 
 
 async def test_tool_result_error_string_is_marked_failed() -> None:
-    """工具层用「错误：…」返回失败时，compact 历史必须标失败且不暴露文本。"""
+    """工具层用「错误：…」返回失败时，历史回执必须标失败（参数/结果原样回放）。"""
     queue, _copy, _orch, _sender = await _run_tool(
         "read_file",
         {"path": _SECRET},
@@ -587,13 +569,16 @@ async def test_tool_result_error_string_is_marked_failed() -> None:
     assert record.ok is False
 
     messages = _rebuilt(queue)
+    assert _calls(messages) == [
+        ("read_file", json.dumps({"path": _SECRET}, ensure_ascii=False))
+    ]
     tool_results = _tool_results(messages)
-    assert tool_results == [{"ok": False}]
-    assert _SECRET_RESULT not in json.dumps(messages, ensure_ascii=False)
+    assert tool_results == [record.result]
+    assert tool_results[0]["ok"] is False
 
 
 async def test_failed_send_tool_is_recorded_compact() -> None:
-    """发送工具失败时没有 full self-sent 记录，补一条 compact 失败历史。"""
+    """发送工具失败时没有 full self-sent 记录，补一条失败工具历史（参数原样回放）。"""
     queue, _copy, _orch, _sender = await _run_tool(
         "send_reply",
         {"text": _SECRET},
@@ -606,6 +591,10 @@ async def test_failed_send_tool_is_recorded_compact() -> None:
     assert entries[0].tool_call.ok is False
     assert entries[0].tool_call.compact is True
 
-    tool_results = _tool_results(_rebuilt(queue))
-    assert tool_results == [{"ok": False}]
-    assert _SECRET not in json.dumps(_rebuilt(queue), ensure_ascii=False)
+    messages = _rebuilt(queue)
+    assert _calls(messages) == [
+        ("send_reply", json.dumps({"text": _SECRET}, ensure_ascii=False))
+    ]
+    tool_results = _tool_results(messages)
+    assert tool_results == [entries[0].tool_call.result]
+    assert tool_results[0]["ok"] is False

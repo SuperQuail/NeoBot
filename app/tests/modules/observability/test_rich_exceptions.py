@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 import io
-import logging
 import sys
 import threading
 from types import SimpleNamespace
 
 import loguru
-import pytest
 from rich.console import Console
 
 from neobot_app.observability import log_console, log_exceptions
@@ -15,19 +13,19 @@ from neobot_app.observability.log_console import RichConsoleSink
 from neobot_app.observability.logging import configure_loguru
 
 
-@pytest.fixture(autouse=True)
-def isolated_logging():
-    root = logging.getLogger()
-    handlers, level = list(root.handlers), root.level
-    yield
-    loguru.logger.remove()
-    loguru.logger.configure(patcher=None, extra={})
-    root.handlers, root.level = handlers, level
-
-
 def test_logged_exception_uses_rich_call_chain_without_source_or_locals():
     stream = io.StringIO()
-    console = Console(file=stream, force_terminal=True, color_system="standard", no_color=False, width=120, height=40)
+    # 断言确切的边框字符，因此把终端类型固定下来：rich 在非真实控制台的 stdout 上会把
+    # 环境判定为 legacy Windows 并把圆角（ROUNDED）降级成方角（SQUARE）。
+    console = Console(
+        file=stream,
+        force_terminal=True,
+        color_system="standard",
+        no_color=False,
+        width=120,
+        height=40,
+        legacy_windows=False,
+    )
     configure_loguru()
     loguru.logger.remove()
     loguru.logger.add(RichConsoleSink(stream, console=console), format="{message}")
@@ -53,7 +51,7 @@ def test_logged_exception_uses_rich_call_chain_without_source_or_locals():
 
 def test_uncaught_syntax_error_group_is_rich_and_redacted(monkeypatch):
     stream = io.StringIO()
-    console = Console(file=stream, force_terminal=True, color_system=None, width=120, height=40)
+    console = Console(file=stream, force_terminal=True, color_system=None, width=120, height=40, legacy_windows=False)
     monkeypatch.setattr(log_console, "get_console", lambda: console)
     try:
         try:

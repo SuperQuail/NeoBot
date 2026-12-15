@@ -17,6 +17,10 @@ from neobot_app.message.queue import MessageQueue
 from .helpers import _extract_reply_message_ids, _sender_name
 
 
+_PRIVATE_REPLY_DELAY_SECONDS = 5.0
+_PRIVATE_WARMUP_COUNT = 100
+
+
 class _PipelinePrivateMixin:
     @human_message_entry
     async def handle_private_message_event(
@@ -153,7 +157,7 @@ class _PipelinePrivateMixin:
         async with self._warmup_lock:
             if user_id in self._warmed_up_friends:
                 return
-            count = getattr(self._config.chat, "private_chat_warmup_history_count", 100)
+            count = _PRIVATE_WARMUP_COUNT
             self._logger.info("私聊动态预热开始", user_id=user_id, history_count=count)
             try:
                 result = await asyncio.wait_for(
@@ -182,6 +186,23 @@ class _PipelinePrivateMixin:
                         user_id=user_id,
                         message_count=len(result.data.messages),
                     )
+                    # 初次预热若超过模型上下文窗口阈值（80%），立即触发一次自动总结。
+                    context_check = getattr(
+                        self._reply_orchestrator,
+                        "apply_context_limit_after_warmup",
+                        None,
+                    )
+                    if callable(context_check):
+                        try:
+                            await context_check(
+                                self._friend_queue, user_id, kind="private"
+                            )
+                        except Exception as exc:  # noqa: BLE001 - 预热总结失败不阻断
+                            self._logger.warning(
+                                "私聊预热上下文阈值检查失败",
+                                user_id=user_id,
+                                error=f"{type(exc).__name__}: {exc}",
+                            )
             except asyncio.TimeoutError:
                 self._logger.warning(
                     "私聊预热超时",
@@ -200,11 +221,7 @@ class _PipelinePrivateMixin:
 
     async def _handle_private_reply(self, message: Any, queue_key: str) -> None:
         """私聊直接触发回复（跳过意愿管理器），延迟指定秒数以收集后续消息。"""
-        delay = 5.0
-        if self._config is not None:
-            val = getattr(self._config.chat, "private_chat_reply_delay_seconds", None)
-            if isinstance(val, (int, float)) and val >= 0:
-                delay = float(val)
+        delay = _PRIVATE_REPLY_DELAY_SECONDS
 
         if delay > 0:
             self._logger.debug("私聊延迟回复等待中", queue_key=queue_key, delay_seconds=delay)

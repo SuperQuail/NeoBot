@@ -12,13 +12,23 @@
 ``SYSTEM_PREFIX``   system 最前面的全局 cot 板块（``<cot>`` … ``</cot>``）
 ``SYSTEM_MAIN``     场景主模板（群聊 / 私聊 / 直播间）
 ``SYSTEM_APPEND``   稳定内容追加到 system 末尾
-``CONTEXT``         每次构建的上下文 user 块（system 之后、聊天记录之前）
+``CONTEXT``         尾部上下文 user 块（聊天记录**之后**的上下文快照：群档案 / 群友信息 / 印象）
+``TAIL_DATA``       每轮/每次激活变化的动态块（@ 提示 / 技能索引 / 允许工具），同样追加在聊天记录之后
 ``RUNTIME_DATA``    会话中途的动态内容（通知 / 新消息 / 新档案 / 图片说明）
 ``REMINDER``        提醒类 user 块（防重复 / 沉默提醒 / 无工具提醒）
-``TIME``            每次调用前的时间块（terminal，必须是消息列表最后一条）
+``TIME``            时间上下文（terminal，必须是消息列表最后一条）：绝对时刻 + 时区 + 经过时长，
+                    由编排器按 ``time_context_refresh_seconds`` 节流（未到刷新时间不追加）
 ``TOOL_RESULT``     工具结果压缩文案（由压缩逻辑按键读取，不进消息管道）
 ``STATUS``          命令 / 状态文案（sleep、wake、超长兜底等）
 ``SUBAGENT``        子 Agent 的 system 提示词
+
+前缀缓存约定（**只追加**）
+--------------------------
+system + 聊天记录构成「只追加」的稳定前缀；任何每轮会变的文本都必须落在
+``CONTEXT`` / ``TAIL_DATA`` / ``RUNTIME_DATA`` / ``REMINDER`` / ``TIME``
+（即聊天记录之后），不能进 ``SYSTEM_*``。CHAT 作用域的 system 块因此只能
+引用**配置级**占位符（人设 / 群名 / 群号 / 群描述 / 编号说明…），群档案、
+群主、群管理状态、技能索引、允许工具、@ 提示一律走尾部。
 
 新增块检查清单：id 唯一、分区存在（或给 ``text``）、声明 ``scopes``、
 按需给 ``requires``，然后跑 ``app/tests/modules/prompt/test_prompt_registry.py``。
@@ -44,7 +54,10 @@ class Stage(str, Enum):
     FRAGMENT = "fragment"
     #: 不直接注入，只登记文本资产：内部标签、B站提示词等，由 assets 统一读取
     CATALOG = "catalog"
+    #: 尾部上下文快照：追加在聊天记录**之后**的 user 块（只在管线重建时重取）
     CONTEXT = "context"
+    #: 每轮/每次激活变化的动态块：同样追加在聊天记录之后，不污染 system 前缀
+    TAIL_DATA = "tail_data"
     RUNTIME_DATA = "runtime_data"
     REMINDER = "reminder"
     TIME = "time"
@@ -116,12 +129,22 @@ def dynamic_present(name: str) -> Requirement:
     return check
 
 
-def dynamic_is(name: str, expected: Any) -> Requirement:
-    """运行时内容等于指定值（时间块的完整/短两种变体用）。"""
+def time_block_selected(block_id: str) -> Requirement:
+    """时间块（完整 / 短）本轮是否命中。
+
+    编排器每轮显式置 ``time_context``（到刷新时间）或 ``time_context_short``（刷新
+    间隔内），二者互斥；``prompt/builder.py`` 的兼容 API 仍用旧键
+    ``time_variant="full"/"short"`` 选块，这里一并识别。
+    """
+    key = "time_context" if block_id == "current_time" else "time_context_short"
+    legacy_variant = "full" if block_id == "current_time" else "short"
 
     def check(ctx: PromptContext) -> str | None:
-        value = ctx.dynamic_value(name)
-        return None if value == expected else f"运行时内容 {name} 不匹配"
+        if key in ctx.dynamic:
+            return None if ctx.dynamic.get(key) else f"运行时内容 {key} 未命中"
+        if ctx.dynamic.get("time_variant") == legacy_variant:
+            return None
+        return f"缺少运行时内容 {key}"
 
     return check
 
@@ -238,7 +261,7 @@ BLOCKS: tuple[Block, ...] = (
         note="B站直播弹幕 system 提示词（独立场景，QQ 侧不受影响）",
     ),
     # ── system 最前面的全局 cot 板块（群聊 / 私聊共用） ──
-    # 总开关 prompt_optimizations.cot_enabled 管整段；子块再各有一个开关。
+    # 总开关 prompt_optimizations.cot_enabled 管整段。
     Block(
         "cot_intro",
         Stage.SYSTEM_PREFIX,
@@ -252,10 +275,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=20,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.at_mention_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：优先回复最新 @ 消息，并判断是否已经回复过",
     ),
     Block(
@@ -263,21 +283,15 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=30,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.gentle_language"),
-        ),
-        note="cot 子块1：温和语言风格（原 chat.gentle_language_enabled 迁移到此处）",
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
+        note="cot 子块1：温和语言风格",
     ),
     Block(
         "cot_avoid_bot_chat",
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=40,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.avoid_bot_chat"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：没有真人参与时避免与 Bot 闲聊（省部署者资金）",
     ),
     Block(
@@ -285,10 +299,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=50,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.complex_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：Bot回复前先判断回复是否复杂。",
     ),
     Block(
@@ -296,10 +307,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=55,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_bluffing"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：禁止不懂装懂，不确定就说不清楚或不回复",
     ),
     Block(
@@ -307,10 +315,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=60,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_game_topics"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：没人主动叫你时不参与游戏话题、不猜游戏机制",
     ),
     Block(
@@ -318,10 +323,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=70,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.no_echo_images"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：不复述别人的话再评论，不主动描述图片",
     ),
     Block(
@@ -329,10 +331,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=75,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.cross_chat"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：有事情需要对某个人私聊或在别的群聊说时用 cross_chat 工具",
     ),
     Block(
@@ -340,10 +339,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.SYSTEM_PREFIX,
         CHAT_SCOPES,
         order=78,
-        requires=(
-            config_flag("prompt_optimizations.cot_enabled"),
-            config_flag("prompt_optimizations.valuable_reply"),
-        ),
+        requires=(config_flag("prompt_optimizations.cot_enabled"),),
         note="cot 子块：发送回复前先判断内容是否有价值，无意义内容直接 cancel",
     ),
     Block(
@@ -400,51 +396,6 @@ BLOCKS: tuple[Block, ...] = (
         note="自适应提示词（data/自适应提示词.txt，由技能维护）",
     ),
     Block(
-        "at_mention_priority",
-        Stage.SYSTEM_APPEND,
-        frozenset({Scope.GROUP}),
-        order=50,
-        requires=(dynamic_present("at_mention"),),
-        per_round=True,
-        note="被 @ 触发那一轮的优先级提示",
-    ),
-    Block(
-        "skill_index",
-        Stage.SYSTEM_APPEND,
-        CHAT_SCOPES,
-        order=60,
-        requires=(feature("agent_mode"), dynamic_present("skill_instructions")),
-        per_round=True,
-        note="Skill 操作说明（agent 模式）",
-    ),
-    Block(
-        "tool_packages",
-        Stage.SYSTEM_APPEND,
-        CHAT_SCOPES,
-        order=70,
-        requires=(feature("agent_mode"), dynamic_present("tool_package_index")),
-        per_round=True,
-        note="可加载工具包清单（agent 模式）",
-    ),
-    Block(
-        "available_skills",
-        Stage.SYSTEM_APPEND,
-        CHAT_SCOPES,
-        order=80,
-        requires=(feature("agent_mode"), dynamic_present("available_skills")),
-        per_round=True,
-        note="本轮命中的 Markdown 技能（agent 模式）",
-    ),
-    Block(
-        "tool_restriction",
-        Stage.SYSTEM_APPEND,
-        CHAT_SCOPES,
-        order=90,
-        requires=(feature("agent_mode"), dynamic_present("allowed_tools")),
-        per_round=True,
-        note="技能 allowed-tools 限制说明（agent 模式）",
-    ),
-    Block(
         "native_vision",
         Stage.SYSTEM_APPEND,
         CHAT_SCOPES,
@@ -467,14 +418,14 @@ BLOCKS: tuple[Block, ...] = (
         per_round=True,
         note="官方机器人协议的能力边界：只能被动回复，不能加好友/入群，列表接口多数不可用",
     ),
-    # ── 每轮构建的上下文 user 块 ──
+    # ── 尾部上下文快照（追加在聊天记录末尾；只在管线重建时重取） ──
     Block(
         "group_context",
         Stage.CONTEXT,
         frozenset({Scope.GROUP}),
         order=10,
         requires=(section_enabled("group_context"),),
-        note="群聊上下文：群档案 / 群友信息 / 印象（system 已消费的占位符自动去重）",
+        note="群聊尾部上下文：群档案 / 群友信息 / 印象（system 已消费的占位符自动去重）",
     ),
     Block(
         "friend_context",
@@ -482,7 +433,7 @@ BLOCKS: tuple[Block, ...] = (
         frozenset({Scope.PRIVATE}),
         order=10,
         requires=(section_enabled("friend_context"),),
-        note="私聊上下文：聊天对象 / 对方信息 / 印象",
+        note="私聊尾部上下文：聊天对象 / 对方信息 / 印象",
     ),
     Block(
         "at_mention_wait",
@@ -491,6 +442,52 @@ BLOCKS: tuple[Block, ...] = (
         order=20,
         requires=(section_enabled("at_mention_wait"), dynamic_present("at_mention_wait")),
         note="被 @ 但对方没说要做什么时的等待指引",
+    ),
+    # ── 每轮变化的动态块（同样追加在聊天记录之后，绝不进 system 前缀） ──
+    Block(
+        "at_mention_priority",
+        Stage.TAIL_DATA,
+        frozenset({Scope.GROUP}),
+        order=10,
+        requires=(dynamic_present("at_mention"),),
+        per_round=True,
+        note="被 @ 触发那一轮的优先级提示",
+    ),
+    Block(
+        "skill_index",
+        Stage.TAIL_DATA,
+        CHAT_SCOPES,
+        order=20,
+        requires=(feature("agent_mode"), dynamic_present("skill_instructions")),
+        per_round=True,
+        note="Skill 操作说明（agent 模式）",
+    ),
+    Block(
+        "tool_packages",
+        Stage.TAIL_DATA,
+        CHAT_SCOPES,
+        order=30,
+        requires=(feature("agent_mode"), dynamic_present("tool_package_index")),
+        per_round=True,
+        note="可加载工具包清单（agent 模式）",
+    ),
+    Block(
+        "available_skills",
+        Stage.TAIL_DATA,
+        CHAT_SCOPES,
+        order=40,
+        requires=(feature("agent_mode"), dynamic_present("available_skills")),
+        per_round=True,
+        note="本轮命中的 Markdown 技能（agent 模式）",
+    ),
+    Block(
+        "tool_restriction",
+        Stage.TAIL_DATA,
+        CHAT_SCOPES,
+        order=50,
+        requires=(feature("agent_mode"), dynamic_present("allowed_tools")),
+        per_round=True,
+        note="技能 allowed-tools 限制说明（agent 模式）",
     ),
     # ── 会话中途的动态内容 ──
     Block(
@@ -560,24 +557,26 @@ BLOCKS: tuple[Block, ...] = (
         requires=(dynamic_present("no_tool_call_reminder"),),
         note="模型没调用任何工具时的确认提醒",
     ),
-    # ── 时间块（terminal） ──
+    # ── 时间上下文（terminal） ──
+    # 两个块互斥：到刷新时间由编排器置 ``time_context``，否则只置 ``time_context_short``。
     Block(
         "current_time",
         Stage.TIME,
         CHAT_SCOPES,
         order=10,
-        requires=(section_enabled("current_time"), dynamic_is("time_variant", "full")),
+        requires=(section_enabled("current_time"), time_block_selected("current_time")),
         terminal=True,
-        note="回复前的完整 <当前时间> user 块（长期会话首次）",
+        note="模型可见的时间上下文（ISO 时刻 + 时区说明 + 经过时长）；"
+        "由编排器按 time_context_refresh_seconds 节流，未到刷新时间改为短时间戳块",
     ),
     Block(
         "current_time_short",
         Stage.TIME,
         CHAT_SCOPES,
         order=20,
-        requires=(section_enabled("current_time_short"), dynamic_is("time_variant", "short")),
+        requires=(section_enabled("current_time_short"), time_block_selected("current_time_short")),
         terminal=True,
-        note="同一激活内后续调用的短时间戳 user 块",
+        note="短时间戳 user 块：刷新间隔内每次模型调用的紧凑时间戳（不重复注入完整时间上下文）",
     ),
     # ── 工具结果压缩文案 ──
     Block(
@@ -797,7 +796,7 @@ BLOCKS: tuple[Block, ...] = (
         Stage.CATALOG,
         ALL_SCOPES,
         key="line",
-        extra_keys=("image_marker", "age_just_now", "age_minutes", "age_hours", "age_days", "replied_prefix", "all_new", "new_content_open", "new_content_close", "previous_content"),
+        extra_keys=("image_marker", "time_stamp", "replied_prefix", "all_new", "new_content_open", "new_content_close", "previous_content"),
         note="内部提示词标签（统一注册）；数据在 prompts.toml",
     ),
     Block(
@@ -823,6 +822,35 @@ BLOCKS: tuple[Block, ...] = (
         key="intro",
         extra_keys=("sender", "message_number", "message_id", "image_index", "fallback_index", "label_separator", "mode_default", "mode_active", "default_label", "tool_label", "tool_prefix", "not_loaded", "load_failed", "metadata_only", "metadata_disabled"),
         note="内部提示词标签（统一注册）；数据在 prompts.toml",
+    ),
+    # ── 工具调用自动审查（reviewer 自己的提示词；不进聊天提示词注入管道） ──
+    Block(
+        "tool_reviewer",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=10,
+        note="工具审查器基础规则（默认尽量放行）；由 agent_tools/review.py 按键读取",
+    ),
+    Block(
+        "tool_reviewer_high_risk",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=20,
+        note="工具审查器：只审高风险范围（沙箱越界 / 宿主执行 / 破坏性删除 / 凭据访问）",
+    ),
+    Block(
+        "tool_reviewer_contract",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=30,
+        note="工具审查器：输出 JSON 契约（decision/risk/category/reason）",
+    ),
+    Block(
+        "tool_reviewer_tools",
+        Stage.CATALOG,
+        ALL_SCOPES,
+        order=40,
+        note="工具审查器：只读取证工具使用指引",
     ),
 )
 

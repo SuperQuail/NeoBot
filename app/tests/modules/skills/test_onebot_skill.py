@@ -558,7 +558,94 @@ async def test_auto_review_can_be_disabled() -> None:
     assert reviewer.calls == []
 
 
-def test_agent_onebot_defaults_to_auto_review() -> None:
+def test_agent_tools_defaults_to_auto_review_for_onebot() -> None:
     from neobot_app.config.schemas.bot import BotConfig
 
-    assert BotConfig().agent.onebot.auto_review is True
+    config = BotConfig()
+    assert config.agent.tools.auto_review is True
+    assert config.agent.tools.review_timeout_seconds == 30.0
+    assert not hasattr(config.agent, "onebot")
+
+
+# ── 复用共享审查实现（不许再有第二份 prompt） ──
+
+
+async def test_red_action_delegates_to_shared_review_action(monkeypatch) -> None:
+    """红色动作走共享 review_action，并把 safety 分级一起传过去。"""
+    from neobot_app.skills import onebot_skill
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_review_action(reviewer, **kwargs):
+        calls.append({"reviewer": reviewer, **kwargs})
+        return True, "管理员已确认", ""
+
+    monkeypatch.setattr(onebot_skill, "review_action", fake_review_action)
+    adapter = FakeAdapter()
+    reviewer = FakeReviewer("deny")  # 共享实现被替换，FakeReviewer 不该被直接调用
+    skill = _skill(adapter=adapter, credentials=FakeCredentials(), reviewer=reviewer)
+
+    result = _parse(
+        await skill.execute(
+            "call",
+            {"action": "set_group_kick", "params": {"group_id": 1, "user_id": 2}, "pipeline_key": "group:1"},
+        )
+    )
+
+    assert result["ok"] is True
+    assert adapter.calls[0][0] == "set_group_kick"
+    assert len(calls) == 1
+    assert calls[0]["reviewer"] is reviewer
+    assert calls[0]["action"] == "set_group_kick"
+    assert calls[0]["safety"] == "red"
+    assert calls[0]["tool_name"] == "onebot__call"
+    assert calls[0]["domain"] == "OneBot action"
+    assert reviewer.calls == []
+
+
+async def test_green_action_never_calls_shared_review_action(monkeypatch) -> None:
+    """绿色（只读）动作免审：共享审查实现一次都不该被调用。"""
+    from neobot_app.skills import onebot_skill
+
+    async def fail_review_action(reviewer, **kwargs):
+        raise AssertionError(f"绿色动作不应进入审查: {kwargs}")
+
+    monkeypatch.setattr(onebot_skill, "review_action", fail_review_action)
+    adapter = FakeAdapter()
+    skill = _skill(adapter=adapter, credentials=FakeCredentials(), reviewer=FakeReviewer("deny"))
+
+    result = _parse(
+        await skill.execute(
+            "call",
+            {"action": "get_group_detail_info", "params": {"group_id": 1}, "pipeline_key": "group:1"},
+        )
+    )
+
+    assert result["ok"] is True
+    assert adapter.calls[0][0] == "get_group_detail_info"
+
+
+async def test_yellow_action_delegates_with_yellow_safety(monkeypatch) -> None:
+    """黄色动作同样走共享实现，safety=yellow 原样传下去。"""
+    from neobot_app.skills import onebot_skill
+
+    calls: list[dict[str, Any]] = []
+
+    async def fake_review_action(reviewer, **kwargs):
+        calls.append(kwargs)
+        return False, "参数可疑", "AUTO_REVIEW_DENIED"
+
+    monkeypatch.setattr(onebot_skill, "review_action", fake_review_action)
+    skill = _skill(adapter=FakeAdapter(), credentials=FakeCredentials(), reviewer=FakeReviewer("allow"))
+
+    result = _parse(
+        await skill.execute(
+            "call",
+            {"action": "send_poke", "params": {"user_id": 1}, "pipeline_key": "group:123"},
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["code"] == "AUTO_REVIEW_DENIED"
+    assert calls[0]["safety"] == "yellow"
+    assert "参数可疑" in result["error"]

@@ -6,7 +6,7 @@ import re
 from dataclasses import fields
 from typing import Any
 
-from neobot_app.config.model_params import apply_model_param_catalog, is_inferred
+from neobot_app.config.model_params import apply_model_param_catalog
 from neobot_app.config.reasoning_effort import describe_reasoning_effort
 from neobot_app.config.schemas.bot import (
     MODEL_TYPE_LABELS,
@@ -14,6 +14,7 @@ from neobot_app.config.schemas.bot import (
     ModelDefinition,
 )
 from neobot_app.config.schemas.env import EnvConfig
+from neobot_app.magpie.entry import is_magpie_entry
 from neobot_chat.models import _normalize_provider_kind
 
 from .describe import describe_dataclass
@@ -115,14 +116,17 @@ def models_view(config: Any = None) -> dict[str, Any]:
             # label 带上「实际下发 / 不生效」原因，避免面板显示一个根本没发出去的值。
             reasoning_effort = str(getattr(definition, "reasoning_effort", "") or "")
             model_type_value = str(getattr(definition, "model_type", "chat") or "chat")
-            settings_obj = getattr(definition, "settings", None)
-            thinking_mode = str(
-                getattr(settings_obj, "deepseek_thinking_mode", "enabled") or ""
-            ).strip().casefold()
+            # 是否 Magpie 条目：后端单一真相源判定，前端只读结果不再自行推断
+            entry_is_magpie = is_magpie_entry(
+                definition,
+                base_url=str(platform.get("url") or ""),
+            )
             library.append(
                 {
                     # model_ref = 本机引用名（不发供应商）；model_name 才是发出去的模型名。
                     "model_ref": model_ref,
+                    "is_magpie": entry_is_magpie,
+                    "source": "magpie" if entry_is_magpie else "native",
                     "display_name": str(
                         getattr(definition, "display_name", "") or ""
                     ),
@@ -133,8 +137,6 @@ def models_view(config: Any = None) -> dict[str, Any]:
                         reasoning_effort,
                         provider_kind=_normalize_provider_kind(provider_name),
                         model_type=model_type_value,
-                        thinking_enabled=thinking_mode
-                        not in {"disabled", "disable", "false", "off", "no", "0"},
                     ),
                     "model_type": model_type_value,
                     "type_label": str(
@@ -145,12 +147,19 @@ def models_view(config: Any = None) -> dict[str, Any]:
                         )
                     ),
                     "native_vision": bool(getattr(definition, "native_vision", False)),
+                    "context_window": int(
+                        getattr(definition, "context_window", 0) or 0
+                    ),
+                    # 对 Magpie 条目这两个开关都空转（代理被加载期强制关闭、余额查询
+                    # 拿不到上游 Key），面板不把它们当成有效能力展示
                     "use_system_proxy": bool(
                         getattr(definition, "use_system_proxy", False)
-                    ),
+                    )
+                    and not entry_is_magpie,
                     "has_balance_hint": bool(
                         str(getattr(definition, "balance_query_hint", "") or "").strip()
-                    ),
+                    )
+                    and not entry_is_magpie,
                     "assigned": model_ref in assigned_refs,
                     "registered": model_ref in registered_names,
                     "url_configured": bool(platform.get("url")),
@@ -158,8 +167,6 @@ def models_view(config: Any = None) -> dict[str, Any]:
                     "api_key_configured": bool(platform.get("has_key")),
                     # 完整条目（供面板编辑；模型条目不含密钥）
                     "entry": _jsonable(definition),
-                    # spec(4) Part B R12：本次启动按旧配置推断过 enabled_params
-                    "params_inferred": is_inferred(model_ref),
                 }
             )
         assignments = {
@@ -203,9 +210,12 @@ def models_view(config: Any = None) -> dict[str, Any]:
     registered: list[dict[str, Any]] = []
     for model_ref, item in registry.items():
         platform = platform_payload(str(getattr(item, "provider_name", "") or ""))
+        registered_is_magpie = is_magpie_entry(item, base_url=str(platform.get("url") or ""))
         registered.append(
             {
                 "model_ref": model_ref,
+                "is_magpie": registered_is_magpie,
+                "source": "magpie" if registered_is_magpie else "native",
                 "display_name": str(getattr(item, "display_name", "") or ""),
                 "provider": str(getattr(item, "provider_name", "") or ""),
                 "model_name": str(getattr(item, "model_name", "") or ""),

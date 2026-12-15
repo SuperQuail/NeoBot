@@ -10,6 +10,8 @@ from neobot_app.commands.model import PERM_SUPER_ADMIN
 from neobot_app.commands.service import CommandService
 from neobot_app.panel_auth import PanelPasswordStore
 
+from ._helpers import bot_config, text_message
+
 BOT = 88888
 SUPER = 10000
 OTHER = 20000
@@ -25,15 +27,11 @@ def store(tmp_path, monkeypatch):
 
 
 def _config():
-    chat = SimpleNamespace(admin_accounts=[SUPER], sub_admin_accounts=[])
-    return SimpleNamespace(chat=chat, bot=SimpleNamespace(account=BOT))
+    return bot_config(admin=[SUPER])
 
 
 def _message(text: str, user_id: int, *, at_qqs: list[int] | None = None):
-    segments = [{"type": "text", "data": {"text": text}}]
-    for qq in at_qqs or []:
-        segments.append({"type": "at", "data": {"qq": str(qq)}})
-    return SimpleNamespace(user_id=user_id, message=segments)
+    return text_message(text, user_id=user_id, at_qqs=at_qqs)
 
 
 class _Adapter:

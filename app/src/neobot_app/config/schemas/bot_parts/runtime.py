@@ -12,10 +12,6 @@ class Willing:
         default="Quail",
         metadata={"description": "回复意愿管理器名称"},
     )
-    observe_window: Optional[int] = field(
-        default=5,
-        metadata={"description": "意愿计算观察窗口"},
-    )
 
 
 @dataclass
@@ -48,10 +44,6 @@ class Plugins:
 class Message:
     """消息处理配置。"""
 
-    max_length: Optional[int] = field(
-        default=1000,
-        metadata={"description": "消息最大长度"},
-    )
     enable_group: Optional[bool] = field(
         default=True,
         metadata={"description": "是否处理群消息"},

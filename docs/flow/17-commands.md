@@ -2,8 +2,8 @@
 flow: 17-commands
 covers:
   - app/src/neobot_app/commands/
-verified_against: a5c9e930
-verified_hash: 1f13dab7a92c
+verified_against: 3e445558
+verified_hash: 130ca8f87ba7
 ---
 
 # 17 命令系统：注册 / 解析 / 权限 / 内置命令

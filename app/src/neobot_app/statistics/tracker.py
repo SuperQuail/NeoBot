@@ -16,6 +16,7 @@ from neobot_app.statistics.billing import (
     build_billing_context,
     builtin_cost,
 )
+from neobot_app.magpie.entry import is_magpie_entry
 
 CURRENT_USAGE_MODULE: ContextVar[str] = ContextVar("current_usage_module", default="")
 CURRENT_CONVERSATION_KIND: ContextVar[str] = ContextVar("current_conversation_kind", default="")
@@ -52,6 +53,9 @@ class ModelEntry:
     settings: Any
     billing_script: str
     billing_config: Mapping[str, Any]
+    #: 是否由本机 Magpie 网关托管（判据统一在 ``magpie.entry.is_magpie_entry``）。
+    #: 是 → 网关自己记账，本地不再记（见 ``record``）。
+    is_magpie: bool = False
 
 
 class UsageTracker:
@@ -95,6 +99,7 @@ class UsageTracker:
                 settings=registered.settings,
                 billing_script=str(getattr(registered, "billing_script", "") or ""),
                 billing_config=dict(getattr(registered, "billing_config", None) or {}),
+                is_magpie=is_magpie_entry(registered),
             )
             # 同名条目以最后注册者为准，兼容历史行为（调用方拿不到注册 key 时的回落）
             by_name[registered.model_name] = name
@@ -136,6 +141,19 @@ class UsageTracker:
             self._logger.debug(
                 "模型信息未在注册表中找到，跳过用量记录",
                 model_name=model_name,
+            )
+            return
+
+        if entry.is_magpie:
+            # 经过 Magpie 路由的调用由网关自己记账（含缓存命中与真实上游账单）：
+            # NeoBot 只当调用方（caller key）让网关分组统计，绝不本地再记一遍，
+            # 否则统计页会出现「部分模块有金额、部分没有」的双口径。
+            self._logger.debug(
+                "Magpie 模型由网关记账，跳过本地用量记录",
+                module=module,
+                model_name=model_name,
+                registered_key=entry.key,
+                skip_reason="magpie",
             )
             return
 

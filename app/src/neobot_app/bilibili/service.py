@@ -54,6 +54,9 @@ def _format_login_at(raw: Any) -> str | None:
         return None
 
 
+_LOGIN_TIMEOUT_SECONDS = 180.0
+
+
 class BilibiliService:
     """B 站功能的服务门面。"""
 
@@ -73,7 +76,7 @@ class BilibiliService:
             # 配置默认值形如 data/bilibili/cookies.json，相对应用根目录解析。
             cookie_path = Path(data_dir).parent / cookie_path
         self._store = BilibiliCookieStore(cookie_path)
-        self._login_timeout = float(getattr(config, "login_timeout_seconds", 0) or 180)
+        self._login_timeout = _LOGIN_TIMEOUT_SECONDS
         self._client_factory = client_factory or BilibiliClient
         self._client: BilibiliClient | None = None
         self._started = False

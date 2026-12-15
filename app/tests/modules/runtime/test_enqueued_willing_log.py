@@ -43,7 +43,6 @@ def _config() -> BotConfig:
         bot=Bot(account=0),
         chat=Chat(
             private_chat_dynamic_warmup=False,
-            private_chat_reply_delay_seconds=0.0,
             at_mention_reply_delay_seconds=0.0,
         ),
     )
@@ -107,7 +106,10 @@ async def test_group_enqueued_log_carries_willingness_fields() -> None:
     }
 
 
-async def test_private_enqueued_log_is_direct_reply_with_delay() -> None:
+async def test_private_enqueued_log_is_direct_reply_with_delay(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "neobot_app.runtime.pipeline_parts.private._PRIVATE_REPLY_DELAY_SECONDS", 0.0
+    )
     pipeline = _pipeline_with_queue(config=_config())
     logger = _RecordingLogger()
     pipeline._logger = logger

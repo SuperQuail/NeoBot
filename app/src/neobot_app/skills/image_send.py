@@ -36,10 +36,13 @@ class ImageSendSkill(SkillModule):
         adapter: Any = None,
         file_server: Any = None,
         image_pool: Any = None,
+        outbound: Any = None,
     ) -> None:
         self._adapter = adapter
         self._file_server = file_server
         self._image_pool = image_pool
+        #: 外发记录器（统一记录入口的宿主）：发出去的图片必须写回会话历史。
+        self._outbound = outbound
 
     def reset(self) -> None:
         pass
@@ -138,7 +141,22 @@ async def _handle_send_image(self: ImageSendSkill, args: dict) -> str:
             if r_status == "failed" or (r_retcode is not None and r_retcode != 0):
                 msg = resp.get("message") or resp.get("wording") or str(r_retcode)
                 return _json({"ok": False, "error": f"发送失败(retcode={r_retcode}): {msg}"})
-        return _json({"ok": True, "path": str(path)})
+        from neobot_app.skills.outbound import record_skill_send
+
+        note = record_skill_send(
+            tool="image_send__send_image",
+            action="send_image",
+            args={**args, "_resolved_group_id": group_id, "_resolved_user_id": user_id},
+            text=f"[图片:{path}]",
+            artifacts=(str(path),),
+            origin="skill:image_send",
+            recorder=self._outbound,
+            conversation=conv_ref,
+        )
+        payload: dict[str, Any] = {"ok": True, "path": str(path)}
+        if note:
+            payload["sent"] = note
+        return _json(payload)
     except Exception as e:
         return _json({"ok": False, "error": f"发送失败: {e}"})
 

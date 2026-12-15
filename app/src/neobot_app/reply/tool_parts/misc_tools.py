@@ -55,7 +55,7 @@ class _MiscToolsMixin:
         if not text.strip():
             return "错误：text 清洗后为空，请只提供要朗读的正文，不要带系统标注或思考草稿"
         try:
-            return await self._speak_handler(text=text)
+            return await self._speak_handler(text=text, **self._tool_call_id_kwargs())
         except SpeechBlocked:
             raise
         except Exception as exc:
@@ -73,7 +73,7 @@ class _MiscToolsMixin:
             return "错误：target_qq 必须为真实 QQ 号"
         if target_qq <= 0:
             return f"错误：target_qq 无效，收到 {raw_target}"
-        return await self._poke_user(user_id=target_qq)
+        return await self._poke_user(user_id=target_qq, **self._tool_call_id_kwargs())
 
     def _define_wait_tool(self, tools: list[ToolDefinition]) -> None:
         if self._wait is not None:

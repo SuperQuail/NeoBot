@@ -78,7 +78,6 @@ class SelfHealAgentConfig:
         daily_limit: int = 5,
         timeout_seconds: float = 7200.0,
         max_tokens: int = 8192,
-        reasoning_effort: str = "high",
         sandbox_debug_dir: str = "debug/self_heal",
     ) -> None:
         self.enabled = enabled
@@ -91,7 +90,6 @@ class SelfHealAgentConfig:
         self.daily_limit = max(1, int(daily_limit))
         self.timeout_seconds = float(timeout_seconds)
         self.max_tokens = int(max_tokens)
-        self.reasoning_effort = str(reasoning_effort)
         self.sandbox_debug_dir = (
             str(sandbox_debug_dir).strip().lstrip("/") or "debug/self_heal"
         )
@@ -104,21 +102,8 @@ class SelfHealAgentConfig:
         return cls(
             enabled=bool(getattr(config, "enabled", True)),
             admin_account=str(admin),
-            traceback_threshold=int(getattr(config, "traceback_threshold", 3) or 3),
-            rate_threshold=int(getattr(config, "rate_threshold", 10) or 10),
-            rate_window_seconds=int(getattr(config, "rate_window_seconds", 60) or 60),
-            min_interval_seconds=int(
-                getattr(config, "min_interval_seconds", 300) or 300
-            ),
-            buffer_size=int(getattr(config, "buffer_size", 200) or 200),
             daily_limit=int(getattr(config, "daily_limit", 5) or 5),
             timeout_seconds=float(getattr(config, "timeout_seconds", 7200) or 7200),
-            max_tokens=int(getattr(config, "max_tokens", 8192) or 8192),
-            reasoning_effort=str(getattr(config, "reasoning_effort", "high") or "high"),
-            sandbox_debug_dir=str(
-                getattr(config, "sandbox_debug_dir", "debug/self_heal")
-                or "debug/self_heal"
-            ),
         )
 
 

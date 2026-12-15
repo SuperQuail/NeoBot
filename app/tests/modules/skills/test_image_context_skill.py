@@ -60,26 +60,32 @@ def assert_failure(result):
     assert result.image_parts == []
 
 
-@pytest.mark.parametrize("prefix", ["", "base64://", "data:image/png;base64,"])
-async def test_base64_forms_and_out_of_band_payload(png, prefix):
-    result = await ImageContextSkill().execute("add_image", {"image_base64": prefix + base64.b64encode(png).decode()})
-    metadata = assert_image(result, png)
-    assert metadata["images"][0]["width"] == 8
-    assert metadata["images"][0]["height"] == 6
-    assert metadata["images"][0]["size_bytes"] == len(png)
-    assert len(metadata["images"][0]["sha256"]) == 64
-    assert not hasattr(str(result), "image_parts")
+BASE64_PREFIXES = ("", "base64://", "data:image/png;base64,")
 
 
-@pytest.mark.parametrize("source", ["image_path", "file_url", "source", "file_ref", "image"])
-async def test_paths_and_file_urls(image_path, png, source):
-    if source == "file_url":
-        args = {"image_url": image_path.as_uri()}
-    elif source == "file_ref":
-        args = {"source": f"file:{image_path}"}
-    else:
-        args = {source: str(image_path)}
-    assert_image(await ImageContextSkill().execute("add_image", args), png)
+async def test_base64_forms_and_out_of_band_payload(png):
+    """三种 base64 前缀写法走同一条解码路径，等价。"""
+    encoded = base64.b64encode(png).decode()
+    for prefix in BASE64_PREFIXES:
+        result = await ImageContextSkill().execute("add_image", {"image_base64": prefix + encoded})
+        metadata = assert_image(result, png)
+        assert metadata["images"][0]["width"] == 8
+        assert metadata["images"][0]["height"] == 6
+        assert metadata["images"][0]["size_bytes"] == len(png)
+        assert len(metadata["images"][0]["sha256"]) == 64
+        assert not hasattr(str(result), "image_parts")
+
+
+async def test_paths_and_file_urls(image_path, png):
+    """同一本地文件的五种入参别名都能解析出图片。"""
+    for args in (
+        {"image_path": str(image_path)},
+        {"image_url": image_path.as_uri()},
+        {"source": str(image_path)},
+        {"source": f"file:{image_path}"},
+        {"image": str(image_path)},
+    ):
+        assert_image(await ImageContextSkill().execute("add_image", args), png)
 
 
 @pytest.mark.parametrize(
@@ -155,10 +161,15 @@ def mock_http(monkeypatch, handler):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs))
 
 
-@pytest.mark.parametrize("args", [{"image_url": "https://images.test/image"}, {"source": "url:https://images.test/image"}, {"source": "https://images.test/image"}])
-async def test_url_download_validates_body(monkeypatch, png, args):
+async def test_url_download_validates_body(monkeypatch, png):
+    """三种 URL 入参写法都按内容嗅探，不信任 content-type 头。"""
     mock_http(monkeypatch, lambda request: httpx.Response(200, content=png, headers={"content-type": "text/plain"}))
-    assert_image(await ImageContextSkill().execute("add_image", args), png)
+    for args in (
+        {"image_url": "https://images.test/image"},
+        {"source": "url:https://images.test/image"},
+        {"source": "https://images.test/image"},
+    ):
+        assert_image(await ImageContextSkill().execute("add_image", args), png)
 
 
 async def test_url_redirect(monkeypatch, png):
@@ -190,20 +201,24 @@ class Queue:
         return []
 
 
-@pytest.mark.parametrize("args", [
+CHAT_SOURCE_CASES = [
     {"msg_number": 7, "pipeline_key": "group:123", "_numbering_mapping": {7: 42}},
     {"msg_number": 7, "pipeline_key": "private:123", "_numbering_mapping": {"7": "42"}},
     {"chat_flow_id": "Group_123"}, {"chat_flow_id": "Friend_123"},
     {"message_id": 42},
     {"source": "chat:7:1", "pipeline_key": "group:123", "_numbering_mapping": {7: 42}},
-])
-async def test_chat_sources_reuse_resolver(png, args):
+]
+
+
+async def test_chat_sources_reuse_resolver(png):
+    """六种会话消息定位写法共用同一个解析器。"""
     message = SimpleNamespace(message_id=42, message=[{"type": "image", "data": {"file": "base64://" + base64.b64encode(png).decode()}}])
     queue = Queue(message)
     adapter = SimpleNamespace(get_msg=AsyncMock(return_value={"data": {"message": message.message}}))
     skill = ImageContextSkill(adapter=adapter, group_message_queue=queue, friend_message_queue=queue)
     assert isinstance(skill._resolver, ImageSourceResolver)
-    assert_image(await skill.execute("add_image", args), png)
+    for args in CHAT_SOURCE_CASES:
+        assert_image(await skill.execute("add_image", args), png)
 
 
 async def test_source_args_keeps_negative_synthetic_ids():
@@ -221,15 +236,17 @@ async def test_source_args_keeps_negative_synthetic_ids():
     assert resolved["_numbering_mapping"] == {7: 42, -1789473219564212: -1789473219564212}
 
 
-@pytest.mark.parametrize("poison", [
+POISON_NUMBERING_MAPPINGS = [
     # Bot 自身发言用严格递减的负数合成 id（ReplySender._next_self_sent_message_id）
     {-1789473219564212: -1789473219564212},
     # 脏数据：无法解析为整数的条目
     {"坏编号": None},
     # 负数与坏数据混在同一张表里
     {7: 42, -1789473219564212: -1789473219564212, "x": "y"},
-])
-async def test_numbering_mapping_with_negative_synthetic_ids(png, poison):  # noqa: D401
+]
+
+
+async def test_numbering_mapping_with_negative_synthetic_ids(png):  # noqa: D401
     """报告 5.1：Bot 说过一句话后，负数合成 id 不得让整张编号表校验失败。
 
     原实现逐条 _integer(v, minimum=0) 校验整表，于是只要本次会话里 Bot 发过言，
@@ -241,12 +258,13 @@ async def test_numbering_mapping_with_negative_synthetic_ids(png, poison):  # no
         message=[{"type": "image", "data": {"file": "base64://" + base64.b64encode(payload).decode()}}],
     )
     skill = ImageContextSkill(group_message_queue=Queue(message))
-    result = await skill.execute("add_image", {
-        "msg_number": 7,
-        "pipeline_key": "group:123",
-        "_numbering_mapping": {**poison, 7: 42},
-    })
-    assert_image(result, payload)
+    for poison in POISON_NUMBERING_MAPPINGS:
+        result = await skill.execute("add_image", {
+            "msg_number": 7,
+            "pipeline_key": "group:123",
+            "_numbering_mapping": {**poison, 7: 42},
+        })
+        assert_image(result, payload)
 
 
 async def test_chat_replied_message_number_and_api_fallback(png):
@@ -267,16 +285,17 @@ async def test_chat_indices_preserve_order(png):
     assert result.image_parts[1]["image_url"]["url"].startswith("data:image/png;")
 
 
-@pytest.mark.parametrize("field", ["pool_key", "image_id", "source"])
-async def test_pool_ids_are_session_scoped_and_do_not_consume(image_path, png, field):
+async def test_pool_ids_are_session_scoped_and_do_not_consume(image_path, png):
+    """三种池入参别名都不消费暂存图，且按会话隔离。"""
     pool = ImageStagingPool()
     key = pool.put("group:123", image_path)
-    args = {field: f"pool:{key}" if field == "source" else key, "pipeline_key": "group:123"}
     skill = ImageContextSkill(image_pool=pool)
-    assert_image(await skill.execute("add_image", args), png)
-    assert pool.get("group:123", key) is not None
-    args["pipeline_key"] = "group:456"
-    assert_failure(await skill.execute("add_image", args))
+    for field in ("pool_key", "image_id", "source"):
+        args = {field: f"pool:{key}" if field == "source" else key, "pipeline_key": "group:123"}
+        assert_image(await skill.execute("add_image", args), png)
+        assert pool.get("group:123", key) is not None
+        args["pipeline_key"] = "group:456"
+        assert_failure(await skill.execute("add_image", args))
 
 
 async def test_expired_pool_image(image_path):
@@ -287,8 +306,7 @@ async def test_expired_pool_image(image_path):
     assert "过期" in result
 
 
-@pytest.mark.parametrize("args", [{"gallery_id": 2}, {"source": "gallery:2"}, {"source": "2"}, {"image_id": "g_test"}, {"image": "tmp_test"}])
-async def test_gallery_numbers_and_persistent_ids(image_path, png, args):
+async def test_gallery_numbers_and_persistent_ids(image_path, png):
     # Exercise actual existing gallery reference and image-ID lookup code.
     from neobot_app.drawing.service import CreatorImageService
     service = object.__new__(CreatorImageService)
@@ -296,36 +314,47 @@ async def test_gallery_numbers_and_persistent_ids(image_path, png, args):
     service._get_reference_by_gallery_no = AsyncMock(return_value=record)
     service._get_existing = AsyncMock(return_value=record)
     skill = ImageContextSkill(creator_image_service=service)
-    assert_image(await skill.execute("add_image", args), png)
-    if "g_test" in args.values() or "tmp_test" in args.values():
-        service._get_existing.assert_awaited_once()
-    else:
-        service._get_reference_by_gallery_no.assert_awaited_once_with(2)
+    for args in (
+        {"gallery_id": 2}, {"source": "gallery:2"}, {"source": "2"},
+        {"image_id": "g_test"}, {"image": "tmp_test"},
+    ):
+        service._get_reference_by_gallery_no.reset_mock()
+        service._get_existing.reset_mock()
+        assert_image(await skill.execute("add_image", args), png)
+        if "g_test" in args.values() or "tmp_test" in args.values():
+            service._get_existing.assert_awaited_once()
+        else:
+            service._get_reference_by_gallery_no.assert_awaited_once_with(2)
 
 
-@pytest.mark.parametrize("args", [{"emoji_id": 3}, {"source": "emoji:3"}, {"source": "e:3"}])
-async def test_emoji_pool(image_path, png, args):
+async def test_emoji_pool(image_path, png):
+    """三种表情入参别名都解析到同一个表情文件。"""
     service = SimpleNamespace(get_entry=lambda number: SimpleNamespace(file_path=image_path) if number == 3 else None)
-    assert_image(await ImageContextSkill(emoji_service=service).execute("add_image", args), png)
+    skill = ImageContextSkill(emoji_service=service)
+    for args in ({"emoji_id": 3}, {"source": "emoji:3"}, {"source": "e:3"}):
+        assert_image(await skill.execute("add_image", args), png)
 
 
+# 每条只保留一个能命中独立校验分支的样本：同分支同错误文本的重复样本
+# （例如空字符串 / 非字符串 / 空列表都只是「图片引用必须是非空字符串」，缺
+# service 的 gallery/image_id/emoji 三个入参都只是「creator_image_service 未配置」）
+# 已合并，分支仍由下面的正常路径用例覆盖。
 @pytest.mark.parametrize("args", [
     {}, {"image_path": "missing-image.png"}, {"image_base64": ""},
     {"image_base64": "!!!!"}, {"image_base64": "aGVsbG8="},
     {"image_url": "data:text/html;base64,aGVsbG8="},
-    {"image_path": []}, {"image_base64": 123},
+    {"image_path": []},
     {"image_path": "x", "image_url": "y"},
     {"image_path": "x", "image_index": -1}, {"image_path": "x", "image_index": True},
-    {"message_id": "not-a-number"}, {"message_id": 1.5},
+    {"message_id": 1.5},
     {"msg_number": 7}, {"chat_flow_id": "bad-format"},
     {"pool_key": "missing"}, {"gallery_id": 0}, {"gallery_id": 2},
-    {"image_id": "g_missing"}, {"emoji_id": 3},
     {"source": "chat:1:0"}, {"source": "chat:1:2:3"},
     {"image_path": "x", "detail": "bad"}, {"image_path": "x", "timeout_seconds": 0},
     {"image_path": "x", "timeout_seconds": 121},
-    {"sources": []}, {"sources": "x"},
+    {"sources": []},
     {"sources": ["x"], "image_path": "y"}, {"image_url_list": ["x"], "sources": ["y"]},
-    {"image_indices": [0], "image_path": "x"}, {"message_id": 42, "image_index": 0, "image_indices": [0]},
+    {"image_indices": [0], "image_path": "x"},
 ])
 async def test_invalid_inputs_return_metadata_without_payload(args):
     assert_failure(await ImageContextSkill().execute("add_image", args))
@@ -369,13 +398,14 @@ async def test_batch_failure_never_returns_partial_parts(image_path):
     assert_failure(result)
 
 
-@pytest.mark.parametrize("batch", ["sources", "image_path_list", "image_url_list"])
-async def test_batch_success(image_path, png, batch):
-    value = image_path.as_uri() if batch == "image_url_list" else str(image_path)
-    result = await ImageContextSkill().execute("add_image", {batch: [value] * 2, "detail": "low"})
-    metadata = assert_image(result, png)
-    assert metadata["count"] == 2
-    assert all(part["image_url"]["detail"] == "low" for part in result.image_parts)
+async def test_batch_success(image_path, png):
+    """三个批量入参别名都能一次装载多张同一张图。"""
+    for batch in ("sources", "image_path_list", "image_url_list"):
+        value = image_path.as_uri() if batch == "image_url_list" else str(image_path)
+        result = await ImageContextSkill().execute("add_image", {batch: [value] * 2, "detail": "low"})
+        metadata = assert_image(result, png)
+        assert metadata["count"] == 2
+        assert all(part["image_url"]["detail"] == "low" for part in result.image_parts)
 
 
 async def test_failure_does_not_echo_resolver_payload():
@@ -493,11 +523,16 @@ async def test_eager_message_loading_cardimage_and_max_images(png, max_images):
     assert "尚未查看" in metadata["message"]
 
 
-@pytest.mark.parametrize("message", [None, {"content": "plain text"}, SimpleNamespace(message=[{"type": "text", "data": {"text": "hello"}}])])
-async def test_eager_loading_text_only_returns_empty_success(message):
-    result = await ImageContextSkill().load_message(message)
-    assert json.loads(result) == {"ok": True, "count": 0, "images": []}
-    assert result.image_parts == []
+async def test_eager_loading_text_only_returns_empty_success():
+    """无图消息（None / 纯文本 dict / 纯文本消息对象）都返回空成功，不算失败。"""
+    for message in (
+        None,
+        {"content": "plain text"},
+        SimpleNamespace(message=[{"type": "text", "data": {"text": "hello"}}]),
+    ):
+        result = await ImageContextSkill().load_message(message)
+        assert json.loads(result) == {"ok": True, "count": 0, "images": []}
+        assert result.image_parts == []
 
 
 async def test_eager_reply_without_image_is_not_failure():

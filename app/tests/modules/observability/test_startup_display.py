@@ -35,7 +35,9 @@ def test_redirected_startup_output_has_banner_and_plain_actual_url():
 @pytest.mark.parametrize("width", [28, 44, 80])
 def test_terminal_startup_card_fits_narrow_console(width):
     stream = StringIO()
-    console = Console(file=stream, force_terminal=True, color_system=None, width=width, height=40)
+    # 用固定宽度的现代终端渲染：rich 在捕获/管道 stdout 上会自我判定为 legacy Windows，
+    # 从而把可用宽度扣掉一列，那样量到的边框宽度不再等于传入的 width。
+    console = Console(file=stream, force_terminal=True, color_system=None, width=width, height=40, legacy_windows=False)
     display_banner("2.0.0", console=console)
     display_startup_result(
         ready=True,

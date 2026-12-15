@@ -78,7 +78,6 @@ async def _pipeline(monkeypatch, emojis, responses, *, native=True, skills=False
         manager.register(ImageContextSkill(emoji_service=emojis))
         orch._skill_manager = manager
     monkeypatch.setattr(orch, "_suspend_private_chat", AsyncMock(return_value=([], None)))
-    monkeypatch.setattr(orch, "_get_private_chat_max_tokens", lambda: 7000)
     monkeypatch.setattr(orch, "_get_native_vision_total_image_threshold", lambda: 10)
     try:
         event = orch.start_reply(
@@ -210,8 +209,6 @@ async def test_missing_or_corrupt_image_never_authorizes_send(emojis):
             path.write_bytes(raw)
         result = await executor.execute("inspect_emoji", {"emoji_number": 1})
         assert json.loads(result)["ok"] is False
-        executor.note_emoji_images_added(result)
-        executor.confirm_emoji_images_in_request([])
         assert "尚未查看" in await executor.execute("send_reply", {"emoji_numbers": [1]})
     sends.assert_not_awaited()
 
@@ -226,15 +223,17 @@ async def test_preview_is_exact_and_turn_local_with_live_nonvisual_fallback(emoj
         allowed_tools={"send_reply"},
     )
     assert "inspect_emoji" in {d["function"]["name"] for d in executor.definitions()}
+    # 成功返回图片本体即视为已查看：模型下一次调用就能看到它，不需要再扫描请求。
     preview = await executor.execute("inspect_emoji", {"emoji_number": 1})
-    executor.note_emoji_images_added(preview)
-    unrelated = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "other"}}]}]
-    executor.confirm_emoji_images_in_request(unrelated)
+    assert json.loads(preview)["ok"] is True
+    assert len(preview.image_parts) == 1
+    # 同一批工具里模型还没看到图片：先拒绝，批次结束推进后才放行。
     assert "尚未查看" in await executor.execute("send_reply", {"emoji_numbers": [1]})
-    request = [{"role": "user", "content": preview.image_parts}]
-    executor.confirm_emoji_images_in_request(request)
-    assert "尚未查看" in await executor.execute("send_reply", {"emoji_numbers": [2]})
+    executor.commit_emoji_reviews()
     assert json.loads(await executor.execute("send_reply", {"emoji_numbers": [1]}))["ok"]
+    # 没 inspect 过的编号仍然拒绝发送。
+    assert "尚未查看" in await executor.execute("send_reply", {"emoji_numbers": [2]})
+    # 每个执行器各自记账，不跨回复轮次泄漏。
     other = ReplyToolExecutor(
         emoji_service=emojis,
         send_reply_handler=sends,
@@ -254,5 +253,4 @@ def test_failed_payload_cannot_authorize_preview():
         ],
     )
     executor.note_emoji_images_added(result)
-    executor.confirm_emoji_images_in_request([{"role": "user", "content": result.image_parts}])
     assert not executor._emoji_reviewed

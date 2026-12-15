@@ -77,6 +77,20 @@ _SKILL_INTERNAL_KEYS = frozenset(
     {"pipeline_key", "_numbering_mapping", "_delegate_context", "_requester_id",
      "_agent_tool_context", "_human_request", "_owner", "_source"}
 )
+#: 自带 full self-sent 历史的发送类工具（工具能力声明）。
+#:
+#: 它们真实发送成功时已经由 `ReplySender` 写回带参数/产物索引的记录，所以工具
+#: 执行层不能再补一条 compact 条目（会重复、且丢掉内容）。其余外发动作
+#: （onebot__call / 技能直发 / 戳一戳 / 群管理…）统一走 `record_sent_action`，
+#: 由「本次调用是否已经写过自己的发言记录」判定，不需要逐个登记。
+SELF_RECORDING_SEND_TOOLS = frozenset(
+    {"send_reply", "speak", "send_long_reply", "send_official_markdown"}
+)
+
+
+def self_records_send_history(name: str) -> bool:
+    """该工具是否自己在发送成功时写 full self-sent 历史。"""
+    return str(name or "") in SELF_RECORDING_SEND_TOOLS
 _SESSION_ERROR_KEYS = frozenset({"error", "errors"})
 _SESSION_FAILURE_PREFIXES = ("未知工具", "工具执行失败", "错误")
 

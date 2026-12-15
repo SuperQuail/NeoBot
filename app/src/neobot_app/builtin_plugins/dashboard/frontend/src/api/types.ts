@@ -39,6 +39,15 @@ export type {
   BillingPreviewResult,
 } from './types/models';
 export type {
+  MagpieMirror,
+  MagpieStatus,
+  MagpieDownloadProgress,
+  MagpieCatalogModel,
+  MagpieCatalog,
+  MagpieInstallBody,
+  MagpieOpenResult,
+} from './types/magpie';
+export type {
   PluginServiceSlot,
   PluginServiceConflict,
   PluginStatus,

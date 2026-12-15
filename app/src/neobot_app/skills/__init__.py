@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from neobot_app.agent_tools.review import (
+    resolve_reviewer_provider,
+    review_settings_from_config,
+)
 from neobot_app.skills.base import SkillManager
 from neobot_app.skills.archive_crud import ArchiveCRUDSkill
 from neobot_app.skills.user_profile import UserProfileSkill
@@ -43,6 +47,9 @@ from neobot_app.skills.agent_delegation import AgentDelegationSkill
 from neobot_app.skills.credential_skill import CredentialSkill
 from neobot_app.skills.vision_detect_skill import VisionDetectSkill
 from neobot_app.skills.sleep_skill import SleepSkill
+from neobot_app.utils.logger import get_module_logger
+
+logger = get_module_logger("app.skills")
 
 
 # 常驻工具定义的技能：主回复管线几乎每轮都可能直接用到这些能力。
@@ -90,6 +97,33 @@ def refresh_balance_query_skill(
             logger.warning(f"刷新余额查询技能失败: {exc}")
 
 
+def _build_outbound_recorder(
+    *,
+    config: Any,
+    group_message_queue: Any,
+    friend_message_queue: Any,
+    uow_factory: Any,
+) -> Any:
+    """技能直发用的外发记录器（统一记录入口的宿主；队列缺失时返回 None）。"""
+    if group_message_queue is None and friend_message_queue is None:
+        return None
+    try:
+        from neobot_app.message.history_recorder import SentHistoryRecorder
+
+        return SentHistoryRecorder(
+            config=config,
+            group_queue=group_message_queue,
+            friend_queue=friend_message_queue,
+            uow_factory=uow_factory,
+            logger=logger,
+            bot_name=str(
+                getattr(getattr(config, "bot", None), "nick_name", "") or "Bot"
+            ),
+        )
+    except Exception:  # pragma: no cover - 构建失败只影响自见性，不影响技能可用
+        return None
+
+
 def build_all_skills(
     *,
     disabled_skills: list[str] | None = None,
@@ -134,6 +168,27 @@ def build_all_skills(
                         空列表或 None 表示全部注册。
         其他参数: 各 skill 所需的依赖注入。
     """
+    reviewer_provider: Any = None
+    reviewer_resolved = False
+
+    def _reviewer() -> Any:
+        """自动审查 provider：按 agent.tools.reviewer_model 解析一次，未配置时用 agent_provider。"""
+        nonlocal reviewer_provider, reviewer_resolved
+        if not reviewer_resolved:
+            reviewer_provider = resolve_reviewer_provider(config, agent_provider, logger=logger)
+            reviewer_resolved = True
+        return reviewer_provider
+
+    # 所有会真正外发的技能共用同一个「外发记录入口」宿主：技能直发的内容
+    # （onebot__call / image_send / 沙箱发文件 / 表情包 / 群管理 / 好友管理）
+    # 都写回会话历史，模型下一轮看得到自己发过什么。
+    outbound = _build_outbound_recorder(
+        config=config,
+        group_message_queue=group_message_queue,
+        friend_message_queue=friend_message_queue,
+        uow_factory=uow_factory,
+    )
+
     mgr = SkillManager(
         eager_tool_skills=(
             DEFAULT_EAGER_TOOL_SKILLS
@@ -217,9 +272,13 @@ def build_all_skills(
         skills_to_register.append(
             FavorabilitySkill(
                 profile_service=profile_service,
-                max_change=getattr(config.agent.memory, "favorability_max_change", 5) if config and hasattr(config.agent, "memory") else 5,
-                min_value=getattr(config.agent.memory, "favorability_min", -1000) if config and hasattr(config.agent, "memory") else -1000,
-                max_value=getattr(config.agent.memory, "favorability_max", 1000) if config and hasattr(config.agent, "memory") else 1000,
+                max_change=(
+                    getattr(getattr(config.agent.memory, "favorability", None), "max_change_per_summary", 5) or 5
+                    if config and hasattr(config.agent, "memory")
+                    else 5
+                ),
+                min_value=-1000,
+                max_value=1000,
             )
         )
 
@@ -231,7 +290,8 @@ def build_all_skills(
             GroupManagementSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
-                reviewer=agent_provider,
+                outbound=outbound,
+                reviewer=_reviewer(),
                 auto_review=bool(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
                 ),
@@ -239,25 +299,32 @@ def build_all_skills(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "review_timeout_seconds", 30.0)
                     or 30.0
                 ),
+                config=config,
             )
         )
 
     if "onebot" not in disabled and adapter is not None:
-        onebot_cfg = getattr(getattr(config, "agent", None), "onebot", None)
         skills_to_register.append(
             OneBotSkill(
                 adapter=adapter,
                 credential_manager=credential_manager,
-                reviewer=agent_provider,
-                auto_review=bool(getattr(onebot_cfg, "auto_review", True)),
-                review_timeout_seconds=float(
-                    getattr(onebot_cfg, "review_timeout_seconds", 30.0) or 30.0
+                outbound=outbound,
+                reviewer=_reviewer(),
+                auto_review=bool(
+                    getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
                 ),
+                review_timeout_seconds=float(
+                    getattr(getattr(getattr(config, "agent", None), "tools", None), "review_timeout_seconds", 30.0)
+                    or 30.0
+                ),
+                review_settings=review_settings_from_config(config),
             )
         )
 
     if "friend_management" not in disabled:
-        skills_to_register.append(FriendManagementSkill(adapter=adapter))
+        skills_to_register.append(
+            FriendManagementSkill(adapter=adapter, outbound=outbound)
+        )
 
     if "forward_message" not in disabled:
         skills_to_register.append(
@@ -316,7 +383,12 @@ def build_all_skills(
 
     if "image_send" not in disabled:
         skills_to_register.append(
-            ImageSendSkill(adapter=adapter, file_server=file_server, image_pool=image_pool)
+            ImageSendSkill(
+                adapter=adapter,
+                file_server=file_server,
+                image_pool=image_pool,
+                outbound=outbound,
+            )
         )
 
     # Always registered independently of vision_provider; reply filters this
@@ -414,6 +486,7 @@ def build_all_skills(
                 sandbox_service=sandbox_service,
                 credential_manager=credential_manager,
                 reviewer=agent_provider,
+                config=config,
                 auto_review=bool(
                     getattr(getattr(getattr(config, "agent", None), "tools", None), "auto_review", True)
                 ),
@@ -429,11 +502,7 @@ def build_all_skills(
                 ),
                 adapter=adapter,
                 file_server=file_server,
-                hold_max_minutes=(
-                    config.agent.sandbox.temp_hold_max_minutes
-                    if config and hasattr(config.agent, "sandbox")
-                    else 120
-                ),
+                outbound=outbound,
             )
         )
 

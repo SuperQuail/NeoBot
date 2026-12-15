@@ -14,6 +14,7 @@ import { ConfigTreePanel } from './ConfigTreePanel';
 import { setPath } from '../../utils/paths';
 import { BillingSection } from './BillingSection';
 import ModelProbeDetails from './ModelProbeDetails';
+import { MAGPIE_PROVIDER } from './assignmentModel';
 import { bindValues, useConfigAutoRead, useEditorGuard, useEditorOperation } from './shared';
 import { confirmAction } from '../../components/ui/ConfirmDialog';
 
@@ -222,8 +223,13 @@ function ModelsPanel() {
       setEditing(null);
       setRestartParts(result.data?.needs_restart_parts || []);
       const savedRef = result.data?.saved_model_ref;
+      // 后端在保存时裁掉对 Magpie 无意义的字段：告知用户，别让值悄悄消失
+      const pruned = (result.data?.pruned_fields as string[] | undefined) || [];
+      const prunedNote = pruned.length
+        ? '；已清理 ' + pruned.length + ' 个对 Magpie 无意义的字段（' + pruned.join('、') + '）'
+        : '';
       const baseMessage =
-        result.data?.message || (reload ? '模型已保存并重载' : '模型已保存；重载配置后生效');
+        (result.data?.message || (reload ? '模型已保存并重载' : '模型已保存；重载配置后生效')) + prunedNote;
       notify(savedRef ? baseMessage + '（引用名 ' + savedRef + '）' : baseMessage, 'ok');
     });
 
@@ -314,6 +320,9 @@ function ModelsPanel() {
     });
 
   const currentProvider = String(editing?.draft?.provider || '').trim();
+  // 是否 Magpie 托管条目：只有 provider 维度（后端 is_magpie_entry 对配置条目的判据）。
+  // 对 Magpie 无意义的字段（use_system_proxy / balance_query_hint / 计费区）在这里隐藏。
+  const isMagpieDraft = currentProvider.toLowerCase() === MAGPIE_PROVIDER;
 
   // 未拉取时：只列出「当前供应商在模型库里已用过」的模型名；拉取后：只用拉取到的列表
   const modelNameOptions = useMemo(() => {
@@ -335,6 +344,8 @@ function ModelsPanel() {
   // 引用名（key）不进表单：新建时按模型名自动生成，已有条目只读展示。
   // billing_script / billing_config 也不进通用表单：它们由下面的「计费」区专用控件编辑
   // （脚本是下拉而不是自由文本，且带试算按钮）。
+  // 对 Magpie 托管条目无意义的字段（后端在 schema 上标 magpie_hidden）按草稿的
+  // provider 隐藏：模型库面板的 entry_schema 没有实例值，只能在这里判定。
   const fields = useMemo(() => {
     if (!editing) return [];
     return bindValues(schema, editing.draft)
@@ -343,16 +354,24 @@ function ModelsPanel() {
           field.name !== 'model_ref' &&
           field.name !== 'billing_script' &&
           field.name !== 'billing_config' &&
-          !field.hidden,
+          !field.hidden &&
+          !(isMagpieDraft && field.magpie_hidden),
       )
       .map((field) => {
-        if (field.name === 'provider') return { ...field, options: data?.provider_options || [] };
-        if (field.name === 'model_name') return { ...field, options: modelNameOptions };
-        if (field.name === 'model_type')
-          return { ...field, options: Object.keys(data?.model_type_labels || {}) };
-        return field;
+        let next = field;
+        if (field.name === 'provider') next = { ...next, options: data?.provider_options || [] };
+        else if (field.name === 'model_name') next = { ...next, options: modelNameOptions };
+        else if (field.name === 'model_type')
+          next = { ...next, options: Object.keys(data?.model_type_labels || {}) };
+        // Magpie 条目的补充说明（例如 pricing 的「仅本地估算，网关另有账」）
+        const note = String(field.magpie_note || '').trim();
+        if (isMagpieDraft && note) {
+          const description = String(field.description || '').trim();
+          next = { ...next, description: description ? `${description}（${note}）` : note };
+        }
+        return next;
       });
-  }, [editing, schema, data, modelNameOptions]);
+  }, [editing, schema, data, modelNameOptions, isMagpieDraft]);
 
   // 切换供应商时清掉上一个供应商的拉取结果
   useEffect(() => {
@@ -473,10 +492,18 @@ function ModelsPanel() {
                         )}
                         <span
                           title={
-                            billingScriptOf(item) ? '计价脚本：' + billingScriptOf(item) : '按模型价格表计费'
+                            billingScriptOf(item)
+                              ? '计价脚本：' + billingScriptOf(item)
+                              : item.is_magpie
+                                ? '用量与账单在 Magpie 网关侧，本地价格只作估算'
+                                : '按模型价格表计费'
                           }
                         >
-                          {billingScriptOf(item) ? '脚本：' + billingScriptOf(item) : '固定计费'}
+                          {billingScriptOf(item)
+                            ? '脚本：' + billingScriptOf(item)
+                            : item.is_magpie
+                              ? '网关计费'
+                              : '固定计费'}
                         </span>
                         {/* 推理强度是顶层开关：后端只在设置后给展示文案，留空不占位 */}
                         {item.reasoning_effort_label && <span>{'推理：' + item.reasoning_effort_label}</span>}
@@ -574,23 +601,26 @@ function ModelsPanel() {
                 setFormCollapse((previous) => ({ ...previous, [key]: !previous[key] }))
               }
             />
-            <BillingSection
-              onBusyChange={setBillingBusy}
-              modelKey={editing.draft?.model_ref}
-              script={String(editing.draft?.billing_script || '')}
-              config={(editing.draft?.billing_config || {}) as Record<string, unknown>}
-              disabled={!!busy || billingBusy}
-              onChangeScript={(value) =>
-                setEditing((previous) =>
-                  previous ? { ...previous, draft: { ...previous.draft, billing_script: value } } : previous,
-                )
-              }
-              onChangeConfig={(value) =>
-                setEditing((previous) =>
-                  previous ? { ...previous, draft: { ...previous.draft, billing_config: value } } : previous,
-                )
-              }
-            />
+            {/* 计费区对 Magpie 托管条目隐藏：Magpie 条目不写计价脚本，账在网关侧 */}
+            {!isMagpieDraft && (
+              <BillingSection
+                onBusyChange={setBillingBusy}
+                modelKey={editing.draft?.model_ref}
+                script={String(editing.draft?.billing_script || '')}
+                config={(editing.draft?.billing_config || {}) as Record<string, unknown>}
+                disabled={!!busy || billingBusy}
+                onChangeScript={(value) =>
+                  setEditing((previous) =>
+                    previous ? { ...previous, draft: { ...previous.draft, billing_script: value } } : previous,
+                  )
+                }
+                onChangeConfig={(value) =>
+                  setEditing((previous) =>
+                    previous ? { ...previous, draft: { ...previous.draft, billing_config: value } } : previous,
+                  )
+                }
+              />
+            )}
             <ModalActions>
               <Button
                 disabled={!!busy || !editing.draft?.provider}

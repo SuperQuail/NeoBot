@@ -1,17 +1,22 @@
-"""把命令/插件真实发出的消息写入会话上下文。
+"""把命令/插件真实发出的消息写入会话上下文，并承载统一外发记录入口。
 
 背景：`CommandService._send_text` 与插件 `ctx.send` 都直接调用适配器，
 消息不经过 `ReplySender` 的统一入队通道，因此既不在 `MessageQueue` 也不在
 `MessageData`。模型下一轮只看得到用户说了什么、看不到工具/命令已经回复了
 什么，容易出现「插件查完一次、模型又查一次」的重复动作。
 
-本模块只做一件事：把「已经真实发出去的一段文本」按 Bot 自身发言写回队列
-并异步落盘。它与 `ReplySender` 共用 `message.self_sent` 的合成消息构造，
-因此历史重建、队列裁剪与去重口径完全一致。
+同一个缺口也存在于所有「技能直发 / OneBot 通用动作 / 管理动作 / 命令图片 /
+凭据提示」旁路上：它们绕过了 `ReplySender`，模型下一轮完全不知道自己刚刚发过
+什么。因此本模块同时提供**唯一的外发记录入口** :func:`record_sent_action`：
+任何真实发送点只需构造一条 :class:`SentAction`，由它决定写哪个队列、怎样重建
+工具调用、以及那句「你通过 <工具/动作>（<目标>）发送了：<内容摘要>」注记。
+
+本模块与 `ReplySender` 共用 `message.self_sent` 的合成消息构造，因此历史重建、
+队列裁剪与去重口径完全一致。
 
 不变量：
 
-- `record()` 同步返回且**永不抛异常**：写历史失败不能反噬发送路径；
+- `record()` / `record_action()` 同步返回且**永不抛异常**：写历史失败不能反噬发送路径；
 - 落盘调度为后台任务，调用方不等待数据库；
 - 关闭开关只影响之后的消息，不回滚已写入的历史。
 """
@@ -19,15 +24,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any, Iterator
 
 from neobot_contracts.models import ConversationRef, IncomingMessage
 from neobot_contracts.ports.history import SentRecord
 from neobot_contracts.time_context import now_utc
 
 from neobot_app.bot_accounts import primary_bot_account
+from neobot_app.utils.redaction import redacted_error_text
 from neobot_app.message.queue import NotificationEntry, SelfSentToolCall
 from neobot_app.message.self_sent import (
     build_self_sent_message,
@@ -43,6 +52,307 @@ MIN_MAX_CHARS = 200
 MAX_MAX_CHARS = 20_000
 DEFAULT_MAX_CHARS = 2_000
 TRUNCATION_MARKER = "\n…（已截断）"
+#: 外发动作摘要写回历史时的最大长度（既要看得见，也不能把上下文撑爆）。
+MAX_SENT_ACTION_CHARS = 300
+
+
+# ── 统一外发记录：SentAction / 注记 / 宿主 ────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class SentAction:
+    """一次「Bot 真的发出去了」的动作（发消息、发图、发文件、戳一戳、群管理…）。
+
+    任何绕过 `ReplySender` 的发送点都必须构造一条 `SentAction` 交给
+    :func:`record_sent_action`：注记会写回会话历史，下一轮模型读到的就是
+    「你通过 onebot__call·send_group_msg（群 123）发送了：今晚九点集合」。
+    """
+
+    #: 模型实际调用的工具名（如 onebot__call / image_send__send_image / poke_user）。
+    tool: str
+    #: 目标会话；None 表示由记录器当前绑定的会话决定。
+    conversation: ConversationRef | None = None
+    #: 工具内部的子动作（如 send_group_msg / group_poke / kick）。
+    action: str = ""
+    #: 目标描述（如「群 123456」「用户 QQ 789」）。
+    target: str = ""
+    #: 真实发出去的内容（正文 / 图片索引 / 动作描述），进历史正文。
+    text: str = ""
+    #: 可见参数：重建 assistant.tool_calls 时原样回放。
+    arguments: Mapping[str, Any] = field(default_factory=dict)
+    #: 产物索引（temp 图库 id、file: 路径、沙箱文件路径…），写进回执。
+    artifacts: tuple[str, ...] = ()
+    ok: bool = True
+    #: 真实 tool_call id（由工具调用上下文补齐，保证与 Agno session 一致）。
+    call_id: str = ""
+    message_id: str | int | None = None
+    bot_account: int = 0
+    occurred_at: datetime | None = None
+    #: 来源标记（如 skill:onebot / system:credential_notice），写进回执便于排障。
+    origin: str = ""
+
+
+def _one_line(value: Any, limit: int = 0) -> str:
+    """压成单行并按需截断：注记不能带换行，也不能无限长。"""
+    text = " ".join(str(value or "").split())
+    if limit and len(text) > limit:
+        return text[:limit] + "…"
+    return text
+
+
+def conversation_target_label(conversation: Any) -> str:
+    """会话的短标签（写进注记的「（目标）」）：`群 123` / `私聊 456`。"""
+    if conversation is None:
+        return ""
+    kind = "群" if str(getattr(conversation, "kind", "")) == "group" else "私聊"
+    return f"{kind} {getattr(conversation, 'id', '')}"
+
+
+def sent_action_note(action: SentAction) -> str:
+    """「你通过 <工具/动作>（<目标>）发送了：<内容摘要>」——写回历史的那句话。"""
+    what = _one_line(action.tool, 64) or "工具"
+    action_name = _one_line(action.action, 64)
+    # 工具名本身已经带着动作（image_send__send_image）时不再重复一次动作名。
+    leaf = what.rsplit("__", 1)[-1]
+    if action_name and action_name not in {what, leaf}:
+        what = f"{what}·{action_name}"
+    target = _one_line(action.target, 64)
+    where = f"（{target}）" if target else ""
+    body = _one_line(action.text, MAX_SENT_ACTION_CHARS)
+    if not body:
+        body = "、".join(_one_line(item, MAX_SENT_ACTION_CHARS) for item in action.artifacts if item)
+    if not body:
+        body = action_name or "（无正文）"
+    return f"你通过 {what}{where}发送了：{body}"
+
+
+def sent_action_tool_call(action: SentAction, note: str) -> SelfSentToolCall:
+    """把一条外发动作变成可重建的 self-sent 工具调用（full 显示）。
+
+    重建后模型看到的是 assistant.tool_calls(<真实工具名>{<真实参数>}) + tool
+    回执 `{"ok": true, "sent": "你通过 … 发送了：…"}`：工具形状负责不教坏模型
+    （不示范纯文本发言），回执里的注记负责让内容一眼可见。
+    """
+    arguments: dict[str, Any] = dict(action.arguments or {})
+    action_name = _one_line(action.action, 64)
+    if action_name:
+        arguments.setdefault("action", action_name)
+    target = _one_line(action.target, 64)
+    if target:
+        arguments.setdefault("target", target)
+    result: dict[str, Any] = {"ok": bool(action.ok), "sent": note}
+    if action.artifacts:
+        result["artifacts"] = [_one_line(item, MAX_SENT_ACTION_CHARS) for item in action.artifacts]
+    if action.message_id is not None:
+        result["message_id"] = str(action.message_id)
+    origin = _one_line(action.origin, 120)
+    if origin:
+        result["origin"] = origin
+    return SelfSentToolCall(
+        name=_one_line(action.tool, 64) or "send_reply",
+        arguments=arguments,
+        result=result,
+        ok=bool(action.ok),
+        compact=False,
+        call_id=str(action.call_id or ""),
+    )
+
+
+class SentActionLog:
+    """绑定「一个队列 + 一个会话」的外发记录宿主（统一记录入口的实现）。
+
+    入队（+ 管线快照）→ 后台落盘。`record_action` 永不抛异常：写历史失败绝不能
+    反噬发送路径。`ReplySender` / `SentHistoryRecorder` 都只是它的宿主外壳。
+    """
+
+    def __init__(
+        self,
+        *,
+        queue: Any = None,
+        queue_key: str = "",
+        kind: str = "",
+        snapshot: Any = None,
+        bot_name: str = "Bot",
+        bot_account: int = 0,
+        persist: Any = None,
+        logger: Any = None,
+        max_chars: int = DEFAULT_MAX_CHARS,
+    ) -> None:
+        self._queue = queue
+        self._queue_key = str(queue_key or "")
+        self._kind = str(kind or "")
+        self._snapshot = snapshot
+        self._bot_name = str(bot_name or "Bot")
+        self._bot_account = int(bot_account or 0)
+        self._persist = persist
+        self._logger = logger
+        self._max_chars = int(max_chars or 0)
+
+    def record_action(self, action: SentAction) -> bool:
+        try:
+            return self._record(action)
+        except Exception as exc:  # pragma: no cover - 兜底：发送路径永不被打断
+            self._warn("外发动作未写入会话上下文", action=action, exc=exc)
+            return False
+
+    # ── 内部 ──
+
+    def _record(self, action: SentAction) -> bool:
+        conversation = action.conversation or self._default_conversation()
+        if conversation is None or not str(action.tool or "").strip():
+            return False
+        queue = self._queue
+        if queue is None:
+            return False
+        if self._kind and conversation.kind and conversation.kind != self._kind:
+            # 只持有本 kind 的队列：跨 kind 写错队列比不写更糟。
+            self._warn("外发动作与记录器队列类型不匹配，已跳过", action=action)
+            return False
+        note = sent_action_note(action)
+        text = self._prepare_text(str(action.text or "")) or note
+        tool_call = sent_action_tool_call(action, note)
+        message_id = next_self_sent_message_id()
+        message = build_self_sent_message(
+            conversation,
+            text,
+            message_id,
+            bot_qq=self._resolve_account(action.bot_account),
+            bot_name=self._bot_name,
+        )
+        key = str(conversation.id)
+        occurred_at = self._occurred_at(action)
+        queue.push(key, message, tool_call=tool_call, occurred_at=occurred_at)
+        snapshot = self._snapshot
+        if snapshot is not None and snapshot is not queue and self._snapshot_key(key):
+            snapshot.push(key, message, tool_call=tool_call, occurred_at=occurred_at)
+        if self._persist is not None:
+            self._persist(conversation, text, message_id, tool_call)
+        mark_sent_action_recorded()
+        return True
+
+    def _snapshot_key(self, key: str) -> bool:
+        """管线快照是「单个会话」的克隆：只有同一个会话键才同步入快照。"""
+        return bool(self._queue_key) and key == self._queue_key
+
+    def _default_conversation(self) -> ConversationRef | None:
+        if self._queue_key and self._kind:
+            return ConversationRef(kind=self._kind, id=self._queue_key)
+        return None
+
+    def _prepare_text(self, text: str) -> str:
+        """脱敏先于截断：先把密钥擦掉，再按上限切短。"""
+        cleaned = redact_sensitive(str(text or ""))
+        if self._max_chars and len(cleaned) > self._max_chars:
+            cleaned = cleaned[: self._max_chars].rstrip() + TRUNCATION_MARKER
+        return cleaned
+
+    def _resolve_account(self, bot_account: int) -> int:
+        return int(bot_account) or self._bot_account
+
+    @staticmethod
+    def _occurred_at(action: SentAction) -> int | None:
+        if action.occurred_at is None:
+            return None
+        try:
+            return int(action.occurred_at.timestamp())
+        except (TypeError, ValueError, OSError):
+            return None
+
+    def _warn(self, message: str, *, action: SentAction, exc: Exception | None = None) -> None:
+        logger = self._logger
+        if logger is None:
+            return
+        fields: dict[str, Any] = {"tool": action.tool, "action": action.action}
+        if exc is not None:
+            fields["error_type"] = type(exc).__name__
+            fields["error"] = redacted_error_text(exc)
+        try:
+            logger.warning(message, **fields)
+        except Exception:
+            pass
+
+
+# ── 工具调用上下文：注入记录器 + 真实 call_id ──────────────────────────
+
+
+@dataclass
+class SentActionScope:
+    """一次工具调用期间的外发记录上下文。
+
+    `recorder` 由回复管线注入（自带源队列 + 管线快照，跨会话发送也能落对队列）；
+    `call_id` 是 Agno 写进 session 的真实 tool_call id，用来让重建历史里的
+    `tool_call_id` 与会话一致（否则 `known_prefix` 失配，整段历史被重复投喂）；
+    `recorded` 统计本次调用期间是否已有外发/自身发言记录（用于替代发送工具白名单）。
+    """
+
+    recorder: Any = None
+    call_id: str = ""
+    conversation: Any = None
+    recorded: int = 0
+
+
+CURRENT_SENT_ACTION_SCOPE: ContextVar[SentActionScope | None] = ContextVar(
+    "sent_action_scope", default=None
+)
+
+
+@contextmanager
+def sent_action_scope(
+    *, recorder: Any = None, call_id: str = "", conversation: Any = None
+) -> Iterator[SentActionScope]:
+    """在一次工具调用期间绑定外发记录器、真实 call_id 与当前会话。"""
+    scope = SentActionScope(
+        recorder=recorder, call_id=str(call_id or ""), conversation=conversation
+    )
+    token = CURRENT_SENT_ACTION_SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        CURRENT_SENT_ACTION_SCOPE.reset(token)
+
+
+def current_sent_action_scope() -> SentActionScope | None:
+    return CURRENT_SENT_ACTION_SCOPE.get()
+
+
+def current_sent_action_call_id() -> str:
+    """当前工具调用的真实 call_id（不在工具调用内时为空串）。"""
+    scope = CURRENT_SENT_ACTION_SCOPE.get()
+    return str(scope.call_id or "") if scope is not None else ""
+
+
+def mark_sent_action_recorded() -> None:
+    """标记「本次工具调用已经写过自己的发言记录」。"""
+    scope = CURRENT_SENT_ACTION_SCOPE.get()
+    if scope is not None:
+        scope.recorded += 1
+
+
+def record_sent_action(action: SentAction, *, recorder: Any = None) -> bool:
+    """**统一外发记录入口**：把「刚刚真的发出去了什么」写回会话历史。
+
+    解析顺序：当前工具调用上下文（回复管线注入，自带队列/快照/真实 call_id）
+    → 调用方显式传入的 `recorder`（技能持有的进程级记录器）→ 放弃（返回 False）。
+    任何异常都只记日志，绝不反噬发送路径。
+    """
+    scope = CURRENT_SENT_ACTION_SCOPE.get()
+    target = (scope.recorder if scope is not None else None) or recorder
+    if target is None:
+        return False
+    resolved = action
+    if scope is not None and scope.call_id and not action.call_id:
+        resolved = replace(resolved, call_id=scope.call_id)
+    if scope is not None and scope.conversation is not None and resolved.conversation is None:
+        # 动作类记录（戳一戳 / 群管理）不必自己拼会话：工具调用上下文知道当前会话。
+        resolved = replace(resolved, conversation=scope.conversation)
+    before = scope.recorded if scope is not None else 0
+    try:
+        recorded = bool(target.record_action(resolved))
+    except Exception:  # pragma: no cover - 宿主实现自身保证不抛
+        return False
+    if recorded and scope is not None and scope.recorded == before:
+        scope.recorded += 1
+    return recorded
 
 
 class SentHistoryRecorder:
@@ -77,8 +387,48 @@ class SentHistoryRecorder:
                 "发送记录未写入会话上下文",
                 origin=self._safe_origin(getattr(record, "origin", "")),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
+
+    def record_action(self, action: SentAction) -> bool:
+        """记录一次外发动作（技能直发 / OneBot 动作 / 管理动作…）。
+
+        与 `record()` 共用同一个队列 + 落盘通道，但不受命令/插件来源策略约束：
+        这些动作都是模型自己做的，历史里必须有痕迹。永不抛异常。
+        """
+        try:
+            if action.conversation is None:
+                self._log_drop_action(action, "no_conversation")
+                return False
+            settings = self._settings()
+            if settings is not None and not bool(getattr(settings, "enabled", True)):
+                self._log_drop_action(action, "disabled")
+                return False
+            queue = self._queue_for(action.conversation.kind)
+            if queue is None:
+                self._log_drop_action(action, "queue_unavailable")
+                return False
+            log = SentActionLog(
+                queue=queue,
+                kind=action.conversation.kind,
+                bot_name=self._bot_name,
+                bot_account=self._resolve_bot_account(action.bot_account),
+                persist=self._persist_action,
+                logger=self._logger,
+                max_chars=self._resolve_max_chars(
+                    getattr(settings, "max_chars", DEFAULT_MAX_CHARS)
+                ),
+            )
+            return log.record_action(action)
+        except Exception as exc:  # pragma: no cover - 兜底：发送路径永远不能被打断
+            self._log_warning(
+                "外发动作未写入会话上下文",
+                tool=getattr(action, "tool", ""),
+                action=getattr(action, "action", ""),
+                error_type=type(exc).__name__,
+                error=redacted_error_text(exc),
+            )
+            return False
 
     async def flush(self) -> None:
         """等待所有落盘任务结束（关停/测试用）。"""
@@ -172,7 +522,8 @@ class SentHistoryRecorder:
             message_id,
             bot_qq=bot_qq,
             tool_call=tool_call,
-            record=record,
+            occurred_at=record.occurred_at,
+            origin=record.origin,
         )
 
     def _allow_plugin(self, settings: Any, record: SentRecord) -> bool:
@@ -253,7 +604,7 @@ class SentHistoryRecorder:
                 "插件 note 未写入会话上下文",
                 origin=self._safe_origin(record.origin),
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
 
     def _settings(self) -> Any:
@@ -304,6 +655,22 @@ class SentHistoryRecorder:
 
     # ── 落盘 ────────────────────────────────────────────────────
 
+    def _persist_action(
+        self,
+        conv_ref: ConversationRef,
+        text: str,
+        message_id: int,
+        tool_call: SelfSentToolCall,
+    ) -> None:
+        """`SentActionLog` 的落盘回调：外发动作与命令回复共用同一张表。"""
+        self._schedule_persist(
+            conv_ref,
+            text,
+            message_id,
+            bot_qq=self._resolve_bot_account(0),
+            tool_call=tool_call,
+        )
+
     def _schedule_persist(
         self,
         conv_ref: ConversationRef,
@@ -312,7 +679,9 @@ class SentHistoryRecorder:
         *,
         bot_qq: int,
         tool_call: SelfSentToolCall,
-        record: SentRecord,
+        record: SentRecord | None = None,
+        occurred_at: datetime | None = None,
+        origin: str = "",
     ) -> None:
         if self._uow_factory is None:
             return
@@ -328,7 +697,8 @@ class SentHistoryRecorder:
                 message_id,
                 bot_qq=bot_qq,
                 tool_call=tool_call,
-                record=record,
+                occurred_at=occurred_at,
+                origin=origin,
             )
         )
         self._persist_tasks.add(task)
@@ -342,7 +712,8 @@ class SentHistoryRecorder:
         *,
         bot_qq: int,
         tool_call: SelfSentToolCall,
-        record: SentRecord,
+        occurred_at: datetime | None = None,
+        origin: str = "",
     ) -> None:
         try:
             async with self._uow_factory() as uow:
@@ -353,7 +724,7 @@ class SentHistoryRecorder:
                         sender_id=str(bot_qq),
                         sender_name=self._bot_name,
                         text=text,
-                        occurred_at=record.occurred_at or now_utc(),
+                        occurred_at=occurred_at or now_utc(),
                         tool_call=tool_call_payload(tool_call),
                     )
                 )
@@ -361,13 +732,27 @@ class SentHistoryRecorder:
         except Exception as exc:
             self._log_warning(
                 "发送记录未写入历史记录",
-                origin=self._safe_origin(record.origin),
+                origin=self._safe_origin(origin),
                 message_id=message_id,
                 error_type=type(exc).__name__,
-                error=str(exc),
+                error=redacted_error_text(exc),
             )
 
     # ── 日志 ────────────────────────────────────────────────────
+
+    def _log_drop_action(self, action: SentAction, reason: str) -> None:
+        logger = self._logger
+        if logger is None:
+            return
+        try:
+            logger.debug(
+                "外发动作已跳过",
+                tool=getattr(action, "tool", ""),
+                action=getattr(action, "action", ""),
+                reason=reason,
+            )
+        except Exception:
+            pass
 
     def _log_drop(self, record: SentRecord, reason: str) -> None:
         logger = self._logger
@@ -472,5 +857,35 @@ class SentHistoryRouter:
         except Exception:  # pragma: no cover - 目标实现自身保证不抛
             pass
 
+    def record_action(self, action: SentAction) -> bool:
+        """外发动作直通当前代际的记录器（不参与入站批次：动作发生在工具调用内）。"""
+        target = self._target
+        if target is None:
+            return False
+        forward = getattr(target, "record_action", None)
+        if not callable(forward):
+            return False
+        try:
+            return bool(forward(action))
+        except Exception:  # pragma: no cover - 目标实现自身保证不抛
+            return False
 
-__all__ = ["PendingSentBatch", "SentHistoryRecorder", "SentHistoryRouter"]
+
+__all__ = [
+    "CURRENT_SENT_ACTION_SCOPE",
+    "MAX_SENT_ACTION_CHARS",
+    "PendingSentBatch",
+    "SentAction",
+    "SentActionLog",
+    "SentActionScope",
+    "SentHistoryRecorder",
+    "SentHistoryRouter",
+    "conversation_target_label",
+    "current_sent_action_call_id",
+    "current_sent_action_scope",
+    "mark_sent_action_recorded",
+    "record_sent_action",
+    "sent_action_note",
+    "sent_action_scope",
+    "sent_action_tool_call",
+]

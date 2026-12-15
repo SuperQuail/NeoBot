@@ -25,16 +25,3 @@ class Billing:
             "过大会直接阻塞回复管线"
         },
     )
-    reload_on_change: bool = field(
-        default=True,
-        metadata={
-            "description": "计费脚本文件的修改时间（纳秒）或大小变化时自动重载，无需重启进程"
-        },
-    )
-    record_detail: bool = field(
-        default=True,
-        metadata={
-            "description": "是否把脚本返回的分项（components / note）写入 cost_detail 列；"
-            "关闭只存金额，节省空间"
-        },
-    )

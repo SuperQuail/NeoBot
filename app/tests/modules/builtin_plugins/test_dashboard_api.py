@@ -229,6 +229,95 @@ async def _login(base: str, password: str = PASSWORD) -> tuple[str, str]:
     return payload["token"], payload["csrf_token"]
 
 
+async def test_magpie_management_guard_and_download(panel, monkeypatch) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    server, _, base, _ = panel
+    token, csrf = await _login(base)
+    prefix = base + "/api/magpie/"
+    control = server.magpie
+    state = {
+        "running": False, "installed": False, "version": "", "busy": False,
+        "error": "", "mirrors": [{"id": "official", "label": "官方"}],
+        "download": {
+            "phase": "connecting", "mirror": "official", "mirror_label": "官方",
+            "attempt": 1, "attempts": 1, "downloaded": 0, "total": 100, "percent": 0.0,
+            "speed_bps": 0.0,
+        },
+        "private": "internal-only",
+    }
+    finish = asyncio.Event()
+
+    async def download(mirror):
+        await finish.wait()
+        raise RuntimeError("internal-only")
+
+    manager = AsyncMock()
+    manager.status.return_value = state
+    manager.install.side_effect = download
+    monkeypatch.setattr(control, "manager", manager)
+    async with httpx.AsyncClient() as client:
+        assert (await client.get(prefix + "status")).status_code == 401
+        client.headers["X-Token"] = token
+        assert (await client.post(prefix + "install", json={})).status_code == 403
+        client.headers["X-CSRF-Token"] = csrf
+        with monkeypatch.context() as patch:
+            patch.setattr(server, "_manage_plugins", False)
+            assert (await client.post(prefix + "start", json={})).status_code == 403
+            assert (await client.get(prefix + "catalog")).status_code == 403
+        status = await client.get(prefix + "status")
+        assert status.json()["web_port"] == 9982 and "internal-only" not in status.text
+        assert status.json()["download"]["mirror"] == "official"
+        assert status.json()["download"]["attempts"] == 1
+        assert (await client.post(prefix + "install", json={"mirror": "bad"})).status_code == 400
+        manager.install.assert_not_called()
+        response = await client.post(prefix + "install", json={})
+        assert response.json()["busy"] is True
+        assert (await client.post(prefix + "install", json={})).status_code == 409
+        finish.set()
+        await asyncio.wait_for(control._download, timeout=2)
+        manager.install.assert_awaited_once_with("auto")
+        failed = await client.get(prefix + "status")
+        assert failed.json()["error"] and "internal-only" not in failed.text
+        assert not failed.json()["busy"]
+
+
+async def test_magpie_download_can_be_cancelled(panel, monkeypatch) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    server, _, base, _ = panel
+    token, csrf = await _login(base)
+    prefix = base + "/api/magpie/"
+    control = server.magpie
+    state = {
+        "running": False, "installed": False, "version": "", "busy": False,
+        "error": "", "mirrors": [{"id": "official", "label": "官方"}],
+        "download": None,
+    }
+    started = asyncio.Event()
+
+    async def download(mirror):
+        started.set()
+        await asyncio.Event().wait()
+
+    manager = AsyncMock()
+    manager.status.return_value = state
+    manager.install.side_effect = download
+    monkeypatch.setattr(control, "manager", manager)
+    async with httpx.AsyncClient() as client:
+        client.headers["X-Token"] = token
+        client.headers["X-CSRF-Token"] = csrf
+        response = await client.post(prefix + "install", json={})
+        assert response.status_code == 200 and response.json()["busy"] is True
+        await asyncio.wait_for(started.wait(), timeout=2)
+        cancelled = await client.post(prefix + "cancel", json={})
+        assert cancelled.status_code == 200
+        assert cancelled.json()["busy"] is False
+        assert control._download is None
+
+
 def _password_change_body(**overrides) -> dict:
     return {
         "current_password": PASSWORD,
@@ -907,6 +996,72 @@ async def test_models_library_crud_and_assignments(panel) -> None:
     assert "creator_image_models = [\"my-flux\"]" in raw
 
 
+async def test_magpie_model_save_prunes_meaningless_fields(panel) -> None:
+    """Magpie 条目：对网关无意义的字段（代理 / 余额提示 / 计费参数）不落盘，并被回报。
+
+    原生供应商条目不受影响 —— 那两个开关对它是真生效的。
+    """
+    _, _, base, config_path = panel
+    token, csrf = await _login(base)
+    headers = {"X-Token": token, "X-CSRF-Token": csrf}
+    magpie_entry = {
+        "model_ref": "gw-flash",
+        "model_type": "chat",
+        "display_name": "网关模型",
+        "provider": "magpie",
+        "model_name": "deepseek/deepseek-flash",
+        "use_system_proxy": True,
+        "balance_query_hint": "GET https://api.deepseek.com/user/balance",
+        "billing_config": {"price_per_call": 0.01},
+    }
+    native_entry = {
+        "model_ref": "native-flash",
+        "model_type": "chat",
+        "display_name": "原生模型",
+        "provider": "DeepSeek",
+        "model_name": "deepseek-flash",
+        "use_system_proxy": True,
+        "balance_query_hint": "GET https://api.deepseek.com/user/balance",
+    }
+    async with httpx.AsyncClient() as client:
+        listed = await client.get(base + "/api/config/models", headers={"X-Token": token})
+        saved = await client.post(
+            base + "/api/config/models/library",
+            headers=headers,
+            json={
+                "action": "upsert",
+                "entry": magpie_entry,
+                "revision": listed.json()["revision"],
+            },
+        )
+        assert saved.status_code == 200, saved.text
+        assert sorted(saved.json()["pruned_fields"]) == [
+            "balance_query_hint",
+            "billing_config",
+            "use_system_proxy",
+        ]
+        saved_native = await client.post(
+            base + "/api/config/models/library",
+            headers=headers,
+            json={
+                "action": "upsert",
+                "entry": native_entry,
+                "revision": saved.json()["revision"],
+            },
+        )
+        assert saved_native.status_code == 200, saved_native.text
+        assert not saved_native.json().get("pruned_fields")
+
+    raw = config_path.read_text(encoding="utf-8")
+    gw_section = raw.split('model_ref = "gw-flash"')[1].split('model_ref = "native-flash"')[0]
+    assert "use_system_proxy" not in gw_section
+    assert "balance_query_hint" not in gw_section
+    assert "billing_config" not in gw_section
+    native_section = raw.split('model_ref = "native-flash"')[1]
+    assert "use_system_proxy = true" in native_section
+    assert "balance_query_hint" in native_section
+
+
 async def test_models_view_exposes_options_and_proxy_flag(panel) -> None:
     """模型库视图需提供下拉候选值与代理开关，字段描述带 options。"""
     _, _, base, _ = panel
@@ -925,9 +1080,18 @@ async def test_models_view_exposes_options_and_proxy_flag(panel) -> None:
     assert fields["use_system_proxy"]["type"] == "bool"
     assert fields["provider"]["kind"] == "scalar"
     settings = {field["name"]: field for field in fields["settings"]["fields"]}
-    assert settings["deepseek_thinking_mode"]["options"] == ["enabled", "disabled", "random"]
-    assert settings["deepseek_thinking_mode"]["options_strict"] is True
-    assert settings["deepseek_reasoning_effort"]["options"] == ["low", "high", "max"]
+    assert settings["image_api"]["options"] == ["auto", "edits", "generations"]
+    assert settings["image_api"]["options_strict"] is True
+    assert "image_reference_param" in settings
+    # 已由 Magpie 托管淘汰的字段不再暴露（配置迁移会删除这些键）
+    for removed in (
+        "deepseek_thinking_mode",
+        "deepseek_reasoning_effort",
+        "deepseek_random_thinking_probability",
+        "enabled_params",
+        "extra_body",
+    ):
+        assert removed not in settings
 
 
 async def test_models_view_exposes_reasoning_effort(panel) -> None:

@@ -1,4 +1,12 @@
-"""fix(14):聊天记录每条 user 消息带确定性年龄（相对快照最新消息，不读墙钟）。"""
+"""历史行的时间标注：绝对时间戳（前缀缓存稳定版）。
+
+旧实现是**相对年龄**（``[刚刚]`` / ``[3分钟前]``），参考点是「本快照最新一条消息」：
+每来一条新消息，参考点前移，所有旧行的年龄串都会重算 ⇒ 上一轮已经渲染出去的
+历史行文本全变了 ⇒ 前缀缓存从第一条 user 消息起整段作废。
+
+现在行首标注的是该消息**自己**的绝对时间（由 occurred_at 直接格式化），只依赖这一
+条消息，因此同一 message_id 在任何一轮渲染出的字节都相同：新消息到达不重写旧行。
+"""
 
 from __future__ import annotations
 
@@ -10,15 +18,18 @@ from neobot_adapter.model.basic import PostMessageMessagesender
 from neobot_adapter.model.message import GroupMessage, MessageSegment
 
 import neobot_app.time_context as time_context
+from neobot_app.message.numbering import MessageNumbering
 from neobot_app.message.queue import MessageQueue
 from neobot_app.prompt.role_messages import (
+    _format_message_time,
     build_role_messages,
     build_role_messages_from_entries,
-    _format_message_age,
 )
 
 KEY = "888888"
 BASE = 1_700_000_000
+#: BASE 在 LOCAL_TIMEZONE(+8) 下的绝对时间戳：2023-11-15 06:13:20
+BASE_STAMP = "11-15 06:13"
 
 
 def _message(message_id: int, text: str = "消息", *, user_id: int = 10001, nickname: str = "群友"):
@@ -44,13 +55,30 @@ def _user_lines(messages: list[dict[str, str]]) -> list[str]:
     return [m["content"] for m in messages if m["role"] == "user" and "[msg_id=" in m["content"]]
 
 
-def test_ages_are_relative_to_latest_message_in_snapshot():
+def test_history_lines_carry_their_own_absolute_time():
     queue = _queue([(BASE, _message(1, "旧问题")), (BASE + 14 * 60, _message(2, "新消息"))])
 
     lines = _user_lines(build_role_messages(queue, KEY))
 
-    assert "[14分钟前]" in lines[0]
-    assert "[刚刚]" in lines[1]
+    assert f"[{BASE_STAMP}]" in lines[0]
+    assert "[11-15 06:27]" in lines[1]
+    # 相对年龄不再出现在历史行里（它每轮都会重写旧行）
+    assert "分钟前" not in lines[0] and "刚刚" not in lines[1]
+
+
+def test_new_message_does_not_rewrite_previous_history_lines():
+    """核心回归：新消息到达后，上一轮渲染出的旧历史行必须逐字节不变。"""
+    numbering = MessageNumbering(bot_account=999)
+    queue = _queue([(BASE, _message(1, "第一条")), (BASE + 60, _message(2, "第二条"))])
+
+    first_round = build_role_messages(queue, KEY, numbering=numbering, bot_account=999)
+
+    queue.push(KEY, _message(3, "第三条"), occurred_at=BASE + 3600)
+    second_round = build_role_messages(queue, KEY, numbering=numbering, bot_account=999)
+
+    assert second_round[: len(first_round)] == first_round
+    assert f"[{BASE_STAMP}]" in _user_lines(second_round)[0]
+    assert "[11-15 07:13]" in _user_lines(second_round)[2]
 
 
 def test_render_is_independent_of_wall_clock(monkeypatch):
@@ -68,13 +96,13 @@ def test_render_is_independent_of_wall_clock(monkeypatch):
     assert first == second
 
 
-def test_all_new_without_last_reply_still_carries_ages():
+def test_all_new_without_last_reply_still_carries_time():
     queue = _queue([(BASE, _message(1)), (BASE + 3600, _message(2))])
 
     lines = _user_lines(build_role_messages(queue, KEY, all_new=True))
 
-    assert "[1小时前]" in lines[0]
-    assert "[刚刚]" in lines[1]
+    assert f"[{BASE_STAMP}]" in lines[0]
+    assert "[11-15 07:13]" in lines[1]
 
 
 def test_assistant_lines_stay_free_of_any_annotation():
@@ -90,10 +118,9 @@ def test_assistant_lines_stay_free_of_any_annotation():
     arguments = json.loads(call["function"]["arguments"])
     assert arguments["text"] == "我回复过了"
     assert "分钟前" not in arguments["text"] and "[msg_id=" not in arguments["text"]
-    assert any(m.get("role") == "tool" and m.get("tool_call_id") == call["id"] for m in messages)
 
 
-def test_quoted_message_carries_its_own_age():
+def test_quoted_message_carries_its_own_time():
     quoted = _message(1, "旧引用", nickname="用户甲")
     quoted.time = BASE
     main = _message(2, "新回复", nickname="用户乙")
@@ -106,31 +133,31 @@ def test_quoted_message_carries_its_own_age():
 
     lines = _user_lines(build_role_messages(queue, KEY))
 
-    assert any("[被回复消息]" in line and "[10分钟前]" in line for line in lines)
+    assert any(
+        "[被回复消息]" in line and f"[{BASE_STAMP}]" in line for line in lines
+    )
 
 
-def test_incremental_build_uses_full_context_reference_point():
+def test_incremental_build_time_does_not_depend_on_the_window():
+    """增量构建只看消息自己的时间：与全量上下文里的「最新一条」无关。"""
     queue = _queue([(BASE, _message(1)), (BASE + 900, _message(2))])
     entries = queue.entries(KEY)
 
     lines = _user_lines(build_role_messages_from_entries(entries[-1:], queue, KEY))
 
-    assert lines and "[刚刚]" in lines[0]
+    assert lines and "[11-15 06:28]" in lines[0]
 
 
 @pytest.mark.parametrize(
     "occurred_at,expected",
     [
         (None, ""),
-        (BASE, "刚刚"),
-        (BASE - 59, "刚刚"),
-        (BASE - 60, "1分钟前"),
-        (BASE - 3599, "59分钟前"),
-        (BASE - 3600, "1小时前"),
-        (BASE - 86399, "23小时前"),
-        (BASE - 86400, "1天前"),
-        (BASE + 100, "刚刚"),  # 未来时间（时钟回拨）按刚刚处理，不出现负数
+        (BASE, BASE_STAMP),
+        (BASE - 60, "11-15 06:12"),
+        (BASE - 3600, "11-15 05:13"),
+        (BASE - 86400, "11-14 06:13"),
+        (BASE + 100, "11-15 06:15"),  # 未来时间（时钟回拨）照实渲染，不出现负数
     ],
 )
-def test_format_message_age_boundaries(occurred_at, expected):
-    assert _format_message_age(occurred_at, BASE) == expected
+def test_format_message_time_is_pure_function_of_occurred_at(occurred_at, expected):
+    assert _format_message_time(occurred_at) == expected

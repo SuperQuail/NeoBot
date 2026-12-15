@@ -155,30 +155,25 @@ class AvatarStore:
 
         self._enabled = bool(_pick(enabled, section, "enabled", True))
         self._refresh_days = _as_int(
-            _pick(refresh_days, section, "refresh_days", DEFAULT_REFRESH_DAYS),
+            refresh_days,
             DEFAULT_REFRESH_DAYS,
         )
         self._fail_cooldown_seconds = _as_float(
-            _pick(
-                fail_cooldown_seconds,
-                section,
-                "fail_cooldown_seconds",
-                DEFAULT_FAIL_COOLDOWN_SECONDS,
-            ),
+            fail_cooldown_seconds,
             float(DEFAULT_FAIL_COOLDOWN_SECONDS),
         )
         self._max_concurrent = _as_int(
-            _pick(max_concurrent, section, "max_concurrent", DEFAULT_MAX_CONCURRENT),
+            max_concurrent,
             DEFAULT_MAX_CONCURRENT,
             minimum=1,
         )
         # max_bytes <= 0 视为「不限制」；正常配置不会用到。
         self._max_bytes = _as_int(
-            _pick(max_bytes, section, "max_bytes", DEFAULT_MAX_BYTES),
+            max_bytes,
             DEFAULT_MAX_BYTES,
         )
         self._keep_days = _as_int(
-            _pick(keep_days, section, "keep_days", DEFAULT_KEEP_DAYS),
+            keep_days,
             DEFAULT_KEEP_DAYS,
         )
 

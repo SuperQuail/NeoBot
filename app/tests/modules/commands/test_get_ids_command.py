@@ -6,10 +6,11 @@ from types import SimpleNamespace
 
 from neobot_app.commands.service import CommandService
 
+from ._helpers import bot_config
+
 
 def _config() -> SimpleNamespace:
-    chat = SimpleNamespace(admin_accounts=[], sub_admin_accounts=[])
-    return SimpleNamespace(chat=chat, bot=SimpleNamespace(account=0))
+    return bot_config(account=0)
 
 
 def _service() -> tuple[CommandService, list[tuple]]:

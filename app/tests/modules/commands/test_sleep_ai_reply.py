@@ -21,6 +21,8 @@ from neobot_app.runtime.sleep_service import (
     safe_format,
 )
 
+from ._helpers import bot_config
+
 BOT = 88888
 SUPER = 10000
 SUB = 30000
@@ -53,8 +55,7 @@ class StandbyStub:
 
 
 def _config():
-    chat = SimpleNamespace(admin_accounts=[SUPER], sub_admin_accounts=[SUB])
-    return SimpleNamespace(chat=chat, bot=SimpleNamespace(account=BOT))
+    return bot_config(admin=[SUPER], sub=[SUB])
 
 
 def _message(text: str, *, user_id: int = SUB, at_qqs: list[int] | None = None):

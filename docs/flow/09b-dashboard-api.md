@@ -11,8 +11,8 @@ covers:
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/config.py
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/plugins.py
   - app/src/neobot_app/builtin_plugins/dashboard/api_parts/_common.py
-verified_against: 21bfdff0
-verified_hash: 9d66232c8e7b
+verified_against: 3e445558
+verified_hash: 85b354a38885
 ---
 
 # 09b 面板接口面：api.py 的端点分组 · 权限级别 · 错误码语义

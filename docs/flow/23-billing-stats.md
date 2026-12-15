@@ -4,8 +4,8 @@ covers:
   - app/src/neobot_app/statistics/
   - app/src/neobot_app/observability/
   - app/src/neobot_app/cache/
-verified_against: aa2ae076
-verified_hash: 5fa9e47344a9
+verified_against: 3e445558
+verified_hash: e13bb08a9b59
 ---
 
 # 23 计费、用量统计与可观测性

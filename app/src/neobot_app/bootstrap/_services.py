@@ -18,6 +18,7 @@ from neobot_app.config.schemas.env import EnvConfig
 from neobot_app.config.schemas.bot import BotConfig as BotConfigSchema
 from neobot_app.bot_accounts import primary_bot_account
 from neobot_app.core import DATA_DIR
+from neobot_app.drawing.config import MEDIA_PAGE_SIZE
 from neobot_app.database.chatstream import ChatStreamManager
 from neobot_app.emoji.service import EmojiService
 from neobot_app.image import ImageParseService
@@ -95,9 +96,6 @@ def build_context_recorder(*, config: BotConfigSchema, logger: Any) -> Any:
 def build_message_queues(*, config: BotConfigSchema) -> tuple[Any, Any]:
     from neobot_app.message.queue import MessageQueue
 
-    timestamp_interval_seconds = getattr(
-        config.chat, "message_timestamp_interval_seconds", 300
-    )
     poke_weight = getattr(config.chat, "poke_weight", 0.2)
     reaction_weight = getattr(config.chat, "reaction_weight", 0.2)
     forward_weight = getattr(config.chat, "forward_message_queue_weight", 2)
@@ -109,7 +107,6 @@ def build_message_queues(*, config: BotConfigSchema) -> tuple[Any, Any]:
 
     group_queue = MessageQueue(
         max_size=config.chat.max_group_chat_observations,
-        timestamp_interval_seconds=timestamp_interval_seconds,
         poke_weight=poke_weight,
         reaction_weight=reaction_weight,
         forward_weight=forward_weight,
@@ -119,7 +116,6 @@ def build_message_queues(*, config: BotConfigSchema) -> tuple[Any, Any]:
     )
     friend_queue = MessageQueue(
         max_size=config.chat.max_friend_chat_observations,
-        timestamp_interval_seconds=timestamp_interval_seconds,
         poke_weight=poke_weight,
         reaction_weight=reaction_weight,
         forward_weight=forward_weight,
@@ -233,14 +229,12 @@ def build_emoji_service(
     vision_provider: Any,
     logger_factory: Any,
 ) -> EmojiService:
-    emoji_page_size = getattr(getattr(config, "chat", None), "emoji_page_size", 50) or 50
-    favorite_limit = int(getattr(getattr(config, "chat", None), "emoji_favorite_limit", 10) or 10)
     return EmojiService(
         data_dir=data_dir,
         uow_factory=uow_factory,
         vision_provider=vision_provider,
-        page_size=emoji_page_size,
-        favorite_limit=favorite_limit,
+        page_size=MEDIA_PAGE_SIZE,
+        favorite_limit=10,
         logger=logger_factory.get_logger("app.emoji"),
     )
 
@@ -365,9 +359,6 @@ def build_vision_detect_service(
     service = VisionDetectService(
         models_dir,
         index_file,
-        default_conf=cfg.default_conf,
-        default_iou=cfg.default_iou,
-        imgsz=cfg.imgsz,
         auto_refresh=cfg.auto_refresh,
         logger=logger,
     )

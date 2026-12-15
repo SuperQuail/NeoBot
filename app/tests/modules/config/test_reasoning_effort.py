@@ -3,7 +3,7 @@
 覆盖三块：
 - schema 元数据：扁平 options、options_strict、option_labels、option_groups（面板 T2/T3 依赖）；
 - resolve_reasoning_effort / describe_reasoning_effort 的各分支；
-- register_models：按 provider 归一格式、非法值 / 生图 TTS 忽略告警、旧 DeepSeek 私有键兼容。
+- register_models：按 provider 归一格式、非法值 / 生图 TTS 忽略告警。
 """
 
 from __future__ import annotations
@@ -354,48 +354,20 @@ def test_loader_ignores_effort_for_image_and_tts_models(tmp_path, monkeypatch, l
     assert any("推理强度（high）对 tts 模型无意义" in message for message in loguru_messages)
 
 
-def test_loader_legacy_deepseek_private_key_still_works(tmp_path, monkeypatch) -> None:
-    """旧 settings.deepseek_reasoning_effort 兼容：顶层留空时仍按原逻辑注入私有键。"""
+
+def test_loader_top_level_effort_is_the_only_source(tmp_path, monkeypatch) -> None:
+    """顶层 reasoning_effort 是推理强度的唯一来源（旧 settings 私有键已随字段删除）。"""
     for key, value in _ENV.items():
         monkeypatch.setenv(key, value)
-    body = (
-        _model_block(
-            "chat-a",
-            provider="DeepSeek",
-            reasoning_effort="",
-            settings_body='deepseek_thinking_mode = "enabled"\ndeepseek_reasoning_effort = "high"\n',
-        )
-        + _CHAT_ASSIGNMENTS
-    )
-    Config.load(_write_config(tmp_path, body), BotConfig)
-
-    registered = _registered("chat-a")
-    assert registered.settings.reasoning_effort is None
-    assert registered.settings.extra_body["__deepseek_reasoning_effort__"] == "high"
-    payload = _payload(registered)
-    assert payload["reasoning_effort"] == "high"
-    assert payload["thinking"] == {"type": "enabled"}
-
-
-def test_loader_top_level_effort_overrides_legacy_private_key(tmp_path, monkeypatch) -> None:
-    """顶层显式值优先于旧私有键（含 DeepSeek 侧档位归并）。"""
-    for key, value in _ENV.items():
-        monkeypatch.setenv(key, value)
-    body = (
-        _model_block(
-            "chat-a",
-            provider="DeepSeek",
-            reasoning_effort="max",
-            settings_body='deepseek_thinking_mode = "enabled"\ndeepseek_reasoning_effort = "high"\n',
-        )
-        + _CHAT_ASSIGNMENTS
-    )
+    body = _model_block("chat-a", provider="DeepSeek", reasoning_effort="max") + _CHAT_ASSIGNMENTS
     Config.load(_write_config(tmp_path, body), BotConfig)
 
     registered = _registered("chat-a")
     assert isinstance(registered.create_provider(), DeepSeekOfficalProvider)
     assert registered.settings.reasoning_effort == "max"
     assert _payload(registered)["reasoning_effort"] == "max"
+
+
 
 
 @pytest.mark.parametrize(
@@ -419,7 +391,6 @@ def test_loader_normalizes_deepseek_secondary_efforts_with_warning(
             "chat-a",
             provider="DeepSeek",
             reasoning_effort=configured,
-            settings_body='deepseek_thinking_mode = "enabled"\n',
         )
         + _CHAT_ASSIGNMENTS
     )
@@ -451,8 +422,6 @@ def test_loader_rejects_claude_format_on_deepseek_with_warning(tmp_path, monkeyp
             "chat-a",
             provider="DeepSeek",
             reasoning_effort="claude:max",
-            # 旧键也留空：否则 provider 会继续按旧的默认 high 下发，掩盖「顶层被拒绝」这一点
-            settings_body='deepseek_thinking_mode = "enabled"\ndeepseek_reasoning_effort = ""\n',
         )
         + _CHAT_ASSIGNMENTS
     )
@@ -467,8 +436,12 @@ def test_loader_rejects_claude_format_on_deepseek_with_warning(tmp_path, monkeyp
     assert warnings and "DeepSeek" in warnings[0]
 
 
-def test_loader_warns_when_deepseek_thinking_disabled_but_effort_set(tmp_path, monkeypatch, loguru_messages) -> None:
-    """思考已关闭时推理强度不会下发，但面板/日志不能装作它在生效。"""
+def test_retired_deepseek_thinking_settings_no_longer_affect_payload(tmp_path, monkeypatch) -> None:
+    """思考开关已随 Magpie 托管删除：请求体只由顶层推理强度决定。
+
+    旧配置里残留的 deepseek_thinking_mode 会被配置迁移删除，即使手写进文件也不会再改变
+    请求体（否则就是「配了却不生效」）。
+    """
     for key, value in _ENV.items():
         monkeypatch.setenv(key, value)
     body = (
@@ -484,11 +457,11 @@ def test_loader_warns_when_deepseek_thinking_disabled_but_effort_set(tmp_path, m
 
     registered = _registered("chat-a")
     assert registered.settings.reasoning_effort == "max"
-    payload = _payload(registered)
-    assert payload["thinking"] == {"type": "disabled"}
-    assert "reasoning_effort" not in payload
-    warnings = [message for message in loguru_messages if "思考模式已关闭" in message and "不会下发" in message]
-    assert warnings
+    assert _payload(registered)["reasoning_effort"] == "max"
+    # 未知 settings 键不会进入运行时 settings（升级时已被迁移删除）
+    assert not hasattr(registered.settings, "deepseek_thinking_mode")
+    assert not any(str(key).startswith("__deepseek") for key in (registered.settings.extra_body or {}))
+
 
 
 def test_default_library_declares_reasoning_effort() -> None:

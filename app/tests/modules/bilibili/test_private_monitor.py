@@ -228,22 +228,17 @@ async def test_max_replies_per_poll_continues_next_poll() -> None:
     assert len(client.sent) == 3
 
 
-def test_default_poll_interval_is_1800() -> None:
+async def test_default_poll_interval_and_limits() -> None:
+    """默认轮询间隔、重试与单轮上限：直接构造、非法值回退、from_config 三条入口一致。"""
     assert BilibiliPrivateMonitor().next_poll_interval == 1800
     assert BilibiliPrivateMonitor(poll_interval_seconds=0).next_poll_interval == 1800
     cfg = SimpleNamespace(bilibili=SimpleNamespace())
-    assert BilibiliPrivateMonitor.from_config(None, None, cfg).next_poll_interval == 1800
-
-
-def test_default_limits_are_50() -> None:
-    cfg = SimpleNamespace(bilibili=SimpleNamespace())
     monitor = BilibiliPrivateMonitor.from_config(None, None, cfg)
+    assert monitor.next_poll_interval == 1800
     assert monitor._send_retries.limit == 3
     assert monitor._max_per_poll == 50
     assert monitor._session_check_count == 50
 
-
-async def test_session_check_count_defaults_to_50() -> None:
     class CountingClient(FakeClient):
         def __init__(self) -> None:
             super().__init__()
@@ -253,40 +248,35 @@ async def test_session_check_count_defaults_to_50() -> None:
             self.counts.append(count)
             return []
 
-    client = CountingClient()
-    monitor = BilibiliPrivateMonitor(client, FakeEngine(), enabled=True)
-
-    assert await monitor.poll_once() == 0
-    assert client.counts == [50]
+    counting = CountingClient()
+    assert await BilibiliPrivateMonitor(counting, FakeEngine(), enabled=True).poll_once() == 0
+    assert counting.counts == [50]
 
 
 async def test_default_max_replies_per_poll_is_50() -> None:
-    talkers = list(range(1000, 1060))
-    client = FakeClient(
-        [session(talker) for talker in talkers],
-        {talker: [message(talker, f"m{talker}", timestamp=100)] for talker in talkers},
-    )
-    monitor = BilibiliPrivateMonitor(client, FakeEngine(), enabled=True)
+    """默认单轮最多回 50 条，剩余顺延到下一轮；from_config 走同一默认值。"""
 
+    def build() -> FakeClient:
+        talkers = list(range(1000, 1060))
+        return FakeClient(
+            [session(talker) for talker in talkers],
+            {talker: [message(talker, f"m{talker}", timestamp=100)] for talker in talkers},
+        )
+
+    client = build()
+    monitor = BilibiliPrivateMonitor(client, FakeEngine(), enabled=True)
     assert await monitor.poll_once() == 50
     assert len(client.sent) == 50
     assert await monitor.poll_once() == 10
     assert len(client.sent) == 60
 
-
-async def test_from_config_defaults_to_50_replies() -> None:
-    talkers = list(range(1000, 1060))
-    client = FakeClient(
-        [session(talker) for talker in talkers],
-        {talker: [message(talker, f"m{talker}", timestamp=100)] for talker in talkers},
-    )
     cfg = SimpleNamespace(bilibili=SimpleNamespace())
-    monitor = BilibiliPrivateMonitor.from_config(
-        client, FakeEngine(), cfg, enabled=True
+    configured_client = build()
+    configured = BilibiliPrivateMonitor.from_config(
+        configured_client, FakeEngine(), cfg, enabled=True
     )
-
-    assert await monitor.poll_once() == 50
-    assert len(client.sent) == 50
+    assert await configured.poll_once() == 50
+    assert len(configured_client.sent) == 50
 
 
 async def test_start_stop_lifecycle() -> None:

@@ -25,9 +25,6 @@ def _default_primary_chat_model() -> "ModelDefinition":
             top_p=1.0,
             frequency_penalty=0.0,
             presence_penalty=0.0,
-            deepseek_thinking_mode="enabled",
-            deepseek_reasoning_effort="max",
-            deepseek_random_thinking_probability=0.6,
         ),
         # DeepSeek 官方定价（元/百万 tokens，填**高峰价**）：
         # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
@@ -58,9 +55,6 @@ def _default_agent_model_1() -> "ModelDefinition":
             top_p=1.0,
             frequency_penalty=0.0,
             presence_penalty=0.0,
-            deepseek_thinking_mode="enabled",
-            deepseek_reasoning_effort="max",
-            deepseek_random_thinking_probability=0.6,
         ),
         # DeepSeek 官方定价（元/百万 tokens，填**高峰价**）：
         # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
@@ -91,9 +85,6 @@ def _default_agent_model_2() -> "ModelDefinition":
             top_p=1.0,
             frequency_penalty=0.0,
             presence_penalty=0.0,
-            deepseek_thinking_mode="enabled",
-            deepseek_reasoning_effort="high",
-            deepseek_random_thinking_probability=0.6,
         ),
         # DeepSeek 官方定价（元/百万 tokens，填**高峰价**）：
         # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
@@ -115,7 +106,7 @@ def _default_agent_model_3() -> "ModelDefinition":
         display_name="Agent模型编号3：deepseek-flash 非推理模式",
         provider="DeepSeek",
         model_name="deepseek-flash",
-        # 非推理模式：顶层留空 = 不单独下发推理强度（思考本身已由 thinking_mode 关闭）
+        # 非推理模式：顶层留空 = 不单独下发推理强度（思考开关由 Magpie 侧控制）
         reasoning_effort="",
         native_vision=True,
         settings=DeepSeekModelSettings(
@@ -125,9 +116,6 @@ def _default_agent_model_3() -> "ModelDefinition":
             top_p=1.0,
             frequency_penalty=0.0,
             presence_penalty=0.0,
-            deepseek_thinking_mode="disabled",
-            deepseek_reasoning_effort="high",
-            deepseek_random_thinking_probability=0.6,
         ),
         # DeepSeek 官方定价（元/百万 tokens，填**高峰价**）：
         # https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
@@ -156,7 +144,6 @@ def _default_tts_model() -> "ModelDefinition":
         pricing=ModelPricing(
             input_price_per_mtokens=0.0,
             output_price_per_mtokens=0.0,
-            billing_metric="funaudiollm/cosyvoice2-0.5b.utf8-bytes",
         ),
     )
 
@@ -314,26 +301,6 @@ class AgentModelRouting:
     main_agent: int = field(
         default=0,
         metadata={"description": "主回复 Agent 使用的模型编号，0-3"},
-    )
-    creator: int = field(
-        default=1,
-        metadata={"description": "creator Agent 使用的模型编号，0-3"},
-    )
-    memory: int = field(
-        default=1,
-        metadata={"description": "memory Agent 使用的模型编号，0-3"},
-    )
-    chat_interaction: int = field(
-        default=1,
-        metadata={"description": "chat_interaction Agent 使用的模型编号，0-3"},
-    )
-    willingness: int = field(
-        default=1,
-        metadata={"description": "willingness Agent 使用的模型编号，0-3"},
-    )
-    scheduled_task: int = field(
-        default=1,
-        metadata={"description": "scheduled_task Agent 使用的模型编号，0-3"},
     )
     archive_summary: int = field(
         default=1,

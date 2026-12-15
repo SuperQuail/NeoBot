@@ -141,7 +141,8 @@
 | `task-status.css`                    | 后台任务状态、数量、进度与原始数据                       |
 | `password-settings.css`              | 面板改密弹窗与字段布局                                   |
 | `deploy.css`                         | 部署步骤、单步表单与固定保存栏                           |
-| `model-assignment.css`               | 按用途分配模型的卡片与状态                               |
+| `model-assignment.css`               | 按用途分配模型的卡片、直接点选候选与状态                 |
+| `magpie-gateway.css`                 | Magpie 安装、镜像、启停与独立页面入口的状态区            |
 | `analytics.css`                      | 分析页面共享摘要、图表、工具栏与自适应外壳               |
 | `usage.css`                          | 模型用量图表、分页明细与调用详情                         |
 | `analysis.css`                       | 提示词分析的来源组成、Agent 信息与原文阅读               |

@@ -7,12 +7,13 @@ from types import SimpleNamespace
 from neobot_adapter.model.message import GroupMessage, MessageSegment
 from neobot_app.commands.service import CommandService
 
+from ._helpers import bot_config
+
 BOT = 88888
 
 
 def _config():
-    chat = SimpleNamespace(admin_accounts=[], sub_admin_accounts=[])
-    return SimpleNamespace(chat=chat, bot=SimpleNamespace(account=BOT))
+    return bot_config()
 
 
 async def _send(*args, **kwargs) -> None:

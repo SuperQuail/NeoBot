@@ -3,6 +3,7 @@ from __future__ import annotations
 import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -12,6 +13,10 @@ from neobot_chat import get_registered_model
 from neobot_app.config.schemas.bot import TTS as TTSConfig
 from neobot_app.core import DATA_DIR
 from neobot_app.utils.file_helper import create_audio_segment
+
+
+_REFERENCE_VOICE_NAME = "neo-default-voice"
+_RESPONSE_FORMAT = "mp3"
 
 
 @dataclass(frozen=True)
@@ -35,9 +40,16 @@ class TTSService:
         model_name: str = "tts_model",  # TTS 模型 key（bootstrap 传 [models.assignments].tts_model）
         logger: Logger | None = None,
         file_server=None,
+        model: Any | None = None,
     ) -> None:
         self._config = config
-        self._model = get_registered_model(model_name)
+        # 显式注入优先（测试/自建调用）；正常运行按引用名取注册模型。
+        self._model = model if model is not None else get_registered_model(model_name)
+        from neobot_app.magpie.media import is_magpie_model
+
+        # 网关托管时音频接口是标准 /audio/speech；音色由上游模型决定，
+        # 不再走硅基流动特有的 /audio/voice 上传。
+        self._magpie = is_magpie_model(self._model)
         self._logger = logger or NullLogger()
         self._file_server = file_server
         self._enabled = bool(config.enabled)
@@ -45,7 +57,7 @@ class TTSService:
         self._disabled_reason: str | None = None
         self._active_voice = self._model.model_name
         self._active_voice_name = self._model.model_name
-        self._output_dir = self._resolve_output_dir(config.output_dir)
+        self._output_dir = DATA_DIR / "tts"
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._client = httpx.AsyncClient(
             base_url=self._model.base_url.rstrip("/"),
@@ -91,6 +103,18 @@ class TTSService:
             )
 
         reference_voice = self._config.reference_voice
+        if self._magpie:
+            # 网关托管：音色由上游决定，不传 voice，让上游用默认音色。
+            self._active_voice = ""
+            self._active_voice_name = self._model.model_name
+            self._logger.info("TTS 由 Magpie 网关托管，跳过参考音色上传")
+            return VoiceRegistrationResult(
+                uploaded=False,
+                skipped=True,
+                voice_name=self._active_voice_name,
+                voice_uri=None,
+                reason="magpie gateway manages voices",
+            )
         if not reference_voice.enabled:
             self._active_voice = self._model.model_name
             self._active_voice_name = self._model.model_name
@@ -105,9 +129,7 @@ class TTSService:
                 reason="reference voice upload disabled",
             )
 
-        custom_name = reference_voice.custom_name.strip()
-        if not custom_name:
-            return self._handle_registration_failure("参考音频声音名称不能为空")
+        custom_name = _REFERENCE_VOICE_NAME
 
         try:
             voices = await self.list_registered_voices()
@@ -174,10 +196,12 @@ class TTSService:
         payload = {
             "model": self._model.model_name,
             "input": text,
-            "voice": voice or self._active_voice,
-            "response_format": self._config.response_format,
-            "stream": self._config.stream,
+            "response_format": _RESPONSE_FORMAT,
+            "stream": True,
         }
+        chosen_voice = voice or self._active_voice
+        if chosen_voice:
+            payload["voice"] = chosen_voice
         response = await self._client.post("/audio/speech", json=payload)
         await self._raise_for_status_with_body(response, "生成语音失败")
 
@@ -186,7 +210,7 @@ class TTSService:
             self._logger.info(f"TTS 请求成功，trace_id={trace_id}")
 
         file_path = self._output_dir / (
-            f"tts_{uuid4().hex}.{self._config.response_format.lower()}"
+            f"tts_{uuid4().hex}.{_RESPONSE_FORMAT}"
         )
         file_path.write_bytes(await response.aread())
         return file_path
@@ -284,13 +308,6 @@ class TTSService:
             if isinstance(value, str) and value.strip():
                 return value.strip()
         return None
-
-    @staticmethod
-    def _resolve_output_dir(output_dir: str) -> Path:
-        path = Path(output_dir).expanduser()
-        if path.is_absolute():
-            return path
-        return (DATA_DIR.parent / path).resolve()
 
     @staticmethod
     def _resolve_existing_path(raw_path: str) -> Path | None:

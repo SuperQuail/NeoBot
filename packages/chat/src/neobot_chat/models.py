@@ -14,12 +14,11 @@ from neobot_chat.schema.exceptions import ValidationError
 
 @dataclass(frozen=True)
 class ModelPricing:
-    """模型价格信息。"""
+    """模型价格信息（本地成本估算；``billing_metric`` 无读者，已随 Magpie 托管删除）。"""
 
     input_price_per_mtokens: float = 0.0
     output_price_per_mtokens: float = 0.0
     cache_hit_price_per_mtokens: float = 0.0
-    billing_metric: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,8 +81,10 @@ class RegisteredModel:
     use_system_proxy: bool = False
     #: 计价脚本名（<数据目录>/Billing/<name>.py）；留空 = 走固定计费（spec(4) Part A）
     billing_script: str = ""
-    #: 传给计价脚本的参数表（脚本内 ctx["billing_config"]）
+    #: 传给计价脚本的参数表（脚本内 ctx[\"billing_config\"]）
     billing_config: dict[str, Any] = field(default_factory=dict)
+    #: 模型上下文窗口（tokens，来自模型目录/供应商元数据；0 = 未知）
+    context_window: int = 0
 
     @property
     def provider_kind(self) -> str:
@@ -99,6 +100,7 @@ class RegisteredModel:
         provider = self._build_provider()
         # provider 是普通类（无 __slots__），可直接挂属性
         setattr(provider, "registered_key", self.model_ref)
+        setattr(provider, "context_window", int(self.context_window or 0))
         return provider
 
     def _build_provider(self) -> Provider:

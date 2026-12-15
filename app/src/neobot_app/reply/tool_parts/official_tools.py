@@ -261,7 +261,9 @@ class _OfficialToolsMixin:
                 params["flag"] = str(args["flag"])
             if action == "reject_join" and args.get("reason"):
                 params["reason"] = str(args["reason"])
-        result = await self._official_group_manage(action=action, params=params)
+        result = await self._official_group_manage(
+            action=action, params=params, **(self._tool_call_id_kwargs())
+        )
         status = result.get("status") if isinstance(result, dict) else None
         if status != "ok":
             message = result.get("message") if isinstance(result, dict) else "未知错误"
@@ -354,6 +356,7 @@ class _OfficialToolsMixin:
             commands=commands,
             display_text=display,
             tool_arguments=history_args,
+            **(self._tool_call_id_kwargs()),
         )
         failed = getattr(result, "status", None) == "failed" or (
             isinstance(result, dict) and result.get("status") == "failed"
@@ -367,7 +370,6 @@ class _OfficialToolsMixin:
         self._official_markdown_sent = True
         if at_everyone:
             _remember_at_everyone(conversation_id)
-        self._ai_check_pending = False
         payload: dict = {"ok": True, "sent_count": 1, "summary": "已发送 1 条官方 Markdown 消息"}
         if neutralized:
             payload["neutralized"] = neutralized

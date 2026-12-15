@@ -23,6 +23,7 @@ from neobot_app.panel_auth import get_panel_password_store
 
 from . import system as system_module
 from .api import DashboardApi, _json_error
+from .api_parts.magpie import MagpieControl
 from .bilibili_login import BilibiliQrLoginFlow
 from .qqbot_panel import QQBotPageExtension
 from .config import DashboardConfig
@@ -168,6 +169,7 @@ class DashboardServer:
         )
         self.config_manager = BotConfigManager(config_path=config_path, backup_dir=backup_dir, logger=logger)
         self.env_manager = EnvFileManager(env_path=env_path, backup_dir=backup_dir, logger=logger)
+        self.magpie = MagpieControl(self.data_dir, config.magpie_web_port)
         self.api = DashboardApi(console=self)
         self.bilibili_login = BilibiliQrLoginFlow(lambda: self.api._service("bilibili_service"))
 
@@ -341,6 +343,13 @@ class DashboardServer:
                 "HTTP 明文下登录凭据可能被同网段嗅探。仅本机使用请把 dashboard.host 改为 127.0.0.1；"
                 "跨机/公网访问请经 HTTPS 反向代理，并在确认 HTTPS 生效后把 dashboard.secure_cookies 设为 true"
             )
+        if hasattr(self, "magpie"):
+            from neobot_app.magpie.catalog import register_manager
+
+            register_manager(self.magpie.manager)
+            await self.magpie.manager.restore()
+            if self.magpie.manager.running:
+                await self.api._reload_config(extra_changed_paths=("env",))
         return self.public_url
 
     async def stop(self) -> None:
@@ -357,6 +366,11 @@ class DashboardServer:
         self._site = None
         self.public_url = None
         self.bound_port = None
+        if hasattr(self, "magpie"):
+            from neobot_app.magpie.catalog import register_manager
+
+            register_manager(None)
+            await self.magpie.close()
         self.metrics.flush()
 
     # ------------------------------------------------------------------
@@ -424,6 +438,9 @@ class DashboardServer:
         self._route(app, "POST", "/api/config", self.api.config_save)
         self._route(app, "POST", "/api/config/validate", self.api.config_validate)
         self._route(app, "POST", "/api/config/reload", self.api.config_reload)
+        for action in ("status", "catalog", "open", "install", "cancel", "start", "stop"):
+            method = "GET" if action in ("status", "catalog") else "POST"
+            self._route(app, method, f"/api/magpie/{action}", self.api.magpie_action)
         self._route(app, "GET", "/api/config/models", self.api.config_models)
         self._route(app, "POST", "/api/config/models/library", self.api.models_library_save)
         self._route(app, "POST", "/api/config/models/assignments", self.api.models_assignments_save)
@@ -699,8 +716,49 @@ class DashboardServer:
         except ValueError:
             return web.Response(status=404)
         if not target.is_file():
-            return web.Response(status=404)
+            target = self._replacement_asset(folder, name)
+            if target is None:
+                return web.Response(status=404)
         return web.FileResponse(target, headers={"Cache-Control": "public, max-age=3600"})
+
+    def _replacement_asset(self, folder: str, name: str) -> Path | None:
+        """前端重新构建后，旧标签页仍可能按旧哈希名懒加载 chunk。
+
+        同一入口 chunk 只改变哈希后缀（``Deploy-旧.js`` → ``Deploy-新.js``）；
+        若缺失文件可按“前缀 + 扩展名”唯一映射到新产物，就返回它，避免旧页面
+        因旧资源被清理而整页报错。无法唯一匹配时仍按 404 处理。
+        """
+        if folder != "assets":
+            return None
+        file_name = Path(name).name
+        if file_name != name or "." not in file_name:
+            return None
+        stem, suffix = Path(file_name).stem, Path(file_name).suffix
+        if "-" not in stem:
+            return None
+        prefix = stem.rsplit("-", 1)[0]
+        if not prefix:
+            return None
+        assets_dir = _STATIC_DIR / "assets"
+        try:
+            matches = [
+                item
+                for item in assets_dir.iterdir()
+                if item.is_file()
+                and item.suffix == suffix
+                and "-" in item.stem
+                and item.stem.rsplit("-", 1)[0] == prefix
+            ]
+        except OSError:
+            return None
+        if len(matches) != 1:
+            return None
+        target = matches[0].resolve()
+        try:
+            target.relative_to(_STATIC_DIR.resolve())
+        except ValueError:
+            return None
+        return target
 
     async def _healthz(self, request: web.Request) -> web.StreamResponse:
         return web.json_response(

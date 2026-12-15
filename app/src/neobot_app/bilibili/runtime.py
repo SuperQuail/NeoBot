@@ -135,13 +135,7 @@ class BilibiliRuntime:
             bot_name=live_bot_name,
             bot_data=bot_data,
             logger=self._logger,
-            cooldown_seconds=float(
-                getattr(cfg, "live_interaction_cooldown_seconds", 5.0) or 0.0
-            ),
-            max_reply_chars=int(
-                getattr(cfg, "live_interaction_max_reply_chars", 40) or 40
-            ),
-            at_only=bool(getattr(cfg, "live_interaction_at_only", True)),
+            max_reply_chars=20,
             asr_service=asr_service,
             vision_provider=vision_provider,
             on_event=on_live_event,
@@ -152,11 +146,7 @@ class BilibiliRuntime:
             asr_default_enabled=bool(getattr(cfg, "live_interaction_asr_enabled", False)),
             prompt_store=prompt_store,
             auto_look_enabled=bool(getattr(cfg, "live_interaction_auto_look_enabled", False)),
-            auto_look_interval_minutes=int(getattr(cfg, "live_interaction_auto_look_interval_minutes", 30) or 30),
-            screenshot_replies=bool(getattr(cfg, "live_interaction_screenshot_replies", False)),
             archive_service=archive_service,
-            summary_every=int(getattr(cfg, "live_interaction_summary_every", 200) or 0),
-            max_send_failures=int(getattr(cfg, "max_send_failures", 3) or 3),
         )
         self.channel = BilibiliCrossChatChannel(
             self.service, self.engine, live_interactor=self.live_interactor
@@ -176,10 +166,6 @@ class BilibiliRuntime:
         if cfg is None:
             return
         live = self.live_interactor
-        max_send_failures = max(1, int(getattr(cfg, "max_send_failures", 3) or 3))
-        live._max_send_failures = max_send_failures
-        self.comment_monitor._send_retries.limit = max_send_failures
-        self.private_monitor._send_retries.limit = max_send_failures
         live._reply_chance = max(
             0.0,
             min(
@@ -187,30 +173,12 @@ class BilibiliRuntime:
                 float(getattr(cfg, "live_interaction_reply_chance", 0.15) or 0.15),
             ),
         )
-        live._cooldown = max(
-            0.0,
-            float(getattr(cfg, "live_interaction_cooldown_seconds", 5.0) or 0.0),
-        )
-        live._max_reply_chars = max(
-            1,
-            int(getattr(cfg, "live_interaction_max_reply_chars", 20) or 20),
-        )
         live._asr_default_enabled = bool(
             getattr(cfg, "live_interaction_asr_enabled", False)
-        )
-        live._auto_look_interval_minutes = max(
-            5,
-            int(getattr(cfg, "live_interaction_auto_look_interval_minutes", 30) or 30),
         )
         was_auto_look = live._auto_look_enabled
         live._auto_look_enabled = bool(
             getattr(cfg, "live_interaction_auto_look_enabled", False)
-        )
-        live._screenshot_replies = bool(
-            getattr(cfg, "live_interaction_screenshot_replies", False)
-        )
-        live._summary_every = max(
-            0, int(getattr(cfg, "live_interaction_summary_every", 200) or 0)
         )
         # @ 识别名单是文档承诺热生效的「名单类运行时读取项」，与构造逻辑保持一致
         live._mention_names = tuple(

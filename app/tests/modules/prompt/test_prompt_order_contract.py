@@ -98,7 +98,7 @@ def test_inject_orders_runtime_then_reminder_then_terminal_time(prompt_store, bo
         dynamic={
             "background_notification_text": "【后台通知】任务完成",
             "silent_nudge": True,
-            "time_variant": "full",
+            "time_context": True,
         },
     )
     messages = [{"role": "user", "content": "历史消息"}]
@@ -116,26 +116,45 @@ def test_inject_orders_runtime_then_reminder_then_terminal_time(prompt_store, bo
 
 
 @pytest.mark.parametrize(
-    ("variant", "block_id"),
-    [("full", "current_time"), ("short", "current_time_short")],
+    ("dynamic_key", "block_id"),
+    [("time_context", "current_time"), ("time_context_short", "current_time_short")],
 )
-def test_time_variant_selects_exactly_one_terminal_block(prompt_store, bot_config, variant: str, block_id: str):
+def test_time_context_selects_exactly_one_terminal_block(
+    prompt_store, bot_config, dynamic_key: str, block_id: str
+):
+    """到刷新时间注入完整时间上下文、间隔内只注入短时间戳：两个 TIME 块互斥。"""
     composer = PromptComposer(prompt_store)
-    ctx = _group_ctx(prompt_store, bot_config, dynamic={"time_variant": variant})
+    ctx = _group_ctx(prompt_store, bot_config, dynamic={dynamic_key: True})
 
     texts = [message["content"] for message in composer.inject([], ctx, RuntimeState())]
 
     expected = composer.render_block(block_by_id(block_id), ctx)
     avoid_repeat_text = composer.render_block(block_by_id("avoid_repeat"), ctx)
-    assert texts == [avoid_repeat_text, expected]  # 只追加命中的时间变体，且位于末尾
+    assert texts == [avoid_repeat_text, expected]  # 只追加命中的时间块，且位于末尾
     other_block_id = "current_time_short" if block_id == "current_time" else "current_time"
     assert composer.render_block(block_by_id(other_block_id), ctx) not in texts
     assert block_by_id(block_id).terminal is True
 
 
+def test_no_time_block_when_neither_time_dynamic_is_set(prompt_store, bot_config):
+    """两个时间块都没被置位时不追加任何时间块（编排器只在二者之一命中时才注入）。"""
+    composer = PromptComposer(prompt_store)
+    ctx = _group_ctx(
+        prompt_store,
+        bot_config,
+        dynamic={"time_context": False, "time_context_short": False},
+    )
+
+    texts = [message["content"] for message in composer.inject([], ctx, RuntimeState())]
+
+    assert all("<当前时间>" not in text for text in texts)
+    assert composer.render_block(block_by_id("current_time"), ctx) not in texts
+    assert composer.render_block(block_by_id("current_time_short"), ctx) not in texts
+
+
 def test_once_per_activation_block_is_emitted_only_once(prompt_store, bot_config):
     composer = PromptComposer(prompt_store)
-    ctx = _group_ctx(prompt_store, bot_config, dynamic={"time_variant": "full"})
+    ctx = _group_ctx(prompt_store, bot_config, dynamic={"time_context": True})
     state = RuntimeState()
     avoid_repeat_text = composer.render_block(block_by_id("avoid_repeat"), ctx)
     time_text = composer.render_block(block_by_id("current_time"), ctx)

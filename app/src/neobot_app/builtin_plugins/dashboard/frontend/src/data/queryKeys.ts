@@ -42,6 +42,9 @@ export const QK = {
   config: 'config',
   env: 'env',
   models: 'models',
+  /** Magpie 本地网关状态（安装 / 运行 / 镜像）与模型目录 */
+  magpie: 'magpie:status',
+  magpieCatalog: 'magpie:catalog',
 } as const;
 
 /** 轮询节奏（毫秒）：沿用改造前各页的既有节奏，只是收敛到一处 */
@@ -85,6 +88,11 @@ export const POLL = {
   editor: 30_000,
   /** 运行状态：5s（待机状态变化要能马上看到） */
   power: 5_000,
+  /** Magpie 状态：5s 常驻；安装是后台下载，安装期间由页面加快到 750ms 以平滑展示进度条。 */
+  magpie: 5_000,
+  magpieBusy: 750,
+  /** Magpie 模型目录：5s（用户在 Magpie 页新增供应商/模型后能较快同步到候选）。 */
+  magpieCatalog: 5_000,
   /** 编辑类初次查询不直接轮询，后续由 useAutoRefresh 保护草稿。 */
   none: 0,
 } as const;

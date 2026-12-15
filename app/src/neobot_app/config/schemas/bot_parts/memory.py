@@ -53,10 +53,6 @@ class AgentMemoryArchive:
         default_factory=list,
         metadata={"description": "允许访问的档案表名列表；留空表示不限制"},
     )
-    auto_compact_chars: Optional[int] = field(
-        default=200,
-        metadata={"description": "单条档案超过此字符数时触发一次 AI 自动精简；0表示禁用"},
-    )
     max_chars: Optional[int] = field(
         default=500,
         metadata={"description": "个人记忆渲染进提示词时的展示长度上限(截取开头部分)；超出部分由模型用 archive_crud 分页查阅；user_summary 条目也以此为准"},
@@ -86,14 +82,6 @@ class AgentMemoryFavorability:
     max_change_per_summary: Optional[int] = field(
         default=5,
         metadata={"description": "每次档案总结时好感度单次变更上限"},
-    )
-    min_value: Optional[int] = field(
-        default=-1000,
-        metadata={"description": "好感度下限"},
-    )
-    max_value: Optional[int] = field(
-        default=1000,
-        metadata={"description": "好感度上限"},
     )
 
 

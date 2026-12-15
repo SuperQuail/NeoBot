@@ -1,6 +1,6 @@
-"""spec(4) Part B：模型注册参数目录 + 可选参数启用清单。
+"""spec(4) Part B：模型可选参数目录（面板 + 加载器共用唯一真相源）。
 
-本模块是配置层与面板共用的唯一真相源：
+本模块只负责「面板怎么展示参数」与「运行时怎么判定参数是否生效」：
 
 - MODEL_PARAM_CATALOG：可选参数目录（后端常量表）。每项含
   name / group / label / description / type / default / options / scope。
@@ -9,11 +9,11 @@
   kind="model_params" 的伪字段（目录内嵌其中，因此不新增任何顶层载荷键）。
   模型库面板（models_view().entry_schema）与本体配置页（read().schema 里的
   models.registry[].items[].fields）两条渲染路径都必须过它。
-- resolve_enabled_params：按 enabled_params 与 scope 归类（启用 / 未知 / 不适用），
-  请求体下发与面板警告共用同一判据。
-- fold_params_into_settings：把面板伪字段写进草稿的 settings.params 折叠回
-  enabled_params / extra_body / 各可选参数值（本体配置页的整段保存路径）。
-- infer_enabled_params：R12 旧配置迁移（缺 enabled_params 时按“值 ≠ 默认值”推断一次）。
+- optional_value_is_default / optional_settings_payload：运行期判定。参数不再需要
+  启用清单（enabled_params 已随 Magpie 托管删除）：**值不等于 schema 默认值即下发**，
+  等于默认值就不进请求体（保持供应商默认行为）。
+- fold_params_into_settings：把面板伪字段写进草稿的 settings.params 折叠回各可选
+  参数值（本体配置页的整段保存路径）。
 
 scope 匹配一律走归一化值：provider 用 _normalize_provider_kind（neobot_chat），
 model_type 用 normalize_model_type（config.schemas.bot），不做原始字符串白名单。
@@ -22,17 +22,13 @@ model_type 用 normalize_model_type（config.schemas.bot），不做原始字符
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from neobot_app.config.schemas.bot import (
-    DeepSeekModelSettings,
-    ModelSettings,
-    normalize_model_type,
-)
+from neobot_app.config.schemas.bot import ModelSettings, normalize_model_type
 from neobot_chat.models import _normalize_provider_kind
 
 #: 参数分组（前端按下拉分组展示）
-MODEL_PARAM_GROUPS: Tuple[str, ...] = ("openai", "deepseek", "image", "custom")
+MODEL_PARAM_GROUPS: Tuple[str, ...] = ("openai", "image")
 
 #: 基础通用参数：面板常显、不可移除（spec 4.12-D9 / Q5）
 BASE_PARAM_NAMES: Tuple[str, ...] = (
@@ -44,11 +40,6 @@ BASE_PARAM_NAMES: Tuple[str, ...] = (
 
 #: 伪字段名（面板参数目录的载体）
 PARAM_FIELD_NAME = "params"
-
-#: DeepSeek 思考参数只对「对话 / 视觉 / 其它」模型有意义：
-#  生图 payload 走 drawing/service.py（与聊天参数无关），TTS 也不接受思考参数。
-#  见 R13 / A18：DeepSeek 思考参数不出现在生图 / TTS 模型的可选列表里。
-_NON_IMAGE_MODEL_TYPES = ["chat", "vision", "other"]
 
 #: 可选参数目录定义：name -> (group, label, scope)
 _CATALOG_SPEC: Tuple[Tuple[str, str, str, Dict[str, Any]], ...] = (
@@ -71,28 +62,7 @@ _CATALOG_SPEC: Tuple[Tuple[str, str, str, Dict[str, Any]], ...] = (
         "参考图字段名",
         {"model_types": ["image"]},
     ),
-    (
-        "deepseek_thinking_mode",
-        "deepseek",
-        "思考模式",
-        {"providers": ["deepseek"], "model_types": _NON_IMAGE_MODEL_TYPES},
-    ),
-    (
-        "deepseek_reasoning_effort",
-        "deepseek",
-        "思考强度",
-        {"providers": ["deepseek"], "model_types": _NON_IMAGE_MODEL_TYPES},
-    ),
-    (
-        "deepseek_random_thinking_probability",
-        "deepseek",
-        "随机思考概率",
-        {"providers": ["deepseek"], "model_types": _NON_IMAGE_MODEL_TYPES},
-    ),
 )
-
-#: 私有键前缀：用户自定义参数（extra_body）不得使用（spec 4.6）
-RESERVED_EXTRA_BODY_PREFIX = "__"
 
 
 def _type_label(field_type: Any) -> str:
@@ -108,11 +78,18 @@ def _type_label(field_type: Any) -> str:
 
 
 def _schema_field(name: str) -> Optional[dataclasses.Field]:
-    """在 ModelSettings / DeepSeekModelSettings 里查字段（后者是前者的子类）。"""
-    for schema in (DeepSeekModelSettings, ModelSettings):
-        for item in dataclasses.fields(schema):
-            if item.name == name:
-                return item
+    """在 ModelSettings（及其 DeepSeek 子类）里查字段。"""
+    for item in dataclasses.fields(ModelSettings):
+        if item.name == name:
+            return item
+    return None
+
+
+def _field_default(field_obj: dataclasses.Field) -> Any:
+    if field_obj.default is not dataclasses.MISSING:
+        return field_obj.default
+    if field_obj.default_factory is not dataclasses.MISSING:
+        return field_obj.default_factory()
     return None
 
 
@@ -125,12 +102,7 @@ def _build_catalog_entry(
         default: Any = None
         field_type: Any = str
     else:
-        if field_obj.default is not dataclasses.MISSING:
-            default = field_obj.default
-        elif field_obj.default_factory is not dataclasses.MISSING:
-            default = field_obj.default_factory()
-        else:
-            default = None
+        default = _field_default(field_obj)
         field_type = field_obj.type
     entry: Dict[str, Any] = {
         "name": name,
@@ -207,33 +179,45 @@ def applicable_catalog(*, provider: Any, model_type: Any) -> List[Dict[str, Any]
     ]
 
 
-def resolve_enabled_params(
-    enabled: Sequence[Any] | None,
-    *,
-    provider: Any,
-    model_type: Any,
-) -> Tuple[List[str], List[str], List[str]]:
-    """把 enabled_params 归类为（可用 / 未知 / 不适用）。
+# ----------------------------------------------------------------------
+# 运行期判定：非默认值即下发（不再有 enabled_params 门禁）
+# ----------------------------------------------------------------------
 
-    未知项（不在目录里，只可能来自手改 TOML）与不适用项（scope 不匹配）都必须被
-    调用方记 warning 后忽略——“配了却不生效”不许静默。
+def _same_value(left: Any, right: Any) -> bool:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return bool(left) == bool(right)
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return float(left) == float(right)
+    if isinstance(left, str) and isinstance(right, str):
+        return left.strip() == right.strip()
+    return left == right
+
+
+def optional_value_is_default(name: str, value: Any) -> bool:
+    """可选参数的值是否等于 schema 默认值（等于 = 不下发）。
+
+    目录外的名字一律按"不是默认值"处理，由调用方决定是否真的使用它。
     """
-    applied: List[str] = []
-    unknown: List[str] = []
-    inapplicable: List[str] = []
-    for raw in enabled or []:
-        name = str(raw or "").strip()
-        if not name:
+    entry = catalog_entry(name)
+    if entry is None:
+        return False
+    return _same_value(value, entry["default"])
+
+
+def optional_settings_payload(settings_config: Any, names: Any) -> Dict[str, Any]:
+    """挑出需要下发的可选参数：仅保留「已显式配置且不等于默认值」的项。"""
+    payload: Dict[str, Any] = {}
+    for raw_name in names:
+        name = str(raw_name or "").strip()
+        if not name or catalog_entry(name) is None:
             continue
-        entry = catalog_entry(name)
-        if entry is None:
-            unknown.append(name)
+        if not hasattr(settings_config, name):
             continue
-        if not params_scope_applies(entry, provider=provider, model_type=model_type):
-            inapplicable.append(name)
+        value = getattr(settings_config, name)
+        if optional_value_is_default(name, value):
             continue
-        applied.append(name)
-    return applied, unknown, inapplicable
+        payload[name] = value
+    return payload
 
 
 # ----------------------------------------------------------------------
@@ -262,15 +246,12 @@ def _params_pseudo_field(
 ) -> Dict[str, Any]:
     raw_value = group.get("value")
     value: Dict[str, Any] = raw_value if isinstance(raw_value, dict) else {}
-    enabled_raw = value.get("enabled_params")
-    enabled = [str(item) for item in enabled_raw] if isinstance(enabled_raw, list) else []
-    extra_body = value.get("extra_body")
-    if not isinstance(extra_body, dict):
-        extra_body = {}
-    applied, unknown, inapplicable = resolve_enabled_params(
-        enabled, provider=provider, model_type=model_type
-    )
-    param_values = {name: value.get(name) for name in catalog_names() if name in value}
+    # 值为默认值的参数不展示为「已添加」，避免面板把默认值当成用户设置
+    param_values = {
+        name: value.get(name)
+        for name in catalog_names()
+        if name in value and not optional_value_is_default(name, value.get(name))
+    }
     group_path = [str(item) for item in (group.get("path") or [])]
     return {
         "name": PARAM_FIELD_NAME,
@@ -278,7 +259,7 @@ def _params_pseudo_field(
         "label": "模型参数",
         "description": (
             "基础参数常显；可选参数点「添加参数」按当前模型的类型 / 供应商过滤后加入，"
-            "未加入的可选参数不会下发到请求体；自定义参数原样并入请求体。"
+            "保持默认值的参数不下发到请求体，改成别的值即生效。"
         ),
         "kind": "model_params",
         "required": False,
@@ -286,20 +267,12 @@ def _params_pseudo_field(
         "readonly": False,
         "hidden": False,
         "base_param_names": list(BASE_PARAM_NAMES),
-        "enabled_params": applied,
         "catalog": [dict(entry) for entry in MODEL_PARAM_CATALOG],
-        "unknown_params": unknown,
-        "inapplicable_params": inapplicable,
-        "extra_body": extra_body,
         # 前端下拉的 scope 过滤基准（模型库面板会用草稿里的当前值覆盖）
         "provider": str(provider or ""),
         "model_type": str(model_type or ""),
-        # 标准 value 键：伪字段的可编辑载荷（enabled_params / extra_body / 各参数值）
-        "value": {
-            "enabled_params": applied,
-            "extra_body": extra_body,
-            "values": param_values,
-        },
+        # 标准 value 键：伪字段的可编辑载荷（各参数值）
+        "value": {"values": param_values},
     }
 
 
@@ -368,7 +341,7 @@ def apply_model_param_catalog(
 # ----------------------------------------------------------------------
 
 def fold_params_into_settings(settings: Any) -> Any:
-    """把 settings.params 折叠回 enabled_params / extra_body / 各参数值。
+    """把 settings.params 折叠回各可选参数值。
 
     面板（本体配置页）不区分 kind，伪字段的值会以 settings.params 的形状回到
     草稿；保存前必须折叠，否则 params 会被当作未知配置项。
@@ -383,20 +356,12 @@ def fold_params_into_settings(settings: Any) -> Any:
     }
     if not isinstance(params, dict):
         return folded
-    enabled_raw = params.get("enabled_params")
-    if isinstance(enabled_raw, list):
-        folded["enabled_params"] = [
-            str(item) for item in enabled_raw if str(item or "").strip()
-        ]
-    extra_body = params.get("extra_body")
-    if isinstance(extra_body, dict):
-        folded["extra_body"] = dict(extra_body)
     values = params.get("values")
     if isinstance(values, dict):
         for raw_name, value in values.items():
             name = str(raw_name or "").strip()
             if not name or catalog_entry(name) is None:
-                # 未知参数不落盘（后端对 enabled_params 里的未知项只记 warning 忽略）
+                # 未知参数不落盘（schema 不认的键会在保存时被报成未知配置项）
                 continue
             folded[name] = value
     return folded
@@ -425,79 +390,3 @@ def fold_model_params_in_config(config: Any) -> Any:
     if not changed:
         return config
     return {**config, "models": {**models, "registry": normalized}}
-
-
-def extra_body_reserved_keys(extra_body: Any) -> List[str]:
-    """返回用户自定义参数里非法的键（__ 前缀，内部键命名空间）。"""
-    if not isinstance(extra_body, dict):
-        return []
-    return sorted(
-        str(key) for key in extra_body if str(key).startswith(RESERVED_EXTRA_BODY_PREFIX)
-    )
-
-
-# ----------------------------------------------------------------------
-# R12：旧配置迁移（缺 enabled_params 时按“值 ≠ schema 默认值”推断一次）
-# ----------------------------------------------------------------------
-
-_inferred_keys: Set[str] = set()
-
-
-def _defaults() -> Dict[str, Any]:
-    defaults: Dict[str, Any] = {}
-    for name in catalog_names():
-        field_obj = _schema_field(name)
-        if field_obj is None:
-            continue
-        if field_obj.default is not dataclasses.MISSING:
-            defaults[name] = field_obj.default
-        elif field_obj.default_factory is not dataclasses.MISSING:
-            defaults[name] = field_obj.default_factory()
-    return defaults
-
-
-def _same_value(left: Any, right: Any) -> bool:
-    if isinstance(left, bool) or isinstance(right, bool):
-        return bool(left) == bool(right)
-    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-        return float(left) == float(right)
-    if isinstance(left, str) and isinstance(right, str):
-        return left.strip() == right.strip()
-    return left == right
-
-
-def infer_enabled_params(settings_raw: Any) -> List[str]:
-    """按“TOML 值 ≠ schema 默认值”推断已启用的可选参数（保持目录顺序）。"""
-    if not isinstance(settings_raw, dict):
-        return []
-    defaults = _defaults()
-    inferred: List[str] = []
-    for name in catalog_names():
-        if name not in settings_raw:
-            continue
-        if name not in defaults:
-            inferred.append(name)
-            continue
-        if not _same_value(settings_raw.get(name), defaults[name]):
-            inferred.append(name)
-    return inferred
-
-
-def mark_inferred(keys: Any) -> None:
-    """登记本次启动推断过的模型 key（面板据此提示「已按旧配置推断，请复核」）。"""
-    for key in keys or []:
-        text = str(key or "").strip()
-        if text:
-            _inferred_keys.add(text)
-
-
-def is_inferred(key: Any) -> bool:
-    return str(key or "").strip() in _inferred_keys
-
-
-def inferred_keys() -> List[str]:
-    return sorted(_inferred_keys)
-
-
-def clear_inferred() -> None:
-    _inferred_keys.clear()

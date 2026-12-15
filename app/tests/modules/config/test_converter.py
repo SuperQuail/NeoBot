@@ -149,19 +149,31 @@ def test_dict_to_dataclass_enum_member_passthrough_and_string_fallback():
     assert result_string.color is _Color.RED
 
 
-def test_dict_to_dataclass_probability_out_of_range_passes_through():
-    """deepseek_random_thinking_probability 越界值在 converter 层原样保留，范围裁剪由 manager 层负责。"""
+def test_dict_to_dataclass_drops_retired_deepseek_settings_keys():
+    """已被 Magpie 托管淘汰的 5 个 settings 键：converter 不再吃进 dataclass（迁移负责删除）。"""
     # Arrange
-    raw_high = {"deepseek_random_thinking_probability": 2.5}
-    raw_negative = {"deepseek_random_thinking_probability": -0.5}
+    raw = {
+        "temperature": 0.7,
+        "deepseek_thinking_mode": "random",
+        "deepseek_reasoning_effort": "max",
+        "deepseek_random_thinking_probability": 2.5,
+        "enabled_params": ["frequency_penalty"],
+        "extra_body": {"top_k": 40},
+    }
 
     # Act
-    result_high = dict_to_dataclass(raw_high, DeepSeekModelSettings)
-    result_negative = dict_to_dataclass(raw_negative, DeepSeekModelSettings)
+    result = dict_to_dataclass(raw, DeepSeekModelSettings)
 
     # Assert
-    assert result_high.deepseek_random_thinking_probability == 2.5
-    assert result_negative.deepseek_random_thinking_probability == -0.5
+    assert result.temperature == 0.7
+    for removed in (
+        "deepseek_thinking_mode",
+        "deepseek_reasoning_effort",
+        "deepseek_random_thinking_probability",
+        "enabled_params",
+        "extra_body",
+    ):
+        assert not hasattr(result, removed), removed
 
 
 def test_dict_to_dataclass_group_chat_chance_clamped_to_range():
@@ -186,8 +198,8 @@ def test_dict_to_dataclass_nested_structure_and_subclass_detection():
                 "provider": "DeepSeek",
                 "model_name": "deepseek-chat",
                 "settings": {
-                    "deepseek_thinking_mode": "random",
-                    "deepseek_reasoning_effort": "max",
+                    "temperature": 0.3,
+                    "top_p": 0.9,
                 },
             }
         ]
@@ -202,8 +214,8 @@ def test_dict_to_dataclass_nested_structure_and_subclass_detection():
     assert primary.provider == "DeepSeek"
     assert primary.model_name == "deepseek-chat"
     assert isinstance(primary.settings, DeepSeekModelSettings)
-    assert primary.settings.deepseek_thinking_mode == "random"
-    assert primary.settings.deepseek_reasoning_effort == "max"
+    assert primary.settings.temperature == 0.3
+    assert primary.settings.top_p == 0.9
     assert primary.pricing.input_price_per_mtokens == 0.0
     # 调用方只引用 model_ref，未在 registry 里出现的默认条目不应被隐式保留
     assert models.assignments.primary_chat_model == "deepseek-flash"
@@ -302,10 +314,14 @@ def test_dataclass_to_toml_fills_defaults_and_marks_required_missing():
 def test_dict_to_dataclass_uses_alias_metadata():
     """字段 metadata 中配置的别名键必须能被识别并正确转换。"""
     # Arrange
+    @dataclass
+    class Aliased:
+        group_response_coefficient: dict = field(default_factory=dict, metadata={"aliases": ("group_Response_coefficient",)})
+
     raw = {"group_Response_coefficient": {"111111": 0.8}}
 
     # Act
-    result = dict_to_dataclass(raw, Chat)
+    result = dict_to_dataclass(raw, Aliased)
 
     # Assert
     assert result.group_response_coefficient == {"111111": 0.8}

@@ -9,7 +9,7 @@ covers:
   - app/src/neobot_app/screenshot.py
   - app/src/neobot_app/image_pool.py
   - packages/contracts/src/neobot_contracts/ports/screenshot.py
-verified_against: ac061570
+verified_against: 3e445558
 verified_hash: 4ca6f280062a
 ---
 

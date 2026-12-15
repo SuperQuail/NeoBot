@@ -75,6 +75,21 @@ class NativeVisionFallbackProvider:
         return getattr(self._fallback if self._degradation else self._primary, "model", "")
 
     @property
+    def reasoning_replay_policy(self) -> str:
+        """当前生效路由的「思考回放能力」（与 ``model`` / ``max_tokens`` 同一条原则：
+        包装器必须如实反映真正发请求的那个 provider，否则回放方会按错误的规则拼请求体）。"""
+        from neobot_chat.reasoning_replay import replay_policy_of
+
+        return replay_policy_of(self._fallback if self._degradation else self._primary)
+
+    @property
+    def reasoning_provider_label(self) -> str:
+        """当前生效路由的思考口径标签（透传给回放层的 ``provider`` 字段）。"""
+        from neobot_chat.reasoning_replay import provider_label
+
+        return provider_label(self._fallback if self._degradation else self._primary)
+
+    @property
     def max_tokens(self) -> int | None:
         """当前生效路由的输出上限。
 

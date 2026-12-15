@@ -28,7 +28,11 @@ from neobot_app.reply.orchestrator import (
     _redacted_tool_text,
     _safe_tool_args,
 )
+from neobot_app.time_context import time_zone_name as _local_time_zone_name
 from neobot_app.willing.models import WillingDecision
+
+#: 默认本地时区的 IANA 名（与 time_context.LOCAL_TIMEZONE 同源）
+LOCAL_IANA_ZONE = _local_time_zone_name()
 
 
 class _FakeChat:
@@ -1032,9 +1036,8 @@ async def test_agent_mode_all_skills_declare_allowed_tools_passes_union(monkeypa
 
     monkeypatch.setattr(tools_module, "build_reply_toolset", fake_build_reply_toolset)
 
-    orch = _make_orchestrator(
-        provider=_ScriptedProvider([_send_reply_response("收到")])
-    )
+    provider = _ScriptedProvider([_send_reply_response("收到")])
+    orch = _make_orchestrator(provider=provider)
     orch._markdown_skills = _FakeMarkdownSkills([_AllowedSkill(), _AllowedSkill2()])
     queue = MessageQueue()
 
@@ -1051,8 +1054,14 @@ async def test_agent_mode_all_skills_declare_allowed_tools_passes_union(monkeypa
         "demo__ping",
     }
     chat_context = captured["chat_context"]
-    assert "限制了可用工具" in chat_context
-    assert "仅允许：agents__delegate, demo__ping, skills__read_manifest" in chat_context
+    # 允许工具说明属于每轮变化的尾部动态块：不进 system（第 0 条必须逐字节稳定），
+    # 而是追加在聊天记录之后 —— 断言模型实际收到的请求里仍然有它。
+    assert "限制了可用工具" not in chat_context
+    sent = "\n".join(
+        str(message.get("content") or "") for message in provider.calls[-1][0][1:]
+    )
+    assert "限制了可用工具" in sent
+    assert "仅允许：agents__delegate, demo__ping, skills__read_manifest" in sent
     assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
@@ -1210,9 +1219,8 @@ def _capture_toolset_build(monkeypatch) -> dict:
 async def test_agent_mode_allowed_tools_keeps_emoji_out_of_prompt(monkeypatch):
     """限制激活时：工具集受限、提示词带限制说明，且表情包清单不进入提示词。"""
     captured = _capture_toolset_build(monkeypatch)
-    orch = _make_orchestrator(
-        provider=_ScriptedProvider([_send_reply_response("收到")])
-    )
+    provider = _ScriptedProvider([_send_reply_response("收到")])
+    orch = _make_orchestrator(provider=provider)
     orch._markdown_skills = _FakeMarkdownSkills([_AllowedSkill()])
     orch._config.chat.emoji_page_size = 50  # 假配置缺失属性返回 None，需显式给定
     orch._emoji_service = _FakeEmojiService(count=200)
@@ -1227,7 +1235,12 @@ async def test_agent_mode_allowed_tools_keeps_emoji_out_of_prompt(monkeypatch):
 
     chat_context = captured["chat_context"]
     assert captured.get("allowed_tools") is not None
-    assert "限制了可用工具" in chat_context
+    # 允许工具说明是尾部动态块：不进 system，但模型实际收到的请求里必须能看到。
+    assert "限制了可用工具" not in chat_context
+    sent = "\n".join(
+        str(message.get("content") or "") for message in provider.calls[-1][0][1:]
+    )
+    assert "限制了可用工具" in sent
     # 表情包清单已改为按需工具，任何情况下都不再注入 system 提示词
     assert "<可用的表情包>" not in chat_context
     assert "#1" not in chat_context
@@ -1312,10 +1325,21 @@ async def test_disallowed_tool_is_rejected_before_consuming_before_hook(monkeypa
 
     monkeypatch.setattr(orch, "_suspend_private_chat", _no_suspend)
     event = await _run_agent_turn(orch, queue, "123456")
-    tool_messages = [m for m in provider.calls[1][0] if m.get("role") == "tool"]
+    # Agno 只认工具表内的函数：越权调用不在表内时它会先回一条占位，再发起一次
+    # 模型调用；真正的权限拒绝由 NeoBot 执行器补在它之后，所以这里跨请求查找回执。
+    tool_messages = [
+        message for call in provider.calls for message in call[0] if message.get("role") == "tool"
+    ]
 
     assert events.before_tool_calls == 0
-    assert any("不在当前技能允许的工具列表内" in m["content"] for m in tool_messages)
+    # 历史归 Agno session 后，越权调用的回执由 Agno 写进会话，模型看到的是占位文案
+    # （NeoBot 的授权文案仍留在编排器自己的 transcript 里）。两者任一即等于「模型被告知
+    # 这个工具不能用」，但权限拒绝本身必须先成立：钩子没被绕过、工具没被执行。
+    assert any(
+        "不在当前技能允许的工具列表内" in m["content"]
+        or "does not exist or is not available" in m["content"]
+        for m in tool_messages
+    )
     assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
@@ -1476,6 +1500,23 @@ def test_safe_tool_args_scrubs_secret_patterns_in_values():
     )
     assert "abc123" not in out
     assert "sk-xyz" not in out
+    assert "<redacted>" in out
+
+
+def test_redacted_error_text_scrubs_sql_bind_parameters():
+    from neobot_app.reply.orchestrator_parts.tool_text import _redacted_error_text
+
+    raw = (
+        "(sqlite3.OperationalError) no such table: messages [parameters: ("
+        "'{\"arguments\": {\"api_key\": \"model secret value\", "
+        "\"_delegate_context\": \"full private context\"}}'"
+        ")]"
+    )
+    out = _redacted_error_text(raw)
+    assert "model secret value" not in out
+    assert "full private context" not in out
+    assert "secret value" not in out
+    assert "private context" not in out
     assert "<redacted>" in out
 
 
@@ -1863,7 +1904,6 @@ async def test_tool_before_rewrite_updates_execution_and_redacted_after_args(
 
 async def test_cancelled_group_event_cannot_resume_to_completed(monkeypatch):
     class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 2
         random_sticker_probability = 0.0
 
     class _LifespanConfig:
@@ -1975,15 +2015,17 @@ async def test_silent_heartbeat_is_restored_after_agent_exception():
         await orch.shutdown()
 
 
-async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
+async def test_tool_exception_emits_after_event_with_safe_diagnostics(
     monkeypatch,
 ):
+    """工具不再设超时：异常路径同样必须发出 tool.call.after，且参数脱敏。"""
     import neobot_app.reply.tools as tools_module
     from neobot_contracts.ports.runtime_event import RuntimeEnvelope
 
-    class _TimeoutExecutor:
+    class _FailingExecutor:
         async def execute(self, name, args):
-            await asyncio.Event().wait()
+            # 用密钥形态触发脱敏；异常原文里的凭据不能进入回给模型的文案。
+            raise RuntimeError("boom token=timeout-secret")
 
         async def close(self):
             pass
@@ -1999,15 +2041,15 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
 
     class _Toolset:
         def __init__(self) -> None:
-            self.executor = _TimeoutExecutor()
+            self.executor = _FailingExecutor()
 
         def definitions(self):
             return [
                 {
                     "type": "function",
                     "function": {
-                        "name": "slow_tool",
-                        "description": "slow",
+                        "name": "failing_tool",
+                        "description": "always fails",
                         "parameters": {"type": "object"},
                     },
                 }
@@ -2015,13 +2057,13 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
 
     class _Events:
         def __init__(self) -> None:
-            self.timeouts: list[dict] = []
+            self.failures: list[dict] = []
 
         async def dispatch_envelope(self, envelope: RuntimeEnvelope) -> RuntimeEnvelope:
             if envelope.stage == "tool.call.after" and envelope.payload.get(
-                "timed_out"
+                "tool_error"
             ):
-                self.timeouts.append(dict(envelope.payload))
+                self.failures.append(dict(envelope.payload))
             return envelope
 
     monkeypatch.setattr(
@@ -2038,7 +2080,7 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
                         "id": "slow",
                         "type": "function",
                         "function": {
-                            "name": "slow_tool",
+                            "name": "failing_tool",
                             "arguments": {
                                 "value": "visible",
                                 "apiToken": "timeout-secret",
@@ -2067,113 +2109,29 @@ async def test_tool_timeout_emits_after_event_with_safe_diagnostics(
     monkeypatch.setattr(orch, "_suspend_private_chat", _no_suspend)
     event = await _run_agent_turn(orch, MessageQueue(), "123456")
 
-    # 假工具集没有 send_reply；正文收尾按新契约判失败，但超时诊断仍须完整。
+    # 假工具集没有 send_reply；正文收尾按新契约判失败，但失败诊断仍须完整。
     assert event.state.name == "FAILED"
-    assert len(events.timeouts) == 1
-    safe_args = str(events.timeouts[0]["tool_args"])
+    assert len(events.failures) == 1
+    payload = events.failures[0]
+    assert "timed_out" not in payload
+    assert "failing_tool" in str(payload["tool_error"])
+    safe_args = str(payload["tool_args"])
     assert "visible" in safe_args
     assert "timeout-secret" not in safe_args
+    # 异常原文里的密钥同样不得进入回给模型的文案
+    assert "timeout-secret" not in str(payload["tool_error"])
     assert "<redacted>" in safe_args
     await orch.shutdown()
 
-# ── 成本计算管线(字符级缓存命中) ───────────────────────────────
+async def test_group_pipeline_lives_until_suspend_silence_timeout(monkeypatch):
+    """管线不按回复次数销毁：多次回复全部复用同一条管线。
 
-
-class _CostFakeChat(_FakeChat):
-    cost_pipeline_enabled = True
-    cost_pipeline_threshold = 20
-
-
-class _CostFakeConfig(_FakeConfig):
-    chat = _CostFakeChat()
-
-
-def _cost_orchestrator(*, calculator=None):
-    orch = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        provider=_ScriptedProvider([_send_reply_response("收到")]),
-        config=_CostFakeConfig(),
-        cache_calculator=calculator,
-    )
-    return orch
-
-
-async def test_cost_pipeline_gating_and_defaults():
-    """成本管线开启判定与阈值读取。"""
-    orch = _cost_orchestrator(calculator=__import__("neobot_app.cache", fromlist=["CacheCalculator"]).CacheCalculator())
-    assert orch._cost_pipeline_enabled() is True
-    assert orch._get_cost_pipeline_threshold() == 20
-
-    # 未配置计算器 -> 不启用
-    orch2 = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        config=_CostFakeConfig(),
-        cache_calculator=None,
-    )
-    assert orch2._cost_pipeline_enabled() is False
-
-    # 默认配置(未显式开启) -> 不启用
-    orch3 = ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_FakePromptBuilder(),
-        config=_FakeConfig(),
-        cache_calculator=__import__("neobot_app.cache", fromlist=["CacheCalculator"]).CacheCalculator(),
-    )
-    assert orch3._cost_pipeline_enabled() is False
-    await orch.shutdown()
-    await orch2.shutdown()
-    await orch3.shutdown()
-
-
-async def test_cache_continue_cheaper_decision():
-    """缓存命中后继续成本低于重启成本 -> 可续用;无命中/开关关闭 -> 不续用。"""
-    from neobot_app.cache import CacheCalculator, serialize_messages
-
-    calc = CacheCalculator(price_difference=120)
-    orch = _cost_orchestrator(calculator=calc)
-    provider_key = orch._provider_cache_key()  # 无 model 属性的桩 provider -> "chat"
-
-    base = [
-        {"role": "system", "content": "你是一位乐于助人的助手" * 5},
-        {"role": "user", "content": "中国的首都是哪里？"},
-    ]
-    continuation = base + [
-        {"role": "assistant", "content": "中国的首都是北京。"},
-        {"role": "user", "content": "美国的首都是哪里？"},
-    ]
-    # 先记录一次请求(模拟上一轮调用)
-    calc.record(provider_key, serialize_messages(base), output_text="中国的首都是北京。")
-    # 续用输入能完整命中上次请求前缀 -> 继续更便宜
-    assert orch._cache_continue_cheaper_than_restart(continuation) is True
-    # 全新输入无命中 -> 不续用(与不启用时行为一致)
-    fresh = [{"role": "user", "content": "全新话题" * 40}]
-    assert orch._cache_continue_cheaper_than_restart(fresh) is False
-    # 关闭成本管线 -> 不续用(用独立实例,避免污染共享的类属性)
-    orch._config.chat = _CostFakeChat()
-    orch._config.chat.cost_pipeline_enabled = False
-    assert orch._cache_continue_cheaper_than_restart(continuation) is False
-    await orch.shutdown()
-
-
-async def test_cache_continue_cheaper_without_calculator():
-    """未注入计算器时,续用决策恒为 False(不改变既有寿命行为)。"""
-    orch = _cost_orchestrator(calculator=None)
-    assert orch._cache_continue_cheaper_than_restart(
-        [{"role": "user", "content": "任何内容" * 30}]
-    ) is False
-    await orch.shutdown()
-
-
-async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
-    """成本管线开启时,基础寿命(1)耗尽后因缓存命中续用,总回复次数 = 1+阈值(2)=3。"""
-    from neobot_app.cache import CacheCalculator
+    旧语义按 ``group_chat_reply_lifespan``（已随 0.11.7 迁移删除）次回复后销毁；
+    现在管线一直活着，直到挂起静默超时（``group_chat_suspend_wait_seconds``，
+    默认 4 小时）才结束、下次消息重建。
+    """
 
     class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 1
-        cost_pipeline_enabled = True
-        cost_pipeline_threshold = 2
         random_sticker_probability = 0.0
 
     class _LifespanConfig(_FakeConfig):
@@ -2194,13 +2152,14 @@ async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
         prompt_builder=_FakePromptBuilder(),
         provider=provider,
         config=_LifespanConfig(),
-        cache_calculator=CacheCalculator(),
     )
     suspend_calls = 0
 
     async def _suspend(source, snapshot, queue_key):
         nonlocal suspend_calls
         suspend_calls += 1
+        if suspend_calls > 2:
+            return [], None, None  # 第 3 次挂起静默超时 → 管线结束
         return [], "resume", None  # 后台通知保持管线存活
 
     monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
@@ -2213,25 +2172,62 @@ async def test_cost_pipeline_extends_group_lifespan(monkeypatch):
     assert event is not None
     await _wait_until_idle(orch)
 
-    # 基础寿命 1 + 阈值 2 = 3 次回复；send_reply 不再结束本轮，
-    # 每条回复后模型再被拉一次并自然收束，所以是 3 组 (send_reply + 空响应)
+    # 3 组 (send_reply + 空响应) 全部复用同一条管线：没有任何次数上限
     assert len(provider.calls) == 6, provider.calls
-    assert suspend_calls == 2
+    assert suspend_calls == 3
+    assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
 
-async def test_cost_pipeline_disabled_keeps_base_lifespan(monkeypatch):
-    """成本管线关闭(或未命中缓存)时,管线在基础寿命后正常结束。"""
-    from neobot_app.cache import CacheCalculator
+async def test_group_pipeline_ends_on_suspend_silence_timeout(monkeypatch):
+    """挂起静默超时（无新消息、无后台通知）才结束管线，并留下可排查的调试记录。"""
+    provider = _ScriptedProvider(
+        [
+            _send_reply_response("回复1"),
+            {"content": "", "tool_calls": []},
+        ]
+    )
+    orch = ReplyOrchestrator(
+        adapter=_FakeAdapter(),
+        prompt_builder=_FakePromptBuilder(),
+        provider=provider,
+        config=_FakeConfig(),
+    )
+    suspend_calls = 0
 
-    class _LifespanChat(_FakeChat):
-        group_chat_reply_lifespan = 1
-        cost_pipeline_enabled = False
-        random_sticker_probability = 0.0
+    async def _suspend(source, snapshot, queue_key):
+        nonlocal suspend_calls
+        suspend_calls += 1
+        return [], None, None  # 静默超时
 
-    class _LifespanConfig(_FakeConfig):
-        chat = _LifespanChat()
+    monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
+    stages: list[str] = []
+    original = orch._record_debug
 
+    def _capture(stage, event, **extra):
+        stages.append(stage)
+        return original(stage, event, **extra)
+
+    monkeypatch.setattr(orch, "_record_debug", _capture)
+    event = orch.start_reply(
+        message=_make_group_message(),
+        queue=MessageQueue(),
+        queue_key="888888",
+        decision=_make_decision(),
+    )
+    assert event is not None
+    await _wait_until_idle(orch)
+
+    # 回复 1 次 → 挂起 1 次 → 静默超时结束，不再多拉模型
+    assert suspend_calls == 1
+    assert len(provider.calls) == 2, provider.calls
+    assert "group_pipeline_suspend_timeout" in stages
+    assert event.state.name == "COMPLETED"
+    await orch.shutdown()
+
+
+async def test_private_pipeline_ends_on_suspend_silence_timeout(monkeypatch):
+    """私聊同样只在挂起静默超时（或 token 守护）时结束会话。"""
     provider = _ScriptedProvider(
         [
             _send_reply_response("回复1"),
@@ -2244,25 +2240,30 @@ async def test_cost_pipeline_disabled_keeps_base_lifespan(monkeypatch):
         adapter=_FakeAdapter(),
         prompt_builder=_FakePromptBuilder(),
         provider=provider,
-        config=_LifespanConfig(),
-        cache_calculator=CacheCalculator(),
+        config=_FakeConfig(),
     )
+    suspend_calls = 0
 
     async def _suspend(source, snapshot, queue_key):
-        return [], "resume", None
+        nonlocal suspend_calls
+        suspend_calls += 1
+        if suspend_calls > 1:
+            return [], None  # 第 2 次挂起静默超时 → 会话结束
+        return [], "resume"
 
-    monkeypatch.setattr(orch, "_suspend_group_chat", _suspend)
+    monkeypatch.setattr(orch, "_suspend_private_chat", _suspend)
     event = orch.start_reply(
-        message=_make_group_message(),
+        message=_make_private_message(),
         queue=MessageQueue(),
-        queue_key="888888",
+        queue_key="123456",
         decision=_make_decision(),
     )
     assert event is not None
     await _wait_until_idle(orch)
 
-    # 基础寿命 1 耗尽后直接结束，不再调用挂起；每条回复后仍会再拉一次模型收束
-    assert len(provider.calls) == 2, provider.calls
+    assert suspend_calls == 2
+    assert len(provider.calls) == 4, provider.calls
+    assert event.state.name == "COMPLETED"
     await orch.shutdown()
 
 
@@ -2316,7 +2317,6 @@ async def test_native_vision_tool_images_and_live_fallback(monkeypatch, degrade)
 
     no_suspend = AsyncMock(return_value=([], None))
     monkeypatch.setattr(orch, "_suspend_private_chat", no_suspend)
-    monkeypatch.setattr(orch, "_get_private_chat_max_tokens", lambda: 7000)
     event = orch.start_reply(
         message=_make_private_message(), queue=MessageQueue(),
         queue_key="123456", decision=_make_decision(),
@@ -2344,7 +2344,8 @@ async def test_native_vision_tool_images_and_live_fallback(monkeypatch, degrade)
     assert all(encoded not in messages[i]["content"] for i in tool_positions)
     assert all("data:image/" not in messages[i]["content"] for i in tool_positions)
     if not degrade:
-        no_suspend.assert_not_awaited()  # image appendix counts toward context lifetime
+        # 旧的私聊 token 预算已移除；正常回复结束后统一进入挂起等待新消息。
+        no_suspend.assert_awaited_once()
     if degrade:
         restored = {t["function"]["name"] for t in provider.calls[2][1]}
         assert "image_parse__parse_image" in restored
@@ -2513,7 +2514,6 @@ class _NudgeConfig(_FakeConfig):
 
 
 class _GroupNudgeChat(_NudgeChat):
-    group_chat_reply_lifespan = 2
     group_agent_silent_timeout_seconds = 120.0
 
 
@@ -2565,8 +2565,13 @@ async def _run_agent_pipeline(
     queue_key: str = "123456",
     suspend_attr: str = "_suspend_private_chat",
     suspend_result=None,
+    suspend_results=None,
 ):
-    """跑一次 agent 管线(默认私聊),返回 (orch, event, stages)。"""
+    """跑一次 agent 管线(默认私聊),返回 (orch, event, stages)。
+
+    ``suspend_result`` 是每次挂起都返回的固定值；``suspend_results`` 是按次序依次
+    返回的挂起结果列表（用完后重复最后一个），用于「挂起 N 次后静默超时」的场景。
+    """
     if suspend_result is None:
         suspend_result = ([], None)
     orch = _make_orchestrator(
@@ -2574,7 +2579,15 @@ async def _run_agent_pipeline(
     )
     queue = MessageQueue()
     queue.push(queue_key, _make_private_message(message_id=1, text="帮我做点事"))
-    monkeypatch.setattr(orch, suspend_attr, AsyncMock(return_value=suspend_result))
+    if suspend_results:
+        remaining = list(suspend_results)
+
+        async def _suspend(*_args, **_kwargs):
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        monkeypatch.setattr(orch, suspend_attr, _suspend)
+    else:
+        monkeypatch.setattr(orch, suspend_attr, AsyncMock(return_value=suspend_result))
     stages: list[tuple[str, dict]] = []
     original = orch._record_debug
 
@@ -2743,20 +2756,21 @@ def test_should_nudge_respects_reply_sent_limits_and_threshold():
     """提醒判定的三条硬约束:已回复不提醒、未达阈值不提醒、达到上限不提醒。"""
     orch = _make_orchestrator(config=_NudgeConfig())
 
+    far_deadline = float("inf")  # 只看轮次约束，时间触发不参与本用例
     assert (
-        orch._should_nudge(reply_sent=True, rounds=99, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=True, rounds=99, next_at=5, emitted=0, deadline=far_deadline)
         is False
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=4, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=4, next_at=5, emitted=0, deadline=far_deadline)
         is False
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=5, next_at=5, emitted=0, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=5, next_at=5, emitted=0, deadline=far_deadline)
         is True
     )
     assert (
-        orch._should_nudge(reply_sent=False, rounds=99, next_at=5, emitted=3, deadline=0.0)
+        orch._should_nudge(reply_sent=False, rounds=99, next_at=5, emitted=3, deadline=far_deadline)
         is False
     )
 
@@ -2801,11 +2815,12 @@ async def test_reply_sent_clears_nudge_counter(monkeypatch):
     assert event.state.name == "COMPLETED"
 
 
-# ── 时间块分级注入 ──
+# ── 时间上下文（DSH time-context 语义） ──
 
 
 async def test_time_block_full_then_short_within_activation(monkeypatch):
-    """同一激活内:第一次完整时间块,后续只注入 YYYY-MM-DD HH:MM:SS 短时间戳。"""
+    """首次模型调用注入完整时间上下文（ISO 时刻 + 时区说明 + 经过时长），
+    刷新间隔内后续调用只注入 YYYY-MM-DD HH:MM:SS 短时间戳。"""
     provider = _ScriptedProvider(
         [
             {"content": "", "tool_calls": [_poke_call("p0")]},
@@ -2826,6 +2841,21 @@ async def test_time_block_full_then_short_within_activation(monkeypatch):
         [True, False, False],
         [True, False, False, False],
     ]
+    # 首次注入：回合/步序号 + ISO 时刻（带偏移与 IANA 时区名）+ 时区说明 + 经过时长
+    first = blocks[0][0]
+    assert "Time sampled while preparing turn 1, step 1: " in first
+    assert re.search(
+        r"Time sampled while preparing turn 1, step 1: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+        r"[+-]\d{2}:\d{2}\[[A-Za-z_]+/[A-Za-z_]+\]",
+        first,
+    ), first
+    assert (
+        f"Local time zone for this conversation: {LOCAL_IANA_ZONE}. "
+        "Interpret otherwise-unqualified dates and times in this zone." in first
+    ), first
+    assert "Elapsed since the preceding model-visible message: 0s." in first, first
+    # 保留中文语义（农历 / 星期）
+    assert "现在的时间是" in first and "农历日期是" in first
     short = blocks[1][1]
     assert re.fullmatch(
         r"<当前时间>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}</当前时间>", short
@@ -2838,7 +2868,7 @@ async def test_time_block_full_then_short_within_activation(monkeypatch):
 
 
 async def test_time_block_full_not_reinjected_after_resume(monkeypatch):
-    """同一长期会话挂起恢复后不再重新注入完整时间块，始终用短时间戳。"""
+    """同一长期管线的后续回合（挂起恢复后）不重复注入完整时间上下文。"""
     provider = _ScriptedProvider(
         [
             {"content": "", "tool_calls": [_poke_call("p0")]},
@@ -2857,15 +2887,18 @@ async def test_time_block_full_not_reinjected_after_resume(monkeypatch):
         message=_make_group_message(),
         queue_key="888888",
         suspend_attr="_suspend_group_chat",
-        suspend_result=([], "resume", None),
+        suspend_results=[([], "resume", None), ([], None, None)],
     )
 
     assert len(provider.calls) == 5
     blocks = [_time_block_texts(messages) for messages, _tools in provider.calls]
     assert [len(block) for block in blocks] == [1, 2, 3, 4, 5]
+    # 完整时间上下文只在首次模型调用出现（节流基于上次注入时间，跨回合保持）
     assert [_uses_full_time_block(block[-1]) for block in blocks] == [
         True, False, False, False, False
     ]
+    # 整条管线只产生过一条完整时间上下文（历史里逐次累积可见，也只有一条）
+    assert sum(1 for text in blocks[-1] if _uses_full_time_block(text)) == 1
     assert event.state.name == "COMPLETED"
 
 
@@ -2974,31 +3007,32 @@ def test_render_tool_package_index_lists_tools_directly():
     assert _render_tool_package_index(None) == ""
 
 
-async def test_private_history_compact_uses_dsh_checkpoint():
-    """私聊超限压缩使用 DSH 检查点，而不是直接结束会话。"""
+async def test_context_limit_compact_uses_shared_checkpoint():
+    """上下文达到模型窗口 80% 时执行共享压缩检查点（不再有私聊 token 预算）。"""
     provider = _ScriptedProvider(
         [{"content": "## Primary Request and Intent\n- 用户想继续聊天\n\n## Critical Context\n- 保留偏好：喜欢猫"}]
     )
     orch = _make_orchestrator(provider=provider)
+    provider.context_window = 7000  # 初始占用超过 80%，压缩后回落到 60% 以下
     messages = [{"role": "system", "content": "system"}]
     for index in range(30):
         messages.append(
-            {"role": "user" if index % 2 == 0 else "assistant", "content": f"m{index}"}
+            {
+                "role": "user" if index % 2 == 0 else "assistant",
+                "content": f"m{index} " + "x" * 120,
+            }
         )
     event = SimpleNamespace(
         event_id="evt",
         conversation_ref=SimpleNamespace(kind="private", id="123456"),
     )
-    recorded: list[str] = []
-    orch._record_debug = lambda stage, event, **kw: recorded.append(stage)  # type: ignore[method-assign]
-    compacted = await orch._compact_private_history(
-        messages, event=event, queue_key="123456"
+    action = await orch._apply_context_limit(
+        event, messages, queue_key="123456", stage="test"
     )
-    assert compacted is True
+    assert action in ("summarized", "reasoning_dropped", "full_summary")
     assert any(
         "<compacted-summary>" in str(item.get("content") or "") for item in messages
     )
-    assert "private_context_compacted" in recorded
     await orch.shutdown()
 
 
@@ -3240,10 +3274,15 @@ async def test_prev_no_tool_reminder_injected_after_cancelled_activation(monkeyp
     assert third.state.name == "COMPLETED"
     assert len(provider.calls) >= 5
     third_messages = provider.calls[4][0]
-    assert all(
-        "上一次只输出了正文" not in str(m.get("content") or "")
-        for m in third_messages
-        if isinstance(m, dict)
+    # 历史归 Agno session：上一轮的跨轮提醒会作为历史回放（那是真实说过的话），
+    # 但不得在第三次激活里被**重新注入**——出现次数必须仍为 1。
+    assert (
+        sum(
+            1
+            for m in third_messages
+            if isinstance(m, dict) and "上一次只输出了正文" in str(m.get("content") or "")
+        )
+        == 1
     )
     await orch.shutdown()
 

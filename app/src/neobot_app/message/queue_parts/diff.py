@@ -189,7 +189,14 @@ class _QueueDiffMixin:
         context_entries: Optional[List[QueueEntry]] = None,
         separator_after_index: int | None = None,
         all_new_message: str | None = None,
+        verbose_tools: bool = False,
     ) -> str:
+        """条目列表 → 纯文本。
+
+        ``verbose_tools=True`` 只给**历史总结**用（``agent_prompt._history_transcript``）：
+        工具调用条目与带工具元数据的 self-sent 消息都展开完整参数/结果/思考，让即将
+        被压掉的老消息把细节带进总结。
+        """
         sender_labels, sender_labels_by_user = self._build_sender_labels(context_entries or entries)
         lines: list[str] = []
         all_are_new = separator_after_index is None and all_new_message is not None
@@ -213,6 +220,7 @@ class _QueueDiffMixin:
                 line = self._entry_to_text(
                     entry, sender_labels=sender_labels,
                     wrap_at_mention=False,
+                    verbose_tools=verbose_tools,
                 )
             if line:
                 lines.append(line)
@@ -227,17 +235,26 @@ class _QueueDiffMixin:
         sender_labels: Optional[Dict[int, str]] = None,
         sender_labels_by_user: Optional[Dict[str, str]] = None,
         wrap_at_mention: bool = False,
+        verbose_tools: bool = False,
     ) -> str:
         if entry.kind == QueueEntryType.TIMESTAMP:
             return self._format_timestamp(entry.occurred_at)
         if entry.kind == QueueEntryType.MESSAGE and entry.message is not None:
-            return self._message_to_text(
+            line = self._message_to_text(
                 entry.message,
                 sender_labels=sender_labels,
                 sender_labels_by_user=sender_labels_by_user,
                 replied_messages=entry.replied_messages,
                 wrap_at_mention=wrap_at_mention,
             )
+            # 带工具元数据的自身发言（send_reply / speak / 一键发送…）：聊天管线的
+            # 默认文本只留正文；总结 transcript 要把这次调用的参数/结果/思考一起带上，
+            # 否则「Bot 为什么这么发」在总结里无从还原。
+            if verbose_tools and entry.tool_call is not None:
+                detail = self._tool_call_to_text(entry.tool_call, verbose=True)
+                if detail:
+                    line = f"{line}\n{detail}" if line else detail
+            return line
         if entry.kind == QueueEntryType.RECALL and entry.notice is not None:
             return self._recall_to_text(
                 entry.notice,
@@ -252,5 +269,5 @@ class _QueueDiffMixin:
         if entry.kind == QueueEntryType.NOTIFICATION and entry.notification is not None:
             return self._notification_to_text(entry.notification)
         if entry.kind == QueueEntryType.TOOL_CALL and entry.tool_call is not None:
-            return self._tool_call_to_text(entry.tool_call)
+            return self._tool_call_to_text(entry.tool_call, verbose=verbose_tools)
         return ""

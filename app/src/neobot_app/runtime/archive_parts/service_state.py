@@ -55,8 +55,8 @@ class ServiceStateMixin:
         self._standby_service = standby_service
         fav_cfg = getattr(getattr(getattr(config, "agent", None), "memory", None), "favorability", None)
         self._favorability_max_change: int = int(getattr(fav_cfg, "max_change_per_summary", 5) or 5)
-        self._favorability_min: int = int(getattr(fav_cfg, "min_value", -1000) or -1000)
-        self._favorability_max: int = int(getattr(fav_cfg, "max_value", 1000) or 1000)
+        self._favorability_min: int = -1000
+        self._favorability_max: int = 1000
         trigger_cfg = getattr(getattr(getattr(config, "agent", None), "memory", None), "trigger", None)
         snippet = getattr(trigger_cfg, "prompt_snippet_chars", DEFAULT_PROMPT_SNIPPET_CHARS)
         try:

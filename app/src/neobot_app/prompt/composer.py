@@ -1,7 +1,11 @@
-"""提示词组合器：按注册表把块拼成 system 文本 / 上下文消息 / 运行时注入块。
+"""提示词组合器：按注册表把块拼成 system 文本 / 尾部上下文 / 运行时注入块。
 
 组合器是**唯一**知道「块该放哪、按什么顺序、为什么跳过」的地方；builder 只负责
 收集占位符取值，orchestrator 只负责驱动时机。
+
+顺序契约（前缀缓存只追加）：``system`` → 聊天记录 → ``build_context`` 快照 →
+``build_tail_messages`` 动态块 → ``inject`` 的运行时块（TIME 是最后一条）。
+system 里只允许出现跨轮逐字节稳定的内容。
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ class SystemPrompt:
 
 @dataclass(frozen=True)
 class ContextBuild:
-    """一次上下文 user 块构建的结果。"""
+    """一次尾部上下文 user 块构建的结果。"""
 
     messages: tuple[dict[str, str], ...] = ()
     rendered: tuple[str, ...] = ()
@@ -195,6 +199,8 @@ class PromptComposer:
                 # per_round 块由回复编排器（_append_round_blocks）用本轮
                 # features/dynamic 追加；基础构建既不该渲染它们，也不该把
                 # “缺少 agent_mode/dynamic”记成跳过——那是日志假阳性。
+                # 每轮会变的块已经移到 Stage.TAIL_DATA（聊天记录之后），
+                # 留在这里的只有跨轮逐字节稳定的块（原生视觉 / 官方通道说明）。
                 continue
             reason = self.block_skip_reason(block, ctx)
             if reason:
@@ -225,10 +231,15 @@ class PromptComposer:
             blocks=[{"id": block_id, "reason": reason} for block_id, reason in skipped],
         )
 
-    # ── 上下文 user 块 ──
+    # ── 尾部上下文 user 块 ──
 
     def build_context(self, ctx: PromptContext, system: SystemPrompt | None = None) -> ContextBuild:
-        """渲染 CONTEXT 阶段块；system 已消费的**去重键**自动置空。"""
+        """渲染 CONTEXT 阶段块（尾部上下文快照）；system 已消费的**去重键**自动置空。
+
+        调用方在**管线重建**时取一次快照，并把它追加在聊天记录**之后**：这样群
+        档案 / 群友信息 / 印象的更新不会改动历史区间的前缀（旧的 system + 历史
+        逐字节不变），缓存命中的部分只受尾部影响。
+        """
         if system is not None and system.consumed:
             dedupe_keys = _DEDUPE_KEYS_BY_SCOPE.get(ctx.scope, frozenset())
             blanked = system.consumed & dedupe_keys
@@ -260,6 +271,27 @@ class PromptComposer:
     def build_context_messages(self, ctx: PromptContext, system: SystemPrompt | None = None) -> list[dict[str, str]]:
         """``build_context`` 的便捷形式，只要消息列表。"""
         return list(self.build_context(ctx, system).messages)
+
+    # ── 尾部动态块（每轮/每次激活变化） ──
+
+    def build_tail_messages(self, ctx: PromptContext) -> list[dict[str, str]]:
+        """渲染 TAIL_DATA 阶段块，返回追加在聊天记录之后的 user 消息。
+
+        这些块（@ 提示 / 技能索引 / 可加载工具包 / 本轮命中技能 / 允许工具）
+        每轮都可能变，因此**不能**进 system（system 是消息序列第 0 条，变一个
+        字节整条请求的前缀缓存就没了）。它们由编排器在管线重建时渲染一次，
+        追加在聊天记录之后；旧前缀因此保持逐字节不变。
+        """
+        messages: list[dict[str, str]] = []
+        for block in blocks_for(Stage.TAIL_DATA, ctx.scope):
+            reason = self.block_skip_reason(block, ctx)
+            if reason:
+                continue
+            part = self.render_block(block, ctx)
+            if not part:
+                continue
+            messages.append({"role": "user", "content": part})
+        return messages
 
     # ── 运行时注入（RUNTIME_DATA / REMINDER / TIME） ──
 

@@ -11,7 +11,6 @@ from neobot_app.reply.sender import ReplySender
 
 if TYPE_CHECKING:
     from neobot_adapter import OneBotAdapter
-    from neobot_app.cache import CacheCalculator
     from neobot_app.config.schemas.bot import BotConfig
     from neobot_app.core.file_server import FileServer
     from neobot_app.emoji.service import EmojiService
@@ -36,6 +35,7 @@ from neobot_app.reply.orchestrator_parts.agent_toolset import AgentToolsetMixin
 from neobot_app.reply.orchestrator_parts.agent_handlers import AgentHandlersMixin
 from neobot_app.reply.orchestrator_parts.agent_model_call import AgentModelCallMixin
 from neobot_app.reply.orchestrator_parts.agent_tool_exec import AgentToolExecMixin
+from neobot_app.reply.orchestrator_parts.agent_agno_turn import AgentAgnoTurnMixin
 from neobot_app.reply.orchestrator_parts.agent_pipeline import AgentPipelineMixin
 from neobot_app.reply.orchestrator_parts.settings import SettingsMixin
 from neobot_app.reply.orchestrator_parts.observability import ObservabilityMixin
@@ -89,7 +89,7 @@ from neobot_app.reply.orchestrator_parts.tool_text import (
 )
 
 
-class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutdownMixin, ModesMixin, AgentLoopMixin, AgentPromptMixin, AgentToolsetMixin, AgentHandlersMixin, AgentModelCallMixin, AgentToolExecMixin, AgentPipelineMixin, SettingsMixin, ObservabilityMixin, PromptBlocksMixin, PromptBuildMixin, PromptContextMixin, ToolResultsMixin, EmptyTurnMixin, SendingMixin, QueueEntriesMixin, GenerateMixin, SuspendPrivateMixin, SuspendGroupMixin):
+class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutdownMixin, ModesMixin, AgentLoopMixin, AgentPromptMixin, AgentToolsetMixin, AgentHandlersMixin, AgentModelCallMixin, AgentToolExecMixin, AgentAgnoTurnMixin, AgentPipelineMixin, SettingsMixin, ObservabilityMixin, PromptBlocksMixin, PromptBuildMixin, PromptContextMixin, ToolResultsMixin, EmptyTurnMixin, SendingMixin, QueueEntriesMixin, GenerateMixin, SuspendPrivateMixin, SuspendGroupMixin):
     def __init__(
         self,
         *,
@@ -121,12 +121,12 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         skills_registry: Any = None,
         prompt_store: PromptStore | None = None,
         flow_registry: Any = None,
-        cache_calculator: CacheCalculator | None = None,
         credential_manager: Any = None,
         config_update_callback: Any = None,
         sleep_service: Any = None,
         standby_service: Any = None,
         bot_profile: Any = None,
+        tool_approval_handler: Any = None,
     ) -> None:
         self._adapter = adapter
         self._sleep_service = sleep_service
@@ -135,7 +135,6 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         self._prompt_store = prompt_store
         #: 聊天流快照登记处（面板只读视图）；None 时全部记录调用直接跳过
         self._flow_registry = flow_registry
-        self._cache_calculator = cache_calculator
         self._provider = provider
         self._group_queue = group_message_queue
         self._friend_queue = friend_message_queue
@@ -161,6 +160,8 @@ class ReplyOrchestrator(LifecycleHooksMixin, LifecycleStartMixin, LifecycleShutd
         self._markdown_skills = skills_registry
         self._balance_checker = balance_checker
         self._runtime_events = runtime_events
+        #: 需要人工确认的工具回调：async (name, args) -> bool；None 时一律拒绝
+        self._tool_approval_handler = tool_approval_handler
         self._file_server = file_server
         self._credential_manager = credential_manager
         self._config_update_callback = config_update_callback

@@ -1,115 +1,11 @@
-"""调试记录、上下文落盘、聊天流快照与缓存续用判定。"""
+"""调试记录、上下文落盘与聊天流快照。"""
 from __future__ import annotations
 
-from typing import Any, TYPE_CHECKING
 from neobot_contracts.ports.runtime_event import RuntimeEnvelope
 from neobot_app.reply.event import ReplyEvent
 from ._runtime import asyncio
-if TYPE_CHECKING:
-    from neobot_app.message.queue import MessageQueue
 
 class ObservabilityMixin:
-    def _provider_cache_key(self) -> str:
-        if self._provider is not None:
-            model = getattr(self._provider, "model", None)
-            if model:
-                return str(model)
-        return "chat"
-    def _record_cache_request(self, messages: list[dict], response: dict) -> None:
-        """记录一次聊天管线模型调用(构建缓存前缀单元)。
-
-        仅聊天管线接入;记忆总结/子Agent/非聊天模型不调用本方法。
-        成本管线关闭时不启用,不占用性能。
-        """
-        if not self._cost_pipeline_enabled():
-            return
-        calculator = self._cache_calculator
-        if calculator is None:
-            return
-        try:
-            from neobot_app.cache import serialize_messages, serialize_response_text
-
-            calculator.record(
-                self._provider_cache_key(),
-                serialize_messages(messages),
-                serialize_response_text(response),
-            )
-        except Exception:
-            self._logger.debug(
-                "缓存计算记录失败(忽略)", exc_info=True,
-            )
-    def _cache_continue_cheaper_than_restart(
-        self,
-        messages: list[dict],
-        system_prompt: str = "",
-        queue: MessageQueue | None = None,
-        queue_key: str = "",
-        numbering: Any = None,
-        bot_account: int = 0,
-    ) -> bool:
-        """成本续用决策:计算缓存命中后的继续成本是否低于重启管线的输入成本。
-
-        bot_account 是本次事件的机器人 QQ 号（双通道下每通道不同），由调用方传入；
-        未传时回退提供者的主账号（旧单通道行为）。
-
-        - 继续成本:当前消息列表按缓存命中计价(命中前缀部分按 1/差价)
-        - 重启成本:重新构建的 [system + 角色消息] 全量输入按未命中计价
-          (即"重启一个聊天管线的输入成本")
-        - 存在有效命中时继续更便宜才续用
-        """
-        if not self._cost_pipeline_enabled():
-            return False
-        # The character-prefix calculator collapses multimodal blocks to one
-        # placeholder. Do not extend a pipeline based on that false cost saving.
-        if any(
-            isinstance(message.get("content"), list) and any(
-                isinstance(part, dict) and part.get("type") in {"image_url", "image", "file"}
-                for part in message["content"]
-            )
-            for message in messages
-        ):
-            return False
-        calculator = self._cache_calculator
-        if calculator is None:
-            return False
-        try:
-            from neobot_app.cache import serialize_messages
-
-            continue_text = serialize_messages(messages)
-            if not continue_text:
-                return False
-            continue_estimate = calculator.estimate_cost(
-                self._provider_cache_key(), continue_text
-            )
-            # 前置:必须存在有效缓存命中(否则"继续更便宜"无从谈起,
-            # 纯长度比较会受消息渲染差异干扰)
-            if not continue_estimate.cheaper_than_full_miss():
-                return False
-            continue_cost = continue_estimate.cost
-
-            # 重启管线的输入:system + 从队列重新构建的角色消息
-            restart_text = continue_text
-            if system_prompt and queue is not None and queue_key:
-                from neobot_app.prompt.role_messages import build_role_messages
-
-                fresh_roles = build_role_messages(
-                    queue,
-                    queue_key,
-                    numbering=numbering,
-                    bot_account=bot_account or self._get_bot_account(),
-                    include_boundary_markers=self._show_boundary_markers(),
-                    prompt_store=getattr(self, "_prompt_store", None),
-                    include_image_markers=self._native_vision_active(),
-                )
-                restart_text = serialize_messages(
-                    [{"role": "system", "content": system_prompt}] + fresh_roles
-                )
-            if not restart_text:
-                return False
-            restart_cost = float(len(restart_text))
-            return continue_cost < restart_cost
-        except Exception:
-            return False
     def _flow_key(self, event: ReplyEvent, queue_key: str) -> str:
         ref = event.conversation_ref
         kind = getattr(ref, "kind", "") if ref is not None else ""

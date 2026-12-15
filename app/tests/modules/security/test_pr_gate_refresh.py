@@ -189,8 +189,8 @@ def test_write_denial_remains_a_failure():
 
 
 def test_relay_has_no_write_token_or_pr_checkout():
-    relay_text = (ROOT / REFRESH.RELAY_PATH).read_text()
-    privileged_text = (ROOT / ".github/workflows/pr-gates-refresh.yml").read_text()
+    relay_text = (ROOT / REFRESH.RELAY_PATH).read_text(encoding="utf-8")
+    privileged_text = (ROOT / ".github/workflows/pr-gates-refresh.yml").read_text(encoding="utf-8")
     relay = yaml.load(relay_text, Loader=yaml.BaseLoader)
     privileged = yaml.load(privileged_text, Loader=yaml.BaseLoader)
     assert relay["permissions"] == {}

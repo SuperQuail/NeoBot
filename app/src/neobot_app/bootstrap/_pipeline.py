@@ -258,7 +258,6 @@ def build_reply_orchestrator(
     skills_registry: Any = None,
     prompt_store: Any = None,
     flow_registry: Any = None,
-    cache_calculator: Any = None,
     credential_manager: Any = None,
     config_update_callback: Any = None,
     sleep_service: Any = None,
@@ -297,13 +296,28 @@ def build_reply_orchestrator(
         skills_registry=skills_registry,
         prompt_store=prompt_store,
         flow_registry=flow_registry,
-        cache_calculator=cache_calculator,
         credential_manager=credential_manager,
         config_update_callback=config_update_callback,
         sleep_service=sleep_service,
         standby_service=standby_service,
         bot_profile=bot_profile,
     )
+
+
+def _configure_agno_sessions() -> None:
+    """固定回复管线的 Agno 会话库位置（历史归 Agno session，默认 DATA_DIR/agno）。
+
+    路径/开关在装配期确定一次：会话库是进程级的，软重启后同一会话要继续接着上一段
+    对话，不能每次装配换一个库。关闭持久化（``NEOBOT_AGNO_SESSIONS=0``）时老行为回归：
+    编排器每轮全量注入消息，Agno 不持有历史。
+    """
+    from neobot_app.reply.agno_adapter.session import configure_session_store
+
+    store = configure_session_store()
+    if store.enabled:
+        logger.info(f"Agno 会话历史落盘：{store.path}")
+    else:
+        logger.info("Agno 会话持久化已关闭（NEOBOT_AGNO_SESSIONS）：历史由编排器每轮全量注入")
 
 
 def build_pipelines_and_app(
@@ -390,6 +404,10 @@ def build_pipelines_and_app(
     from neobot_app.bot_accounts import bind_bot_accounts
 
     bind_bot_accounts(config=config, detector=bot_detector)
+    # Agno 会话历史落盘位置：默认 <DATA_DIR>/agno/sessions.db，可用
+    # NEOBOT_AGNO_SESSIONS / NEOBOT_AGNO_SESSION_DB 关闭或改路径（见 agno_adapter/session.py）。
+    # 库表按需建，装配期只固定路径与开关。
+    _configure_agno_sessions()
     lifecycle_handler = LifecycleHandler(
         logger=logger_factory.get_logger("app.lifecycle"),
         on_connect=getattr(bot_detector, "resolve_identity", None),

@@ -42,8 +42,6 @@ RULES: tuple[HotReloadRule, ...] = (
     HotReloadRule("bot.account", True, "连接后重新解析身份，并同步消息队列的 bot_account"),
     HotReloadRule("bot.official_mode", True, "身份解析时按新设置重新判定通道；未连接不判定"),
     HotReloadRule("chat.key_word", False, "关键词规则在启动时构建快照（KeywordReactionBuilder）"),
-    HotReloadRule("chat.cache_retention_seconds", False, "缓存计算器参数在启动时读取"),
-    HotReloadRule("chat.cache_hit_price_difference", False, "缓存计算器参数在启动时读取"),
     HotReloadRule("chat.enable_balance_check", False, "余额检查器在启动时构建"),
     HotReloadRule("chat.balance_threshold", False, "余额检查器在启动时构建"),
     HotReloadRule("chat.balance_check_cooldown_seconds", False, "余额检查器在启动时构建"),

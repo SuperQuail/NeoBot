@@ -321,7 +321,7 @@ async def test_group_prompt_uses_event_bot_account_override():
     prompt = await _builder(account=111).build_group_chat_prompt(123, _EmptyQueue(), bot_account=777)
 
     assert "你的QQ号是777" in prompt
-    assert "机器人QQ:777" in prompt
+    # 群管理状态等易变内容已移出 system（改为尾部上下文），system 只保留稳定内容
 
 
 async def test_friend_prompt_falls_back_to_config_account():

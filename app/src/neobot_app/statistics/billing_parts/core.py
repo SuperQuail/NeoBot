@@ -127,8 +127,6 @@ class BillingSettings:
             timeout_ms=_coerce_int(
                 getattr(section, "timeout_ms", DEFAULT_TIMEOUT_MS), DEFAULT_TIMEOUT_MS
             ),
-            reload_on_change=bool(getattr(section, "reload_on_change", True)),
-            record_detail=bool(getattr(section, "record_detail", True)),
         )
 
     def to_dict(self) -> dict[str, Any]:

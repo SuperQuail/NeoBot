@@ -13,6 +13,9 @@ from neobot_app.willing.models import WillingDecision
 from .helpers import _message_has_images
 
 
+_POST_REPLY_TIMEOUT_SECONDS = 60.0
+
+
 class _PipelineWillingMixin:
     async def _handle_sleeping_message(
         self,
@@ -163,11 +166,7 @@ class _PipelineWillingMixin:
         if not pending:
             return
 
-        timeout = 60.0
-        if self._config is not None:
-            val = getattr(self._config.chat, "post_reply_message_timeout_seconds", None)
-            if isinstance(val, (int, float)) and val >= 0:
-                timeout = float(val)
+        timeout = _POST_REPLY_TIMEOUT_SECONDS
 
         self._logger.debug(
             "处理回复期间积压的消息",

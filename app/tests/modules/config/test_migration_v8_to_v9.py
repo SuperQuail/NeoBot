@@ -308,20 +308,20 @@ def test_load_upgrades_handwritten_v8_config(monkeypatch, tmp_path) -> None:
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.4"
+    assert config.version == "0.11.8"
     definition = config.models.by_ref()["flash"]
     assert definition.reasoning_effort == "max"
-    # 旧键保留（provider 兼容，用户不丢设置）
-    assert definition.settings.deepseek_reasoning_effort == "max"
+    # 旧 settings 键已在 0.11.5 迁移里删除；用户设置只留在顶层
+    assert not hasattr(definition.settings, "deepseek_reasoning_effort")
     # 注册链也拿到顶层值（面板/请求体两侧同源）
     registered = get_model_registry().get("flash")
     assert registered.settings.reasoning_effort == "max"
     assert registered.settings.reasoning_effort_format == "openai"
 
     raw = cfg_path.read_text(encoding="utf-8")
-    assert 'version = "0.11.4"' in raw
+    assert 'version = "0.11.8"' in raw
     assert 'reasoning_effort = "max"' in raw
-    assert 'deepseek_reasoning_effort = "max"' in raw
+    assert "deepseek_reasoning_effort" not in raw
 
 
 def test_chain_from_v3_reaches_current_version(monkeypatch, tmp_path) -> None:
@@ -348,9 +348,9 @@ def test_chain_from_v3_reaches_current_version(monkeypatch, tmp_path) -> None:
 
     config = Config.load(cfg_path, BotConfig)
 
-    assert config.version == "0.11.4"
+    assert config.version == "0.11.8"
     assert not hasattr(config.chat, "group_prompt_template")
     # 0.6/0.7 两跳把旧内联模型搬进模型库、并把 deepseek-v4-pro 改名
     definition = config.models.by_ref()["deepseek-flash-max"]
     assert definition.reasoning_effort == "max"
-    assert definition.settings.deepseek_reasoning_effort == "max"
+    assert not hasattr(definition.settings, "deepseek_reasoning_effort")

@@ -607,6 +607,366 @@ def migrate_v113_to_v114(old: dict) -> dict:
     return new
 
 
+#: 已被 Magpie 托管淘汰、需要从模型条目 settings 里删除的旧键（spec(4) Part B 的其余部分）。
+#: 顺序即报错时的展示顺序，仅用于文档化；迁移一律无条件删除。
+_LEGACY_MODEL_SETTING_KEYS: tuple[str, ...] = (
+    "deepseek_thinking_mode",
+    "deepseek_reasoning_effort",
+    "deepseek_random_thinking_probability",
+    "enabled_params",
+    "extra_body",
+)
+
+
+@Config.migration(from_version="0.11.4", to_version="0.11.5")
+def migrate_v114_to_v115(old: dict) -> dict:
+    """迁移 0.11.4 -> 0.11.5：删除已被 Magpie 托管淘汰的模型思考 / 参数门禁配置。
+
+    两件事：
+
+    1. 旧 ``settings.deepseek_reasoning_effort`` 上次迁移（0.8->0.9）只是"搬到顶层、
+       旧键保留"，这次彻底删掉旧键 —— 所以删之前必须再搬一次，否则只升到 0.9/0.10
+       就再没升级的部署会丢掉推理强度。判据与 0.8->0.9 完全一致（复用
+       ``_LEGACY_EFFORT_TO_TOP_LEVEL`` / ``_thinking_is_disabled`` / provider 与
+       模型类型判断），只有**顶层留空**、DeepSeek 系、非生图 / TTS、且思考未关闭的
+       条目才补写顶层值；
+    2. 无条件删除 ``deepseek_thinking_mode`` / ``deepseek_reasoning_effort`` /
+       ``deepseek_random_thinking_probability`` / ``enabled_params`` / ``extra_body``
+       五个 settings 键：运行期配置 schema 已没有这些字段，留在文件里就是"配了却不
+       生效"，还会让面板整份保存时被当作未知配置项拦下。
+
+    其它字段（含 refresh 后 Magpie 侧写入的条目）一律原样保留。
+    """
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.5"
+
+    models = old.get("models")
+    if models is None:
+        return new
+    if not isinstance(models, dict):
+        # 形态不可识别：原样保留，迁移只负责能看懂的部分
+        new["models"] = models
+        return new
+
+    registry = models.get("registry")
+    if not isinstance(registry, list):
+        new["models"] = models
+        return new
+
+    migrated: list[Any] = []
+    for entry in registry:
+        if not isinstance(entry, dict):
+            migrated.append(entry)
+            continue
+        item = dict(entry)
+        settings = item.get("settings")
+        if not isinstance(settings, dict):
+            migrated.append(item)
+            continue
+
+        # (a) 先搬：上一步迁移保留的旧键是这次删除前唯一的推理强度来源
+        if (
+            not str(item.get("reasoning_effort") or "").strip()
+            and _is_deepseek_provider(item)
+            and not _is_image_or_tts(item)
+            and not _thinking_is_disabled(settings)
+        ):
+            legacy = str(settings.get("deepseek_reasoning_effort") or "").strip().casefold()
+            effort = _LEGACY_EFFORT_TO_TOP_LEVEL.get(legacy)
+            if effort is not None:
+                item["reasoning_effort"] = effort
+
+        # (b) 再删：这些键已无运行期读者
+        item["settings"] = {
+            name: value
+            for name, value in settings.items()
+            if name not in _LEGACY_MODEL_SETTING_KEYS
+        }
+        migrated.append(item)
+
+    # registry 之外的 models 字段（assignments / 其它自定义段）一律原样保留
+    new_models = {name: value for name, value in models.items() if name != "registry"}
+    new_models["registry"] = migrated
+    new["models"] = new_models
+    return new
+
+
+@Config.migration(from_version="0.11.5", to_version="0.11.6")
+def migrate_v115_to_v116(old: dict) -> dict:
+    """迁移 0.11.5 -> 0.11.6：清理对 Magpie 托管条目无意义的模型字段。
+
+    三件事（规则与面板保存共用 ``config/model_prune.py``，不各写一份）：
+
+    1. **只对 Magpie 条目**（``is_magpie_entry``：provider / ``@magpie`` 标记 / 回环
+       网关地址，任一成立）删除 ``use_system_proxy``（加载期已强制关闭，配了也不
+       生效）与 ``balance_query_hint``（上游 Key 在网关进程里，余额查询必然失败），
+       以及 ``billing_script`` 留空时的 ``billing_config``（没有脚本时纯噪音）。
+       原生供应商条目的这两个值时真开关，一律原样保留；
+    2. **所有条目**删除 ``pricing.billing_metric``：schema 已没有这个字段，全仓也没有
+       任何读者 —— 留在文件里会让面板整份保存被「未知配置项」拦下；
+    3. 被删的非空值写进 ``<数据目录>/config_backup/model_prune_0.11.6.json``（回滚
+       与审计用）。迁移幂等：再跑一次没有可删内容，就不写快照。
+
+    ``models`` / ``registry`` 形态不可识别、条目不是 dict 时原样保留（只做能看懂的
+    部分），与其它迁移一致。
+    """
+    from neobot_app.config.model_prune import prune_config, record_prune_snapshot
+
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.6"
+
+    models = old.get("models")
+    if not isinstance(models, dict) or not isinstance(models.get("registry"), list):
+        # 形态不可识别：原样保留（models 缺失 / 不是表 / registry 不是数组）
+        if models is not None:
+            new["models"] = models
+        return new
+
+    pruned, report = prune_config(old)
+    new["models"] = pruned["models"] if isinstance(pruned, dict) else models
+    if not report:
+        return new
+
+    snapshot = record_prune_snapshot("0.11.6", report)
+    try:
+        from neobot_app.utils.logger import get_module_logger
+
+        logger = get_module_logger("config_migration")
+        for item in report:
+            logger.info(
+                f"模型 {item['model_ref']} 删除对 Magpie 无意义的字段: "
+                f"{', '.join(sorted(item['removed']))}",
+                event="config.models.prune",
+                version="0.11.6",
+                model_ref=item["model_ref"],
+                removed=sorted(item["removed"]),
+                reason="magpie_managed",
+                backup=str(snapshot) if snapshot else "",
+            )
+    except Exception:  # pragma: no cover - 日志失败不该让迁移失败
+        pass
+    return new
+
+
+#: 管线寿命 / 历史总结改造后失效、本次一并从 [chat] 删除的配置键。
+#:
+#: - ``group_chat_reply_lifespan``：管线不再按回复次数销毁，只按挂起静默超时重建；
+#: - ``cost_pipeline_enabled`` / ``cost_pipeline_threshold``：成本续用决策（缓存命中后
+#:   续用管线）随「按次数销毁」一起废弃，两个键再无读者；
+#: - ``cache_retention_seconds`` / ``cache_hit_price_difference``：只喂给上面那套
+#:   成本续用判定的 CacheCalculator，计算器本身已随判定一起删除；
+#: - ``history_compaction_threshold_messages`` / ``history_compaction_ratio``：历史总结
+#:   改成「管线静默超时销毁时压掉最近 N 条之外的全部」，由
+#:   ``history_compaction_keep_messages``（默认 200）取代，阈值 + 比例这套切分法没有
+#:   读者了。
+_RETIRED_CHAT_KEYS_V117: tuple[str, ...] = (
+    "group_chat_reply_lifespan",
+    "cost_pipeline_enabled",
+    "cost_pipeline_threshold",
+    "cache_retention_seconds",
+    "cache_hit_price_difference",
+    "history_compaction_threshold_messages",
+    "history_compaction_ratio",
+    "private_chat_max_tokens",
+)
+
+
+def _record_retired_config_snapshot(
+    version: str, removed: dict[str, Any], *, section: str = "chat"
+) -> Any:
+    """把被删键的原值写成 ``config_backup/retired_config_<version>.json``（回滚用）。
+
+    写失败不影响迁移：快照只是可选的审计/回滚通道，真正的兜底是迁移前整份备份。
+    """
+    if not removed:
+        return None
+    try:
+        import json
+        import time
+
+        from neobot_app.config.model_prune import prune_backup_dir
+
+        target_dir = prune_backup_dir()
+        path = target_dir / f"retired_config_{version}.json"
+        payload = {
+            "version": version,
+            "section": section,
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "removed": removed,
+        }
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+            encoding="utf-8",
+        )
+        return path
+    except Exception:  # pragma: no cover - 环境异常时降级为「不留快照」
+        return None
+
+
+@Config.migration(from_version="0.11.6", to_version="0.11.7")
+def migrate_v116_to_v117(old: dict) -> dict:
+    """迁移 0.11.6 -> 0.11.7：删除管线寿命 / 历史总结改造后失效的 [chat] 配置键。
+
+    上一轮把「按回复次数销毁管线」换成了「一直挂起到静默超时」，历史总结也改成
+    「管线静默超时销毁时压掉最近 N 条之外的全部」，下面这些键因此再没有任何真实
+    读者（``runtime/cache`` 的 CacheCalculator 与成本续用判定一并删除）——留在
+    文件里就是「配了却不生效」，还会让面板整份保存被当作未知配置项拦下：
+
+    - ``group_chat_reply_lifespan``（管线寿命）
+    - ``cost_pipeline_enabled`` / ``cost_pipeline_threshold``（成本续用）
+    - ``cache_retention_seconds`` / ``cache_hit_price_difference``（缓存计算器参数）
+    - ``history_compaction_threshold_messages`` / ``history_compaction_ratio``
+      （旧的「阈值 + 压缩比例」切分，由 ``history_compaction_keep_messages`` 取代）
+
+    被删的非空值写进 ``<数据目录>/config_backup/retired_config_0.11.7.json``。
+    迁移幂等：再跑一次没有可删内容就不写快照；``[chat]`` 缺失或形态不可识别时
+    原样保留（只做能看懂的部分）。
+    """
+    new: dict[str, Any] = dict(old)
+    new["version"] = "0.11.7"
+
+    chat = old.get("chat")
+    if not isinstance(chat, dict):
+        # 形态不可识别（缺失 / 不是表）：原样保留，不做猜测
+        if chat is not None:
+            new["chat"] = chat
+        return new
+
+    removed = {name: chat[name] for name in _RETIRED_CHAT_KEYS_V117 if name in chat}
+    if not removed:
+        return new
+    new["chat"] = {
+        name: value for name, value in chat.items() if name not in removed
+    }
+    snapshot = _record_retired_config_snapshot("0.11.7", removed)
+    try:
+        from neobot_app.utils.logger import get_module_logger
+
+        get_module_logger("config_migration").info(
+            f"删除已失效的 chat 配置键: {', '.join(sorted(removed))}",
+            event="config.chat.prune",
+            version="0.11.7",
+            removed=sorted(removed),
+            backup=str(snapshot) if snapshot else "",
+        )
+    except Exception:  # pragma: no cover - 日志失败不该让迁移失败
+        pass
+    return new
+
+
+_RETIRED_KEYS_V118: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("chat",): (
+        "friend_description", "forward_message_display_threshold", "forward_message_max_nesting",
+        "tool_result_full_keep", "tool_result_summary_chars", "silent_nudge_first_rounds",
+        "silent_nudge_repeat_rounds", "silent_nudge_seconds", "silent_nudge_max",
+        "message_timestamp_interval_seconds", "archive_fetch_window", "emoji_random_candidate_count",
+        "emoji_favorite_limit", "emoji_page_size", "private_chat_warmup_history_count",
+        "private_chat_reply_delay_seconds", "private_chat_new_message_collect_seconds",
+        "post_reply_message_timeout_seconds", "wait_cooldown_seconds", "show_last_reply_markers",
+    ),
+    ("message",): ("max_length",),
+    ("willing",): ("observe_window",),
+    ("agent",): ("system", "file_operation"),
+    ("agent", "problem_solver"): (
+        "allow_sandbox_output", "reasoning_effort", "notification_retry_seconds", "max_retries",
+        "startup_grace_seconds", "max_tasks_per_pipeline", "max_tokens",
+    ),
+    ("agent", "self_healing"): (
+        "reasoning_effort", "traceback_threshold", "rate_threshold", "rate_window_seconds",
+        "min_interval_seconds", "buffer_size", "max_tokens", "sandbox_debug_dir",
+    ),
+    ("agent", "browser"): ("data_dir", "hold_max_minutes", "auto_close_idle_seconds"),
+    ("agent", "sandbox"): ("scan_interval_seconds", "temp_max_age_seconds", "temp_hold_max_minutes"),
+    ("agent", "tools"): (
+        "max_agent_iterations", "max_goal_rounds", "max_child_agents", "max_output_bytes",
+        "review_tools_enabled", "review_max_tool_calls", "review_cache_ttl_seconds",
+    ),
+    ("agent", "creator", "drawing"): (
+        "notification_retry_seconds", "max_retries", "startup_grace_seconds", "max_tasks_per_pipeline",
+    ),
+    ("agent", "creator", "emoji"): ("page_size",),
+    ("agent", "creator", "gallery"): ("page_size",),
+    ("agent", "vision_detect"): ("default_conf", "default_iou", "imgsz"),
+    ("agent", "memory", "archive"): ("auto_compact_chars",),
+    ("agent", "memory", "favorability"): ("min_value", "max_value"),
+    ("agent_model",): ("creator", "memory", "chat_interaction", "willingness", "scheduled_task"),
+    ("asr",): ("provider",),
+    ("avatars",): ("refresh_days", "fail_cooldown_seconds", "max_concurrent", "max_bytes", "keep_days"),
+    ("web_search",): (
+        "preview_pages_limit", "max_search_rounds", "variant_result_limit", "browser_timeout_seconds",
+        "engine_timeout_seconds", "deepseek_timeout_seconds", "deepseek_quota_cooldown_seconds",
+    ),
+    ("bilibili",): (
+        "live_interaction_at_only", "login_timeout_seconds", "max_replies_per_poll", "max_send_failures",
+        "reply_cooldown_seconds", "live_interaction_cooldown_seconds", "live_interaction_max_reply_chars",
+        "live_interaction_auto_look_interval_minutes", "live_interaction_summary_every",
+        "live_interaction_screenshot_replies",
+    ),
+    ("tts",): ("response_format", "stream", "output_dir"),
+    ("tts", "huoshan"): ("sample_rate", "uid"),
+    ("tts", "reference_voice"): ("custom_name",),
+    ("billing",): ("reload_on_change", "record_detail"),
+    ("prompt_optimizations",): (
+        "at_mention_reply", "gentle_language", "avoid_bot_chat", "complex_reply", "no_bluffing",
+        "no_game_topics", "cross_chat", "no_echo_images", "valuable_reply",
+    ),
+}
+
+_CHAT_ALIASES_V118 = {
+    "native_vision_default_image_count": "native_vision_total_image_threshold",
+    "group_Response_coefficient": "group_response_coefficient",
+}
+
+
+def clean_retired_config_v118(data: dict) -> bool:
+    """原地清理退役项，供迁移及携带旧键的现版配置共用。"""
+    removed: dict[str, Any] = {}
+    for path, keys in _RETIRED_KEYS_V118.items():
+        section = data
+        for name in path:
+            section = section.get(name)
+            if not isinstance(section, dict):
+                break
+        if isinstance(section, dict):
+            for key in keys:
+                if key in section:
+                    removed[".".join((*path, key))] = section.pop(key)
+
+    chat = data.get("chat")
+    if isinstance(chat, dict):
+        for old_key, key in _CHAT_ALIASES_V118.items():
+            if old_key in chat:
+                value = chat.pop(old_key)
+                removed[f"chat.{old_key}"] = value
+                chat.setdefault(key, value)
+
+    agent = data.get("agent")
+    if isinstance(agent, dict) and "onebot" in agent:
+        onebot = agent.pop("onebot")
+        removed["agent.onebot"] = onebot
+        if isinstance(onebot, dict):
+            review = {key: onebot[key] for key in ("auto_review", "review_timeout_seconds") if key in onebot}
+            if review:
+                tools = agent.setdefault("tools", {})
+                if isinstance(tools, dict):
+                    tools.update(review)
+
+    _record_retired_config_snapshot("0.11.8", removed, section="config")
+    return bool(removed)
+
+
+@Config.migration(from_version="0.11.7", to_version="0.11.8")
+def migrate_v117_to_v118(old: dict) -> dict:
+    """精简内部调参和死配置，合并 OneBot 审查设置并保存退役值快照。"""
+    from copy import deepcopy
+
+    new = deepcopy(old)
+    clean_retired_config_v118(new)
+    new["version"] = "0.11.8"
+    return new
+
+
 def ensure_legacy_adapter_mode(data: dict) -> None:
     """没有 version 字段的更老配置：按「老配置升级」语义补 onebot mode（就地修改）。"""
     adapter = data.get("adapter")

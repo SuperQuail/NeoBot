@@ -19,7 +19,6 @@ def _build_pipeline_services(state: _BuildState) -> None:
     adapter = state.adapter
     balance_checker = state.balance_checker
     bili_runtime = state.bili_runtime
-    cache_calculator = state.cache_calculator
     chat_flow_registry = state.chat_flow_registry
     config = state.config
     context_recorder = state.context_recorder
@@ -144,7 +143,6 @@ def _build_pipeline_services(state: _BuildState) -> None:
         skills_registry=markdown_skill_registry,
         prompt_store=prompt_store,
         flow_registry=chat_flow_registry,
-        cache_calculator=cache_calculator,
         credential_manager=credential_manager,
         config_update_callback=_make_chat_config_update_callback(config),
         sleep_service=sleep_service,

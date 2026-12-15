@@ -173,15 +173,6 @@ def test_image_body_uses_default_description_not_payload():
     assert formatters["image"]({"summary": "[动画表情]", "file": "image.png"}) == "[动画表情]"
 
 
-def test_character_cache_estimator_cannot_extend_image_pipeline():
-    orch = ReplyOrchestrator.__new__(ReplyOrchestrator)
-    orch._cost_pipeline_enabled = lambda: True
-    # Must return before using a calculator which only understands text prefixes.
-    assert not orch._cache_continue_cheaper_than_restart([
-        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "image"}}]},
-    ])
-
-
 def test_vision_context_is_run_local():
     first, second = [], []
     append_image_context(first, [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}])

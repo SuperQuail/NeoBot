@@ -12,6 +12,7 @@ from neobot_contracts.ports.logging import Logger, NullLogger
 from neobot_chat.schema.exceptions import ProviderError
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
 from neobot_chat.providers.vision import raise_if_image_unsupported
+from neobot_chat.reasoning_replay import REPLAY_NEVER
 
 _RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504})
 _MODEL_RETRYABLE_STATUSES = _RETRYABLE_HTTP_STATUSES | {429}
@@ -171,6 +172,11 @@ class Provider(Protocol):
     @property
     def native_vision(self) -> bool: ...
 
+    #: 历史思考（reasoning / thinking）的回放能力：``never`` / ``when_tools`` / ``always``。
+    #: 由 provider 自己声明，回放方（Agno 适配层）按它决定要不要把思考塞回请求体，
+    #: 见 :mod:`neobot_chat.reasoning_replay`。不声明即 ``never``。
+    reasoning_replay_policy: str
+
     #: 单次调用生效的输出 token 上限（None = 由服务端决定）。
     #: 上层用它判定「这一轮是不是被输出上限截断」，因此必须反映当前真正生效的
     #: 路由（原生视觉回退包装器要如实透传，不能只在自己身上找不到就算了）。
@@ -189,6 +195,10 @@ class Provider(Protocol):
 
 class BaseHTTPProvider:
     """HTTP Provider 基类：管理 httpx 客户端生命周期"""
+
+    #: 历史思考（reasoning / thinking）回放能力。默认 ``never``：不认 reasoning 输入
+    #: 字段的端点（OpenAI 系）硬塞会 400，必须由子类显式声明能力才回放。
+    reasoning_replay_policy: str = REPLAY_NEVER
 
     def __init__(
         self,

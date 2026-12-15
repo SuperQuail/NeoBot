@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/core/file_server.py
   - app/src/neobot_app/core/paths.py
   - app/src/neobot_app/image_pool.py
-verified_against: d525a5b
-verified_hash: 6ae8ca7959a5
+verified_against: 3e445558
+verified_hash: 27f8a894145e
 ---
 
 # 20 头像存储与文件服务

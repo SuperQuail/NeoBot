@@ -105,6 +105,7 @@ class _LongReplyToolsMixin:
             }
             if channel:
                 handler_kwargs["channel"] = channel
+            handler_kwargs.update(self._tool_call_id_kwargs())
             result = await self._send_long_reply(**handler_kwargs)
             from neobot_app.reply.sender import send_response_ok
 
@@ -115,7 +116,6 @@ class _LongReplyToolsMixin:
                     {"ok": False, "error": f"发送失败：{message or '未知错误'}"},
                     ensure_ascii=False,
                 )
-            self._ai_check_pending = False
         return json.dumps(
             {
                 "ok": True,

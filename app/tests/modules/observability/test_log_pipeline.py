@@ -90,7 +90,7 @@ async def test_all_outputs_share_redacted_fields_and_one_safe_exception(tmp_path
         logger.exception("工具执行失败", tool="render", args={"headers": {"Authorization": "secret123"}})
     assert await flush_log_sinks()
     console = capsys.readouterr()
-    content = (tmp_path / "neobot.log").read_text()
+    content = (tmp_path / "neobot.log").read_text(encoding="utf-8")
     for output in (console.out, content, str(captured), str(errors)):
         assert "secret123" not in output
         assert "RAW_LOCAL_VALUE_MUST_NOT_APPEAR" not in output
@@ -184,7 +184,7 @@ async def test_output_levels_are_independent(tmp_path, capsys):
     assert await flush_log_sinks()
     assert "模型请求详情" not in capsys.readouterr().out
     assert [item["message"] for item in captured] == ["回复完成"]
-    assert "模型请求详情" in (tmp_path / "neobot.log").read_text()
+    assert "模型请求详情" in (tmp_path / "neobot.log").read_text(encoding="utf-8")
 
 
 async def test_api_metric_is_independent_of_visible_log_level():
@@ -254,7 +254,7 @@ async def test_syntax_error_source_is_removed_from_every_output(tmp_path, capsys
     except SyntaxError:
         LoguruLoggerFactory().get_logger("modloader").exception("插件编译失败")
     assert await flush_log_sinks()
-    for output in (capsys.readouterr().out, (tmp_path / "neobot.log").read_text(), str(captured)):
+    for output in (capsys.readouterr().out, (tmp_path / "neobot.log").read_text(encoding="utf-8"), str(captured)):
         assert "PRIVATE_SOURCE_VALUE" not in output
         assert "SyntaxError" in output
         assert "plugin.py" in output
@@ -346,7 +346,7 @@ async def test_failing_runtime_subscriber_does_not_reenter_log_output(tmp_path):
     logger.info("original event")
     assert await flush_log_sinks()
     assert len(received) == 1
-    content = (tmp_path / "neobot.log").read_text()
+    content = (tmp_path / "neobot.log").read_text(encoding="utf-8")
     assert "original event" in content
     assert "subscriber unavailable" in content
 

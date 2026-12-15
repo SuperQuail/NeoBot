@@ -52,6 +52,25 @@ class _SendingMixin:
 
         resp = await self._adapter.send(conv_ref, segments)
         await self.record_usage(number)
+        from neobot_app.reply.sender import send_response_ok
+
+        if send_response_ok(resp):
+            # 直发表情包同样必须留痕：模型看不到「这张图已经发过」时最常见的行为
+            # 就是把同一张表情包连发多次（外发盲区审计 B.2 盲区 2）。
+            from neobot_app.message.history_recorder import SentAction, record_sent_action
+
+            record_sent_action(
+                SentAction(
+                    tool="sticker__send_sticker",
+                    conversation=conv_ref,
+                    action="send_sticker",
+                    target=f"{'群' if group_id else '私聊'} {group_id or user_id}",
+                    text=f"[表情包 #{number} {entry.file_name}]{(' ' + text) if text else ''}",
+                    arguments={"number": number, "group_id": group_id, "user_id": user_id},
+                    artifacts=(f"#{number}:{entry.file_name}",),
+                    origin="skill:sticker",
+                )
+            )
         return resp
 
     async def record_usage(self, number: int) -> None:

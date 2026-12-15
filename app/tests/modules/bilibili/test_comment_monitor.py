@@ -356,26 +356,24 @@ def test_default_poll_interval_is_1800() -> None:
 
 
 async def test_default_max_replies_per_poll_is_50() -> None:
-    client = FakeClient(
-        [feed_item(notification_id=i, oid=i, parent=i) for i in range(1, 61)]
-    )
+    """默认单轮最多回 50 条，剩余进 pending；from_config 走同一默认值。"""
+
+    def build() -> FakeClient:
+        return FakeClient(
+            [feed_item(notification_id=i, oid=i, parent=i) for i in range(1, 61)]
+        )
+
+    client = build()
     monitor = BilibiliCommentMonitor(client, FakeEngine(), enabled=True)
-
     assert await monitor.poll_once() == 50
     assert monitor.status()["pending"] == 10
 
-
-async def test_from_config_defaults_to_50_replies() -> None:
-    client = FakeClient(
-        [feed_item(notification_id=i, oid=i, parent=i) for i in range(1, 61)]
-    )
     cfg = SimpleNamespace(bilibili=SimpleNamespace())
-    monitor = BilibiliCommentMonitor.from_config(
-        client, FakeEngine(), cfg, enabled=True
+    configured = BilibiliCommentMonitor.from_config(
+        build(), FakeEngine(), cfg, enabled=True
     )
-
-    assert await monitor.poll_once() == 50
-    assert monitor.status()["pending"] == 10
+    assert await configured.poll_once() == 50
+    assert configured.status()["pending"] == 10
 
 
 def test_parse_at_feed_item_maps_at_time_and_source_content() -> None:

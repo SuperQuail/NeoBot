@@ -93,8 +93,6 @@ class BilibiliLiveInteractor(
         logger: Logger | None = None,
         cooldown_seconds: float = 5.0,
         max_reply_chars: int = MAX_LIVE_DANMAKU_CHARS,
-        # 保留参数兼容 runtime 传参；是否只回 @ 已由意愿服务（evaluate_live）统一判定。
-        at_only: bool = True,
         asr_service: Any = None,
         vision_provider: Any = None,
         media_service: Any = None,

@@ -140,9 +140,6 @@ def cmd_init(args: argparse.Namespace) -> None:
         service = VisionDetectService(
             models_dir,
             index_file,
-            default_conf=vision_cfg.default_conf,
-            default_iou=vision_cfg.default_iou,
-            imgsz=vision_cfg.imgsz,
             auto_refresh=vision_cfg.auto_refresh,
         )
         _ensure_vision_engine(service)
@@ -163,9 +160,6 @@ def cmd_init(args: argparse.Namespace) -> None:
         service = VisionDetectService(
             models_dir,
             index_file,
-            default_conf=defaults.default_conf,
-            default_iou=defaults.default_iou,
-            imgsz=defaults.imgsz,
             auto_refresh=defaults.auto_refresh,
         )
         _ensure_vision_engine(service)

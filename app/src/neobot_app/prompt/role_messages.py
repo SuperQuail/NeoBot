@@ -15,14 +15,25 @@
 assistant.tool_calls + tool 成功回执，模型能看到「自己发过哪张图/语音/长回复」以及
 当时的参数与产物索引；元数据随队列条目一起裁剪，不会留下没有聊天记录的孤儿工具上下文。
 
+**工具调用的参数/结果/思考一律原样回放**(见 _render_tool_call_history):
+非发送工具（web_search / read_file / 技能加载…）同样回放**完整**的 arguments 与
+result，不再裁剪成「工具名 + 成败」—— 最近 ``history_compaction_keep_messages``
+（默认 200）条历史是原文保留区，只有被历史总结覆盖的更早消息才会进压缩。产生这次
+调用的那一轮 assistant 思考写在 assistant 消息的 ``extensions["reasoning"]``（内部
+载体，绝不进协议顶层字段；回放落点由 provider 能力声明决定）。
+
 **没有元数据的 assistant 正文统一改写为 send_reply 工具调用**(见 _as_send_reply_tool_history):
 历史里 assistant 只带正文，等于用例子教模型不用工具也能说话；现在每条历史发言换成
 assistant.tool_calls(send_reply) + 同 id 的 tool 回执，正文仍在 arguments 里。
 （软重启后从数据库补回的自身发言只有文本，走这条兜底。）
 
-**每条 user 消息带粗粒度年龄**(fix(14)):旧消息不再「永远不会过期」。年龄由
-occurred_at 相对**本次快照里最新一条消息**计算,不读墙钟——同一队列快照在任意
-时刻渲染都逐字节一致,稳定前缀缓存不受影响。assistant 行仍然不加任何标注。
+**每条 user 消息带绝对时间戳**(前缀缓存稳定版):行首标注的是该消息自己发生的
+时间（``[11-15 06:13]``，格式由 ``[label_message_meta].time_stamp`` 决定），由
+occurred_at 直接格式化，**不读墙钟、也不看别的消息**。同一 message_id 在任何一轮
+渲染出的字节都相同 —— 旧的相对年龄（``[刚刚]`` / ``[3分钟前]``）是以「本快照最新
+一条消息」为参考点算的，每来一条新消息，所有旧行的年龄串都会变，等于每轮自毁
+整段历史的前缀缓存，因此已移除。模型想知道「多久之前」，拿行首时间与末尾
+``<当前时间>`` 自行相减即可。assistant 行仍然不加任何标注。
 """
 
 from __future__ import annotations
@@ -32,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from neobot_app.message.queue import QueueEntryType, is_bot_message
 from neobot_app.prompt.assets import text
+from neobot_app.time_context import from_epoch_seconds
 
 if TYPE_CHECKING:
     from neobot_app.message.numbering import MessageNumbering
@@ -80,30 +92,22 @@ def _role_for_message(message: Any, bot_accounts: set[int]) -> str:
     return "user"
 
 
-def _latest_message_epoch(entries: list) -> int | None:
-    """本次快照里最新一条消息的时间：消息年龄的唯一参考点（不读墙钟）。"""
-    times = [
-        entry.occurred_at
-        for entry in entries
-        if entry.kind == QueueEntryType.MESSAGE and entry.occurred_at is not None
-    ]
-    return max(times) if times else None
-
-
-def _format_message_age(
-    occurred_at: int | None, reference: int | None, *, prompt_store: Any = None
+def _format_message_time(
+    occurred_at: int | None, *, prompt_store: Any = None
 ) -> str:
-    """粗粒度年龄（刚刚 / N分钟前 / N小时前 / N天前）；无时间信息时返回空串。"""
-    if occurred_at is None or reference is None:
+    """消息的绝对时间戳（``MM-DD HH:MM``，本地时区）；无时间信息时返回空串。
+
+    只依赖这条消息自己的 occurred_at：同一 message_id 在任何一轮渲染出的字节都
+    相同，因此新消息到达不会改写任何旧历史行（相对年龄做不到这一点）。
+    """
+    if occurred_at is None:
         return ""
-    age = max(0, int(reference) - int(occurred_at))
-    if age < 60:
-        return _label("age_just_now", prompt_store=prompt_store)
-    if age < 3600:
-        return _label("age_minutes", prompt_store=prompt_store, minutes=age // 60)
-    if age < 86400:
-        return _label("age_hours", prompt_store=prompt_store, hours=age // 3600)
-    return _label("age_days", prompt_store=prompt_store, days=age // 86400)
+    stamp = from_epoch_seconds(int(occurred_at)).strftime(_MESSAGE_TIME_FORMAT)
+    return _label("time_stamp", prompt_store=prompt_store, stamp=stamp) or stamp
+
+
+#: 历史行时间戳格式：不含年份与时区后缀，够短且跨轮稳定（时区固定为 LOCAL_TIMEZONE）
+_MESSAGE_TIME_FORMAT = "%m-%d %H:%M"
 
 
 def _render_role_message(
@@ -114,7 +118,7 @@ def _render_role_message(
     sender: str,
     content: str,
     replied: bool = False,
-    age: str = "",
+    stamp: str = "",
     prompt_store: Any = None,
 ) -> dict[str, Any]:
     """按角色渲染一条聊天记录。
@@ -140,7 +144,7 @@ def _render_role_message(
         return {"role": role, "content": body, "_history_msg_id": msg_id}
     prefix = f"{number}: " if number is not None else ""
     marker = _replied_prefix(prompt_store) if replied else ""
-    age_label = f"[{age}] " if age else ""
+    time_label = f"[{stamp}] " if stamp else ""
     return {
         "role": role,
         "content": _label(
@@ -149,7 +153,10 @@ def _render_role_message(
             msg_id=msg_id,
             prefix=prefix,
             marker=marker,
-            age=age_label,
+            # {age} 是历史占位符名（自定义模板可能仍在用），值与 {time} 相同：
+            # 消息自己的绝对时间戳。两者都只依赖这条消息，跨轮逐字节稳定。
+            age=time_label,
+            time=time_label,
             sender=sender,
             content=content,
         ),
@@ -202,7 +209,23 @@ def _as_send_reply_tool_history(messages: list[dict[str, Any]]) -> list[dict[str
     return converted
 
 
-def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index: int) -> list[dict[str, Any]]:
+def _reasoning_extensions(reasoning: Any) -> dict[str, Any]:
+    """队列条目里的思考内容 → 消息的**内部载体** ``extensions``。
+
+    绝不写进消息顶层（``reasoning_content`` / ``thinking`` 之类的键会让 OpenAI 兼容
+    端点直接 400）：统一走 ``extensions["reasoning"]`` 这个中立载体，下一轮要不要
+    回放、落到哪个字段，由 provider 能力声明决定（见 ``neobot_chat.reasoning_replay``）。
+    没有思考就返回空 dict（不产生空壳字段）。
+    """
+    text = str(reasoning or "").strip()
+    if not text:
+        return {}
+    return {"reasoning": {"text": text}}
+
+
+def _render_self_sent_tool_history(
+    tool_call: Any, *, msg_id: int | None, index: int
+) -> list[dict[str, Any]]:
     """把带工具元数据的 self-sent 消息重建为 assistant.tool_calls + tool 回执。
 
     这些条目由发送层在真实发出后写入（send_reply 的图片/文字、speak、
@@ -211,26 +234,33 @@ def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index:
 
     call_id 用消息 id（负数合成 id，天然唯一且稳定）：同一队列快照在任意时刻
     重建都得到同样的字节，不破坏前缀缓存。
+
+    本轮 assistant 的思考内容写进 assistant 消息的 ``extensions["reasoning"]``
+    （内部载体，不进协议顶层字段），保证管线重建后思考仍在这条历史里。
     """
     name = str(getattr(tool_call, "name", "") or "send_reply")
     arguments = dict(getattr(tool_call, "arguments", None) or {})
     result = dict(getattr(tool_call, "result", None) or {"ok": True})
     call_id = str(getattr(tool_call, "call_id", "") or "") or f"history_{msg_id if msg_id is not None else index}"
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+        ],
+    }
+    extensions = _reasoning_extensions(getattr(tool_call, "reasoning", ""))
+    if extensions:
+        assistant["extensions"] = extensions
     return [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": name,
-                        "arguments": json.dumps(arguments, ensure_ascii=False),
-                    },
-                }
-            ],
-        },
+        assistant,
         {
             "role": "tool",
             "tool_call_id": call_id,
@@ -240,32 +270,47 @@ def _render_self_sent_tool_history(tool_call: Any, *, msg_id: int | None, index:
     ]
 
 
-def _render_compact_tool_history(tool_call: Any, *, index: int) -> list[dict[str, Any]]:
-    """非发送工具调用的 compact 重建：只留工具名与成败，不回放参数/结果。
+def _render_tool_call_history(tool_call: Any, *, index: int) -> list[dict[str, Any]]:
+    """非发送工具调用（``TOOL_CALL`` 条目）的重建：**完整**参数/结果 + 思考。
 
-    参数/结果完整保存在队列条目与存储里，供调试面板/审计使用；聊天管线里回放
-    它们既占上下文也容易把模型带偏（搜索结果、文件内容与当前对话无关）。
+    与 self-sent 条目一样按原样回放：最近 ``history_compaction_keep_messages``（默认
+    200）条以内的历史一律保留原文，只有被总结覆盖的更早消息才会进压缩。因此这里
+    不再做「只留工具名 + 成败」的裁剪 —— 那样会让最近窗口里的工具调用丢失全部
+    参数与结果，而它们恰恰仍在模型的上下文里、正是判断「这个工具调过没、参数是
+    什么」的依据。
+
+    思考同样写进 ``extensions["reasoning"]``（内部载体）；``ok`` 通过 result 的
+    ``ok`` 字段体现（成功/失败都可判）。
     """
     name = str(getattr(tool_call, "name", "") or "tool")
     ok = bool(getattr(tool_call, "ok", True))
+    arguments = dict(getattr(tool_call, "arguments", None) or {})
+    result = dict(getattr(tool_call, "result", None) or {"ok": ok})
     call_id = str(getattr(tool_call, "call_id", "") or "") or f"history_tool_{index}"
+    assistant: dict[str, Any] = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": name,
+                    "arguments": json.dumps(arguments, ensure_ascii=False),
+                },
+            }
+        ],
+    }
+    extensions = _reasoning_extensions(getattr(tool_call, "reasoning", ""))
+    if extensions:
+        assistant["extensions"] = extensions
     return [
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": call_id,
-                    "type": "function",
-                    "function": {"name": name, "arguments": "{}"},
-                }
-            ],
-        },
+        assistant,
         {
             "role": "tool",
             "tool_call_id": call_id,
             "name": name,
-            "content": json.dumps({"ok": ok}, ensure_ascii=False),
+            "content": json.dumps(result, ensure_ascii=False),
         },
     ]
 
@@ -354,9 +399,6 @@ def _build_from_entries(
     # 发送者标签基于全量上下文计算,保证同一发送者在同一对话中身份恒定
     label_context = entries if label_context_entries is None else label_context_entries
     sender_labels, sender_labels_by_user = queue._build_sender_labels(label_context)
-    # 年龄参考点取上下文里最新的一条消息：同一队列快照无论何时渲染都得到同样的
-    # 字节（缓存安全护栏 A1），也不依赖调用时刻的墙钟。
-    reference_epoch = _latest_message_epoch(label_context)
 
     found_last_reply = False
     if last_reply_message_id is not None:
@@ -418,9 +460,8 @@ def _build_from_entries(
                         sender=sender,
                         content=content,
                         replied=True,
-                        age=_format_message_age(
+                        stamp=_format_message_time(
                             getattr(replied, "time", None),
-                            reference_epoch,
                             prompt_store=prompt_store,
                         ),
                         prompt_store=prompt_store,
@@ -468,7 +509,7 @@ def _build_from_entries(
                         number=number,
                         sender=sender,
                         content=content,
-                        age=_format_message_age(entry.occurred_at, reference_epoch, prompt_store=prompt_store),
+                        stamp=_format_message_time(entry.occurred_at, prompt_store=prompt_store),
                         prompt_store=prompt_store,
                     )
                 )
@@ -499,8 +540,8 @@ def _build_from_entries(
             if text:
                 messages.append(_user_message(text))
         elif entry.kind == QueueEntryType.TOOL_CALL and entry.tool_call is not None:
-            # 非发送工具调用：compact 的 assistant.tool_calls + tool 回执
-            messages.extend(_render_compact_tool_history(entry.tool_call, index=i))
+            # 非发送工具调用：完整的 assistant.tool_calls + tool 回执（参数/结果/思考）
+            messages.extend(_render_tool_call_history(entry.tool_call, index=i))
 
         if (
             last_reply_message_id is not None

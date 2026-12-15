@@ -5,6 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from neobot_app.utils.logger import get_module_logger
+
+logger = get_module_logger("app.skills.sandbox_manager")
+
+
 class SandboxManagerSkillBase:
 
     @property
@@ -85,8 +90,12 @@ class SandboxManagerSkillBase:
         review_timeout_seconds: float = 30.0,
         admin_self_authorize: bool = False,
         admin_self_authorize_chats: Any = None,
+        config: Any = None,
+        outbound: Any = None,
     ) -> None:
         self._sandbox = sandbox_service
+        #: 外发记录器（统一记录入口的宿主）：send_file / send_chat_file 必须留痕。
+        self._outbound = outbound
         from neobot_app.runtime.agent_file_tools import AgentFileTools
         self._file_tools = AgentFileTools(sandbox_service) if sandbox_service is not None else None
         self._file_owner = f"legacy-sandbox-skill:{id(self)}"
@@ -94,13 +103,18 @@ class SandboxManagerSkillBase:
         self._file_server = file_server
         self._hold_max_minutes = hold_max_minutes
         from neobot_app.agent_tools.permissions import ToolPermissions
+        from neobot_app.agent_tools.review import resolve_reviewer_provider
         self._permissions = ToolPermissions(
             credential_manager,
-            reviewer=reviewer,
+            # 审查模型默认沿用主模型/助手模型；agent.tools.reviewer_model 配了就用那个。
+            reviewer=resolve_reviewer_provider(config, reviewer, logger=logger),
             auto_review=bool(auto_review),
             review_timeout_seconds=float(review_timeout_seconds or 30.0),
             admin_self_authorize=bool(admin_self_authorize),
             admin_self_authorize_chats=admin_self_authorize_chats,
+            # 审查器的只读工具用本 skill 的沙箱根目录作为允许根
+            sandbox=sandbox_service,
+            config=config,
         )
 
     def reset(self) -> None:

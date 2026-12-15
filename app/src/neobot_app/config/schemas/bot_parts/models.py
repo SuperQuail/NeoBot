@@ -1,7 +1,7 @@
-"""模型定义段：计费、运行参数、DeepSeek 思考参数与模型条目。"""
+"""模型定义段：计费、运行参数与模型条目。"""
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 from neobot_app.config.reasoning_effort import EFFORT_OPTIONS, OPTION_GROUPS, OPTION_LABELS
 
@@ -10,7 +10,11 @@ from .core import normalize_model_key
 
 @dataclass
 class ModelPricing:
-    """模型价格配置。"""
+    """模型价格配置（本地成本估算用）。
+
+    ``billing_metric``（非 Token 计费平台的计费标识）曾是本段的第 4 个字段，但全仓
+    只有写入点、没有任何读者，已随 Magpie 托管删除：旧配置里的键由 0.11.6 迁移清理。
+    """
 
     input_price_per_mtokens: float = field(
         default=0.0,
@@ -23,10 +27,6 @@ class ModelPricing:
     cache_hit_price_per_mtokens: float = field(
         default=0.0,
         metadata={"description": "缓存命中价格，单位为每百万Tokens"},
-    )
-    billing_metric: str = field(
-        default="",
-        metadata={"description": "非Token计费模型的平台计费标识"},
     )
 
 
@@ -50,8 +50,7 @@ class ModelSettings:
         default=1.0,
         metadata={"description": "Top P 采样参数"},
     )
-    # ── 可选参数（spec(4) Part B）：只有列入 enabled_params 才会下发到请求体 ──
-    # 值一律原地保留：未列入 enabled_params 只是不下发，重新加入即恢复。
+    # ── 可选参数（spec(4) Part B）：值为默认值时不下发，改过的值一律下发 ──
     # hidden=True：不出现在通用表单里，改由模型参数区（kind=model_params）按需增删。
     frequency_penalty: float = field(
         default=0.0,
@@ -75,25 +74,8 @@ class ModelSettings:
     image_reference_param: str = field(
         default="image",
         metadata={
-            "description": "generations 模式下参考图的 JSON 字段名（不同中转站可能是 image / images / "
+            "description": "generations 模式下参考图的 JSON 字段名（不同上游供应商可能是 image / images / "
             "image_url / image_urls / input_image）",
-            "hidden": True,
-        },
-    )
-    enabled_params: List[str] = field(
-        default_factory=list,
-        metadata={
-            "description": "本模型启用的可选参数名清单（spec(4) Part B）：只有列在这里的可选参数才会"
-            "进入请求体；未列入的参数值原样保留在配置里，重新加入即恢复。可用名字见参数目录"
-            "（频率惩罚 / 存在惩罚 / 生图接口形态 / 参考图字段名 / DeepSeek 思考参数）",
-            "hidden": True,
-        },
-    )
-    extra_body: Dict[str, Any] = field(
-        default_factory=dict,
-        metadata={
-            "description": "自定义请求体参数（key = 参数名，value 原样并入请求体）：聊天模型并入聊天"
-            "请求体，生图模型并入生图 payload。键名不得以双下划线（__）开头（内部命名空间）",
             "hidden": True,
         },
     )
@@ -101,37 +83,12 @@ class ModelSettings:
 
 @dataclass
 class DeepSeekModelSettings(ModelSettings):
-    """DeepSeek 模型运行设置（包含思考模式相关配置）。
-    注意：思考模式配置统一采用 OpenAI 样式作为参考填写，程序会自动根据实际 API 提供方进行样式转换。
-    """
+    """DeepSeek 模型的运行设置。
 
-    deepseek_thinking_mode: str = field(
-        default="enabled",
-        metadata={
-            "description": "思考模式开关（OpenAI 样式）：enabled 开启（默认），disabled 关闭，random 按概率随机开启",
-            "options": ["enabled", "disabled", "random"],
-            "options_strict": True,
-            "hidden": True,
-        },
-    )
-    deepseek_reasoning_effort: str = field(
-        default="high",
-        metadata={
-            "description": "思考强度控制（旧版入口，OpenAI 样式）：仅当模型条目的顶层 reasoning_effort "
-            "留空时生效；minimal/none 映射为 low，medium/xhigh 映射为 high，可选 low / high / max。"
-            "新配置请用模型条目的顶层 reasoning_effort 字段",
-            "options": ["low", "high", "max"],
-            "options_strict": True,
-            "hidden": True,
-        },
-    )
-    deepseek_random_thinking_probability: float = field(
-        default=0.6,
-        metadata={
-            "description": "随机思考开启概率，范围 0.0 到 1.0，仅在思考模式为 random 时生效",
-            "hidden": True,
-        },
-    )
+    DeepSeek 的思考开关 / 思考强度 / 随机思考概率 / 可选参数启用清单 / 自定义请求体曾是
+    本 schema 的字段，现均由 Magpie 托管：推理强度统一走模型条目的顶层 ``reasoning_effort``。
+    子类保留是为了不打断历史配置与外部脚本的 import（字段已删除，旧键由配置迁移清理）。
+    """
 
 
 #: 模型类型：决定面板中的用途分组与默认描述（不限制调用方引用）
@@ -215,7 +172,13 @@ class ModelDefinition:
             "option_groups": [dict(group) for group in OPTION_GROUPS],
         },
     )
-    pricing: ModelPricing = field(default_factory=ModelPricing)
+    pricing: ModelPricing = field(
+        default_factory=ModelPricing,
+        metadata={
+            # 价格三项只影响本地成本估算：Magpie 网关自己记账，本地这份会被标成估算值
+            "magpie_note": "仅本地估算，网关另有账",
+        },
+    )
     settings: DeepSeekModelSettings = field(default_factory=DeepSeekModelSettings)
     native_vision: bool = field(
         default=False,
@@ -225,18 +188,29 @@ class ModelDefinition:
             "自动回退到 vision_model（无需手选回退模型）"
         },
     )
+    context_window: int = field(
+        default=0,
+        metadata={
+            "description": "模型上下文窗口（tokens）：来自模型目录（Magpie /v1/models 的 "
+            "context_window），用于上下文占用阈值与自动总结；0 表示未知",
+        },
+    )
     use_system_proxy: bool = field(
         default=False,
         metadata={
             "description": "该模型是否跟随系统/环境变量代理访问；默认关闭（直连），"
-            "仅在需要通过本地代理（如 Clash）访问供应商时开启"
+            "仅在需要通过本地代理（如 Clash）访问供应商时开启",
+            # Magpie 条目：加载期已强制关闭（配置值被丢弃），面板不展示、保存不落盘
+            "magpie_hidden": True,
         },
     )
     balance_query_hint: str = field(
         default="",
         metadata={
             "description": "该模型/供应商的余额查询方式（文本描述，可写请求地址、方法、鉴权与返回字段）。"
-            "留空表示没有查询提示，余额查询 skill 不会列出该模型"
+            "留空表示没有查询提示，余额查询 skill 不会列出该模型",
+            # Magpie 条目：上游 Key 在网关进程里，NeoBot 侧拿不到，查询必然失败
+            "magpie_hidden": True,
         },
     )
     billing_script: str = field(
@@ -244,14 +218,17 @@ class ModelDefinition:
         metadata={
             "description": "该模型使用的计价脚本名（对应 <数据目录>/Billing/<名字>.py）。"
             "留空 = 该模型走固定计费；多个模型可引用同一名字（脚本只加载一份）。"
-            "需配合 [billing].enabled=true 生效"
+            "需配合 [billing].enabled=true 生效",
+            # Magpie 条目：Agent 回复路径对 Magpie 模型完全跳过用量记账
+            "magpie_hidden": True,
         },
     )
     billing_config: Dict[str, Any] = field(
         default_factory=dict,
         metadata={
             "description": "传给计价脚本的参数表（脚本内通过 ctx[\"billing_config\"] 读取），"
-            "例如按次计费脚本的 price_per_call = 0.01；同一脚本可被多个模型复用、各自定价"
+            "例如按次计费脚本的 price_per_call = 0.01；同一脚本可被多个模型复用、各自定价",
+            "magpie_hidden": True,
         },
     )
 

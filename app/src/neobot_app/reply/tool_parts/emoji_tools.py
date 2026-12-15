@@ -36,12 +36,20 @@ class _EmojiToolsMixin:
             )
         from neobot_app.skills.image_context_skill import ImageContextSkill
 
-        return await ImageContextSkill(emoji_service=self._emoji).execute("add_image", {"emoji_id": number})
+        result = await ImageContextSkill(emoji_service=self._emoji).execute(
+            "add_image", {"emoji_id": number}
+        )
+        self.note_emoji_images_added(result)
+        return result
 
     def note_emoji_images_added(self, result: object) -> None:
-        """Remember only successful emoji image payloads, never tool arguments."""
-        parts = getattr(result, "image_parts", [])
-        if not parts:
+        """图片真的返回给模型时才算「看过」，之后 send_reply 才放行该编号。
+
+        原生视觉下图片本体随工具结果一起交给 Agno（``agno.media.Image`` 通道），
+        模型在下一次调用里就能看到；因此成功返回图片即为已查看，不再靠扫描后续
+        请求里是否出现同一张图来确认。
+        """
+        if not getattr(result, "image_parts", None):
             return
         try:
             metadata = json.loads(str(result))
@@ -49,25 +57,17 @@ class _EmojiToolsMixin:
             return
         if metadata.get("ok") is not True:
             return
-        for image, part in zip(metadata.get("images", []), parts):
-            number = image.get("emoji_number")
-            url = part.get("image_url", {}).get("url")
-            if isinstance(number, int) and url:
-                self._emoji_pending_review[number] = url
+        for image in metadata.get("images", []):
+            number = image.get("emoji_number") if isinstance(image, dict) else None
+            if isinstance(number, int) and not isinstance(number, bool):
+                # 同一批工具里模型还没拿到图片，必须等这批结束、图片随工具结果
+                # 进入下一次请求后才算「看过」。
+                self._emoji_pending_review.add(number)
 
-    def confirm_emoji_images_in_request(self, messages: list[dict]) -> None:
-        """Require a later model request to contain the exact selected image."""
-        urls = {
-            part.get("image_url", {}).get("url")
-            for message in messages
-            if isinstance(message.get("content"), list)
-            for part in message["content"]
-            if isinstance(part, dict) and part.get("type") == "image_url"
-        }
-        for number, url in list(self._emoji_pending_review.items()):
-            if url in urls:
-                self._emoji_reviewed.add(number)
-                del self._emoji_pending_review[number]
+    def commit_emoji_reviews(self) -> None:
+        """一批工具结束后把「已加载图片」推进为「已查看」，供下一轮发送放行。"""
+        self._emoji_reviewed.update(self._emoji_pending_review)
+        self._emoji_pending_review.clear()
 
     def _execute_list_emojis(self, args: dict) -> str:
         """分页列出自定义表情包（文本形式，编号可直接用于发送工具）。"""
@@ -124,7 +124,9 @@ class _EmojiToolsMixin:
             return f"错误：message_number 无效，收到 {message_number}"
         if emoji_id < 0:
             return f"错误：qq_emoji_id 无效，收到 {emoji_id}"
-        return await self._react_emoji(message_number=message_number, emoji_id=emoji_id)
+        return await self._react_emoji(
+            message_number=message_number, emoji_id=emoji_id, **self._tool_call_id_kwargs()
+        )
 
     def _execute_search_qq_emoji(self, args: dict) -> str:
         if self._search_emoji is None:

@@ -63,8 +63,8 @@ class AgentLoopMixin:
             max_iterations,
             is_private,
             is_group,
-            group_lifespan,
-            cost_pipeline_extension_budget,
+            # 管线寿命与成本续用预算已废弃（配置键也已删除，见 0.11.7 迁移）：
+            # 管线只按挂起静默超时重建，这里不再有寿命相关的返回值。
             rendered_user_ids,
             compressed_tool_call_ids,
             tool_name_by_call_id,
@@ -72,12 +72,10 @@ class AgentLoopMixin:
         ) = loop_context
         state.is_group = is_group
         state.rendered_user_ids = rendered_user_ids
-        # 回复前追加的 <当前时间> user 块:每次调用模型前追加一条最新时间,
-        # 已追加的时间块保留在对话历史里(不清理),让模型能看到时间推进。
-        # 分级注入:整条长期会话只在第一次模型调用用完整 [current_time],
-        # 之后（含挂起恢复）统一用 [current_time_short](短时间戳)。
-        state.time_block_full_sent = False
         state.previous_entries = queue_copy.entries(queue_key)
+        # 时间上下文的「上一条模型可见消息」基线：管线重建时取队列里最新一条的时间
+        # （取不到就留 None，首次注入的经过时长会写成 unavailable）。
+        state.note_model_visible_entries(state.previous_entries)
         round_index = 0
         while True:
             # 需要重新构建/续用提示词的新一轮:把较早的工具返回压缩,
@@ -91,10 +89,12 @@ class AgentLoopMixin:
                     queue_key=queue_key,
                 )
             round_index += 1
+            # 时间上下文：回合（turn）每进入一轮外层循环 +1，同回合内的经过时长
+            # 基线随之清空（下一步若能注入会退回「上一条模型可见消息」）。
+            state.time_context_turn += 1
+            state.time_context_turn_injected_at = None
             state.reply_sent = False
             state.cancelled = False
-            no_tool_reminders = 0
-            # 时间块分级不随挂起恢复重置：整条长期会话首次完整、之后始终短块。
             # 本次激活的注入状态（防重复块只发一次、terminal 块顺序由组合器保证）
             injection_state = RuntimeState()
             # 沉默提醒记录器:轮次归零、阶梯阈值取首次值、时间基准从本轮开始
@@ -105,6 +105,7 @@ class AgentLoopMixin:
                 nudge_seconds,
                 _nudge_max,
             ) = self._get_silent_nudge_settings()
+            agno_reminded = False
             nudge_rounds = 0
             nudge_emitted = 0
             nudge_next_at = nudge_first_rounds
@@ -131,6 +132,7 @@ class AgentLoopMixin:
                 )
                 if notification_text:
                     messages.append({"role": "user", "content": notification_text})
+                    state.note_model_visible_message()
                     self._logger.info(
                         "orchestrator 注入通知到消息列表",
                         event_id=event.event_id,
@@ -171,18 +173,32 @@ class AgentLoopMixin:
                         pipeline_key=pipeline_key,
                         silent_remaining=silent_remaining,
                     )
+                # 上下文窗口阈值（模型提供的 context_window）：
+                # 80% 自动总结 → 仍 >60% 丢弃 reasoning → 仍 >60% 完整总结。
+                await self._apply_context_limit(
+                    event,
+                    messages,
+                    queue=queue,
+                    queue_key=queue_key,
+                    queue_copy=queue_copy,
+                    stage="agent_loop",
+                    state=state,
+                )
+
                 # 回复前注入：RUNTIME_DATA → REMINDER（防重复 / 沉默提醒）→ TIME。
                 # TIME 是 terminal 块，组合器保证它位于消息列表最后一条。
+                #
+                # 时间上下文（DSH time-context 语义）：首次模型调用必注入，之后按
+                # time_context_refresh_seconds（默认 600 秒）节流；注入的是带绝对
+                # 时刻 + 时区说明 + 经过时长的一条 durable user 消息，保留在历史里。
+                time_dynamic = self._time_context_dynamic(state, step=iteration + 1)
                 rendered = self._inject_runtime_blocks(
                     messages,
-                    dynamic={
-                        "silent_nudge": bool(nudge_reason),
-                        "time_variant": self._time_variant(state.time_block_full_sent),
-                    },
+                    dynamic={"silent_nudge": bool(nudge_reason), **time_dynamic},
                     state=injection_state,
                 )
                 if "current_time" in rendered:
-                    state.time_block_full_sent = True
+                    self._mark_time_context_injected(state)
                 if "silent_nudge" in rendered:
                     nudge_rounds = 0
                     nudge_deadline = monotonic_seconds() + nudge_seconds
@@ -207,6 +223,7 @@ class AgentLoopMixin:
                 request_messages = (
                     vision_context.request_messages(messages) if native_vision_active else list(messages)
                 )
+
                 self._record_flow_request(
                     event, queue_key, request_messages, iteration=iteration + 1
                 )
@@ -214,132 +231,89 @@ class AgentLoopMixin:
                 if remaining is not None and remaining <= 0:
                     cancel_for_silence("before_model")
                     return
-                model_result = await self._agent_call_model(
-                    event=event,
-                    queue_key=queue_key,
-                    iteration=iteration,
-                    remaining=remaining,
-                    request_messages=request_messages,
-                    tools=tools,
-                    reset_silent_deadline=reset_silent_deadline,
-                    cancel_for_silence=cancel_for_silence,
-                )
-                if model_result is None:
-                    return
-                response, request_messages, tools = model_result
+                # Agno 接管「模型调用 → 工具执行 → 回填 → 再调用」的循环；
+                # 这里只负责把编排器准备好的入参交出去，并把结果写回编排器状态。
                 (
-                    vision_just_disabled,
-                    tool_calls,
-                    tools,
+                    agno_outcome,
                     native_vision_active,
-                ) = await self._agent_after_model_response(
-                    event=event,
-                    queue_key=queue_key,
-                    iteration=iteration,
-                    request_messages=request_messages,
-                    response=response,
-                    messages=messages,
-                    tools=tools,
-                    native_vision_active=native_vision_active,
-                    reply_toolset=reply_toolset,
-                )
-                if not tool_calls and vision_just_disabled:
-                    vision_fallback_bonus = True
-                    # Retry once with the restored parser tools rather than sending
-                    # an answer produced without either images or a parser.
-                    self._append_block(
-                        messages,
-                        "vision_fallback_notice",
-                        dynamic={"vision_fallback": True},
-                    )
-                    continue
-                if not tool_calls:
-                    content = response.get("content", "")
-                    text = (
-                        content.strip()
-                        if isinstance(content, str)
-                        else str(content)
-                    )
-                    if not state.reply_sent:
-                        if no_tool_reminders < 1:
-                            appended = self._append_block(
-                                messages,
-                                "no_tool_call_reminder",
-                                dynamic={"no_tool_call_reminder": True},
-                            )
-                            if appended:
-                                no_tool_reminders += 1
-                                self._record_debug(
-                                    "no_tool_call_reminder",
-                                    event,
-                                    queue_key=queue_key,
-                                    iteration=iteration + 1,
-                                    draft_preview=text[:200],
-                                )
-                                self._logger.info(
-                                    "模型未调用工具，已追加 send_reply/cancel 确认提示",
-                                    event_id=event.event_id,
-                                    queue_key=queue_key,
-                                    iteration=iteration + 1,
-                                    draft_preview=text[:200],
-                                )
-                                continue
-                            self._logger.warning(
-                                "no_tool_call_reminder 分区被关闭或渲染为空，跳过提醒",
-                                event_id=event.event_id,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                            )
-                        review_pending = bool(
-                            getattr(reply_toolset.executor, "ai_check_pending", False)
-                        )
-                        if text or review_pending:
-                            # agent 模式的对外发言只能经 send_reply/cancel。没有工具
-                            # 调用的正文是模型写给自己看的判断/草稿，直接发送就是
-                            # 把内部判断泄漏给用户；这里不重试、不追问，只留审计。
-                            self._handle_unsent_prose(
-                                event,
-                                text,
-                                response,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                                review_pending=review_pending,
-                            )
-                        else:
-                            # 空轮次：正文为空且没有工具调用。旧实现在这里直接
-                            # break，事件以 COMPLETED/err=None 收尾，回复丢失且
-                            # 完全不可观测；现在必须显式记录并置为 FAILED。
-                            self._handle_empty_turn(
-                                event,
-                                response,
-                                queue_key=queue_key,
-                                iteration=iteration + 1,
-                            )
-                    else:
-                        self._record_debug(
-                            "unsent_prose_after_reply",
-                            event,
-                            queue_key=queue_key,
-                            iteration=iteration + 1,
-                            draft_preview=text[:200],
-                        )
-                    break
-                # 只有本轮确实产生了 tool_calls 才计入"埋头干"轮数
-                nudge_rounds += 1
-                image_parts = await self._agent_execute_tool_calls(
+                    agno_tool_names,
+                    agno_response,
+                ) = await self._run_agno_agent_turn(
                     event=event,
                     queue=queue,
                     queue_copy=queue_copy,
                     queue_key=queue_key,
                     iteration=iteration,
-                    tool_calls=tool_calls,
                     messages=messages,
+                    request_messages=request_messages,
                     reply_toolset=reply_toolset,
+                    vision_context=vision_context,
+                    native_vision_active=native_vision_active,
+                    state=state,
                     tool_name_by_call_id=tool_name_by_call_id,
                     tool_failure_streak=tool_failure_streak,
+                    max_iterations=max_iterations,
+                    remaining=remaining,
                     silent_remaining=silent_remaining,
                     reset_silent_deadline=reset_silent_deadline,
+                    cancel_for_silence=cancel_for_silence,
                 )
+                if agno_outcome == "silenced":
+                    return
+                if agno_outcome == "cancelled":
+                    break
+                if agno_outcome == "vision_lost" and not agno_tool_names:
+                    vision_fallback_bonus = True
+                    tools = reply_toolset.executor.definitions()
+                    continue
+                agno_last_text = str(agno_response.get("content") or "").strip()
+                if not agno_tool_names:
+                    if state.reply_sent:
+                        self._record_debug("unsent_prose_after_reply", event, queue_key=queue_key,
+                                           iteration=iteration + 1, draft_preview=agno_last_text[:200])
+                        break
+                    # 本轮模型没有调用任何工具：正文是写给自己的判断/草稿，不能外发。
+                    # 与旧循环一致 —— 先给一次「请用 send_reply / cancel」提醒，
+                    # 提醒过之后只留审计并结束本轮，交回外层收尾（空轮次 / 取消）。
+                    if not state.reply_sent and not agno_reminded:
+                        if self._append_block(
+                            messages,
+                            "no_tool_call_reminder",
+                            dynamic={"no_tool_call_reminder": True},
+                        ):
+                            agno_reminded = True
+                            self._record_debug(
+                                "no_tool_call_reminder",
+                                event,
+                                queue_key=queue_key,
+                                iteration=iteration + 1,
+                                draft_preview=agno_last_text[:200],
+                            )
+                            continue
+                    # 审核是否仍未决，直接读工具返回的历史记录，不依赖隐式状态。
+                    review_requested = any(
+                        message.get("role") == "tool"
+                        and '"review_required"' in str(message.get("content") or "")
+                        for message in messages[-8:]
+                    )
+                    if agno_last_text or review_requested:
+                        # 没有工具调用的正文是内部草稿，不能外发；留审计后结束。
+                        self._handle_unsent_prose(
+                            event,
+                            agno_last_text,
+                            agno_response,
+                            queue_key=queue_key,
+                            iteration=iteration + 1,
+                        )
+                    else:
+                        self._handle_empty_turn(
+                            event,
+                            agno_response,
+                            queue_key=queue_key,
+                            iteration=iteration + 1,
+                        )
+                    break
+                nudge_rounds += 1
                 (
                     tools,
                     nudge_rounds,
@@ -351,8 +325,8 @@ class AgentLoopMixin:
                     tools=tools,
                     reply_toolset=reply_toolset,
                     vision_context=vision_context,
-                    image_parts=image_parts,
-                    vision_just_disabled=vision_just_disabled,
+                    image_parts=[],
+                    vision_just_disabled=False,
                     state=state,
                     nudge_rounds=nudge_rounds,
                     nudge_deadline=nudge_deadline,
@@ -369,23 +343,22 @@ class AgentLoopMixin:
                     messages=messages,
                     is_group=is_group,
                     rendered_user_ids=rendered_user_ids,
+                    state=state,
                 )
             # 保存编号映射（每轮更新）
             event.message_number_map = numbering.mapping
 
-            # CANCELLED 是终态；不得通过群聊寿命循环把它直接改回 GENERATING。
+            # CANCELLED 是终态；不得通过挂起恢复把它直接改回 GENERATING。
             if state.cancelled or event.state == ReplyState.CANCELLED:
                 break
 
             # 未回复且非取消 → 异常，结束
             if not state.reply_sent and not state.cancelled:
                 break
+            # 管线寿命：不再按回复次数销毁。每次回复后都挂起等待新消息/通知，
+            # 只有挂起静默超时（默认 4 小时）或显式取消/致命错误才结束管线。
             if is_group:
-                (
-                    group_lifespan,
-                    cost_pipeline_extension_budget,
-                    resume_pipeline,
-                ) = await self._agent_group_pipeline_tail(
+                if await self._agent_group_pipeline_tail(
                     event=event,
                     queue=queue,
                     queue_copy=queue_copy,
@@ -395,14 +368,8 @@ class AgentLoopMixin:
                     rendered_user_ids=rendered_user_ids,
                     state=state,
                     is_group=is_group,
-                    group_lifespan=group_lifespan,
-                    cost_pipeline_extension_budget=cost_pipeline_extension_budget,
-                    prompt=prompt,
-                    vision_context=vision_context,
-                    native_vision_active=native_vision_active,
                     reset_silent_deadline=reset_silent_deadline,
-                )
-                if resume_pipeline:
+                ):
                     continue
                 break
             # 非私聊 → 结束（兜底）
@@ -415,6 +382,7 @@ class AgentLoopMixin:
                 queue_copy=queue_copy,
                 numbering=numbering,
                 messages=messages,
+                state=state,
                 native_vision_active=native_vision_active,
                 vision_context=vision_context,
             ):

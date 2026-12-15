@@ -6,17 +6,11 @@ from .tool_text import _clip_tool_summary, _render_tool_result_template
 
 class ToolResultsMixin:
     def _get_tool_result_full_keep(self) -> int:
-        """重新构建提示词后保留完整内容的最近工具返回条数。"""
-        if self._config is None:
-            return 10
-        value = getattr(self._config.chat, "tool_result_full_keep", 10)
-        return value if isinstance(value, int) and value >= 0 else 10
+        return 10
+
     def _get_tool_result_summary_chars(self) -> int:
-        """非基础工具压缩后保留的结果摘要字符数。"""
-        if self._config is None:
-            return 200
-        value = getattr(self._config.chat, "tool_result_summary_chars", 200)
-        return value if isinstance(value, int) and value > 0 else 200
+        return 200
+
     def _render_compressed_tool_result(
         self, tool_name: str, content: object, summary_chars: int
     ) -> str:

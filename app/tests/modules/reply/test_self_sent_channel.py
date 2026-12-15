@@ -347,9 +347,14 @@ def test_assistant_messages_carry_no_render_prefix() -> None:
     assert assistant == ["在的"]
     assert "AAA大肥鱼" not in assistant[0]
     assert "[msg_id=" not in assistant[0]
-    # user 侧仍是「[msg_id=...] 编号: 名字: 正文」
+    # user 侧仍是「[msg_id=...] 编号: [时间] 名字: 正文」；
+    # 时间标注是这条消息自己的绝对时间（不随新消息重算），这里按它的 occurred_at 断言。
+    from neobot_app.time_context import from_epoch_seconds
+
+    occurred_at = queue.entries(QUEUE_KEY)[0].occurred_at
+    stamp = from_epoch_seconds(occurred_at).strftime("%m-%d %H:%M")
     assert [m for m in user if m.startswith("[msg_id=")] == [
-        "[msg_id=1] 1: [刚刚] 群友: 在吗"
+        f"[msg_id=1] 1: [{stamp}] 群友: 在吗"
     ]
 
 

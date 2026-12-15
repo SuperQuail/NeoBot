@@ -18,6 +18,11 @@ from neobot_app.runtime.temp_cleaner import TempCleaner
 from neobot_app.statistics.balance import BalanceChecker
 
 
+_BROWSER_IDLE_SECONDS = 600
+_BROWSER_HOLD_MINUTES = 120
+_SANDBOX_TEMP_MAX_AGE_SECONDS = 1800
+
+
 def _auto_install_chromium() -> bool:
     """尝试通过 Playwright 自动下载 Chromium。"""
     from neobot_app.observability.logging import LoguruLoggerFactory
@@ -174,10 +179,10 @@ def build_browser_components(
         logger.warning("浏览器已启用但未能找到或下载 Chromium，浏览器功能不可用")
         return result
 
-    idle_timeout = int(getattr(browser_cfg, "auto_close_idle_seconds", 600)) // 60
+    idle_timeout = _BROWSER_IDLE_SECONDS // 60
     lifecycle_manager = BrowserLifecycleManager(
         idle_timeout_minutes=max(idle_timeout, 1),
-        hold_max_minutes=browser_cfg.hold_max_minutes,
+        hold_max_minutes=_BROWSER_HOLD_MINUTES,
     )
     browser_instance = BrowserAgentWrapper(
         data_dir=data_dir / "browser",
@@ -306,7 +311,7 @@ def build_sandbox_components(
     )
     result["temp_cleaner"] = TempCleaner(
         temp_dir=data_dir / "sandbox" / "temp",
-        max_age_seconds=sandbox_cfg.temp_max_age_seconds,
+        max_age_seconds=_SANDBOX_TEMP_MAX_AGE_SECONDS,
         logger=None,  # injected below
     )
     result["sandbox_maintenance_manager"] = SandboxMaintenanceManager(

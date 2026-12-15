@@ -120,12 +120,16 @@ class ModelsMixin:
         response = await self._finish_config_write(
             request, document, payload, "模型库已保存"
         )
-        if resolved.get("model_ref"):
+        if resolved.get("model_ref") or resolved.get("pruned"):
             try:
                 body = json.loads(response.body.decode("utf-8"))
             except Exception:
                 return response
-            body["saved_model_ref"] = resolved["model_ref"]
+            if resolved.get("model_ref"):
+                body["saved_model_ref"] = resolved["model_ref"]
+            # 被裁掉的字段名（面板据此提示「已清理 N 个对 Magpie 无意义的字段」）
+            if resolved.get("pruned"):
+                body["pruned_fields"] = list(resolved["pruned"])
             return web.json_response(body)
         return response
 

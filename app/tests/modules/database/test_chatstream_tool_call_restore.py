@@ -1,8 +1,9 @@
-"""ChatStream 启动恢复：发送工具 full + 非发送工具 compact（软重启）。
+"""ChatStream 启动恢复：工具调用历史（软重启）一律带完整参数/结果还原。
 
 工具调用历史落盘后，软重启时本地记录必须能还原成 role_messages 里的工具调用：
-- 发送工具（send_reply 图片/文字等）带正文与完整 tool_call，恢复为 full 历史；
-- 非发送工具（web_search 等）没有正文，恢复为 compact（只留工具名 + 成败）；
+- 发送工具（send_reply 图片/文字等）带正文与完整 tool_call，恢复为完整历史；
+- 非发送工具（web_search 等）没有正文，同样恢复完整参数与结果（最近窗口内的
+  历史是原文保留区，不裁剪工具内容）；
 - 空 text 工具记录不能变成空白用户/assistant 消息，也不能被去重逻辑吞掉；
 - 与后端历史按 occurred_at 合并顺序稳定，队列裁剪后 tool_call/回执仍成对。
 """
@@ -289,11 +290,11 @@ async def test_restore_send_tool_with_text_record_via_production_writer(uow_fact
     assert "[图片:tmp_abc" in json.loads(_results(_rebuilt(queue))[0]["content"])["image_index"]
 
 
-# ── 非发送工具：compact 历史 ────────────────────────────────────────
+# ── 非发送工具：完整参数/结果回放 ───────────────────────────────────
 
 
-async def test_restore_compact_tool_success_hides_arguments_and_result(uow_factory):
-    """非发送工具成功：只恢复工具名 + ok，参数/结果内容不进聊天历史。"""
+async def test_restore_tool_call_keeps_arguments_and_result(uow_factory):
+    """非发送工具成功：参数/结果原样恢复（最近窗口内的历史不裁剪工具内容）。"""
     await _save(
         uow_factory,
         event_id="tool:call-search-ok",
@@ -316,15 +317,18 @@ async def test_restore_compact_tool_success_hides_arguments_and_result(uow_facto
     ]
     call = _calls(messages)[0]
     assert call["function"]["name"] == "web_search"
-    assert call["function"]["arguments"] == "{}"
-    assert json.loads(_results(messages)[0]["content"]) == {"ok": True}
+    assert json.loads(call["function"]["arguments"]) == {"q": _SECRET_ARG}
+    assert json.loads(_results(messages)[0]["content"]) == {
+        "ok": True,
+        "value": _SECRET_RESULT,
+    }
     rendered = json.dumps(messages, ensure_ascii=False)
-    assert _SECRET_ARG not in rendered
-    assert _SECRET_RESULT not in rendered
+    assert _SECRET_ARG in rendered
+    assert _SECRET_RESULT in rendered
 
 
-async def test_restore_compact_tool_failure_only_reports_ok_false(uow_factory):
-    """非发送工具失败：只显示 ok:false，错误正文/参数不泄漏。"""
+async def test_restore_tool_call_failure_keeps_error_and_marks_failed(uow_factory):
+    """非发送工具失败：错误正文与参数一并恢复，且回执标 ok:false。"""
     await _save(
         uow_factory,
         event_id="tool:call-search-fail",
@@ -337,14 +341,17 @@ async def test_restore_compact_tool_failure_only_reports_ok_false(uow_factory):
     messages = _rebuilt(queue)
     call = _calls(messages)[0]
     assert call["function"]["name"] == "web_search"
-    assert call["function"]["arguments"] == "{}"
-    assert json.loads(_results(messages)[0]["content"]) == {"ok": False}
+    assert json.loads(call["function"]["arguments"]) == {"q": _SECRET_ARG}
+    assert json.loads(_results(messages)[0]["content"]) == {
+        "ok": False,
+        "error": _SECRET_RESULT,
+    }
     rendered = json.dumps(messages, ensure_ascii=False)
-    assert _SECRET_ARG not in rendered
-    assert _SECRET_RESULT not in rendered
+    assert _SECRET_ARG in rendered
+    assert _SECRET_RESULT in rendered
 
 
-async def test_restore_compact_tool_via_production_writer(uow_factory):
+async def test_restore_tool_call_via_production_writer(uow_factory):
     """端到端：sender.persist_tool_call 写入的 tool: 记录能被启动恢复还原。"""
     from neobot_app.message.queue import SelfSentToolCall
 
@@ -373,7 +380,8 @@ async def test_restore_compact_tool_via_production_writer(uow_factory):
     messages = _rebuilt(queue)
     assert [item["role"] for item in messages] == ["user", "assistant", "tool"]
     assert _calls(messages)[0]["id"] == "call-e2e"
-    assert _SECRET_ARG not in json.dumps(messages, ensure_ascii=False)
+    assert json.loads(_calls(messages)[0]["function"]["arguments"]) == {"q": _SECRET_ARG}
+    assert _SECRET_ARG in json.dumps(messages, ensure_ascii=False)
 
 
 # ── 空正文与顺序 ───────────────────────────────────────────────────

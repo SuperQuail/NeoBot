@@ -84,7 +84,9 @@ async def test_build_prompt_appends_hint_to_context_blocks() -> None:
     prompt = await orch._build_prompt(_event(), queue=SimpleNamespace(), queue_key="42", context_blocks=context)
 
     assert prompt.startswith("系统提示词")
-    assert "<@>这是@你的消息,你应该优先用 send_reply 回复<@>" in prompt
+    # @ 优先级提示属于每轮变化的尾部动态块（TAIL_DATA），不进 system：
+    # system 是消息序列第 0 条，变一个字节整条请求的前缀缓存归零。
+    assert "<@>这是@你的消息,你应该优先用 send_reply 回复<@>" not in prompt
     assert [block["role"] for block in context] == ["user"]
     assert "wait" in context[0]["content"]
 

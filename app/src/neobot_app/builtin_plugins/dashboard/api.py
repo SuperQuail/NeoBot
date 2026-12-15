@@ -20,6 +20,7 @@ from .api_parts.plugin_views import PluginViewsMixin
 from .api_parts.config import ConfigMixin
 from .api_parts.deploy import DeployMixin
 from .api_parts.models import ModelsMixin
+from .api_parts.magpie import MagpieMixin
 from .api_parts.prompts import PromptsMixin
 from .api_parts.chat_flows import ChatFlowsMixin
 from .api_parts.archives import ArchivesMixin
@@ -78,6 +79,7 @@ class DashboardApi(
     ConfigMixin,
     DeployMixin,
     ModelsMixin,
+    MagpieMixin,
     PromptsMixin,
     ChatFlowsMixin,
     ArchivesMixin,

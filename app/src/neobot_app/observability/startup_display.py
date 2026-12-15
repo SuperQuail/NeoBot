@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from rich import box
 from rich.console import Console, Group
 from rich.panel import Panel
 from rich.table import Table
@@ -91,6 +92,9 @@ def display_startup_result(
             border_style="green" if ready else "yellow",
             padding=(1, 1),
             expand=True,
+            # 卡片外观是设计的一部分：不随 rich 的 legacy Windows 检测或重定向输出变成方角。
+            box=box.ROUNDED,
+            safe_box=False,
         )
     )
     output.print()

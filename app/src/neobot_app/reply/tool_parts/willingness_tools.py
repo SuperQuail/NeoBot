@@ -157,6 +157,8 @@ class _WillingnessToolsMixin:
         if credential is not None:
             return None
         if self._auto_review and self._reviewer is not None:
+            from neobot_app.agent_tools.review import review_settings_from_config
+
             allowed, reason, code = await review_action(
                 self._reviewer,
                 action=action,
@@ -164,6 +166,10 @@ class _WillingnessToolsMixin:
                 params={"purpose": purpose, "chat_flow": chat_flow},
                 timeout=self._review_timeout,
                 domain="QQ bot reply willingness",
+                # 全局回复意愿/配置修改属于显式凭据门控：必须审查，不参与「低风险放行」
+                force=True,
+                settings=review_settings_from_config(self._config),
+                chat_flow=chat_flow,
             )
             if allowed:
                 return None

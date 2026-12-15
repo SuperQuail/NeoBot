@@ -1,7 +1,7 @@
 """外部集成段：联网搜索、B 站与语音识别配置。"""
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from .core import ID_CONFIG_NOTE
 
@@ -13,18 +13,6 @@ class WebSearchConfig:
     enabled: bool = field(
         default=True,
         metadata={"description": "是否启用联网搜索工具包；关闭后搜索工具不会注册"},
-    )
-    preview_pages_limit: Optional[int] = field(
-        default=30,
-        metadata={"description": "单次搜索返回结果总数上限（含主查询+所有变体），默认 30"},
-    )
-    max_search_rounds: Optional[int] = field(
-        default=5,
-        metadata={"description": "单次会话最多搜索轮次，默认 5"},
-    )
-    variant_result_limit: Optional[int] = field(
-        default=6,
-        metadata={"description": "研究模式中每个变体查询返回的最大结果数，默认 6"},
     )
     engines: Optional[List[str]] = field(
         default_factory=lambda: ["bing", "duckduckgo"],
@@ -45,19 +33,6 @@ class WebSearchConfig:
             )
         },
     )
-    browser_timeout_seconds: Optional[float] = field(
-        default=8.0,
-        metadata={"description": "浏览器检索通道单次预算（秒），默认 8（实测单次约 1s）"},
-    )
-    engine_timeout_seconds: Optional[Dict[str, float]] = field(
-        default=None,
-        metadata={
-            "description": (
-                "按引擎覆盖单级预算（秒），例如 {\"duckduckgo\": 15}。"
-                "不填时 duckduckgo 用 15s（部署实测它慢）。"
-            )
-        },
-    )
     deepseek_enabled: bool = field(
         default=True,
         metadata={
@@ -67,14 +42,6 @@ class WebSearchConfig:
                 "或本项为 false 时才走免费链路。Key 复用 env 的 DeepSeek_APIKey。"
             )
         },
-    )
-    deepseek_timeout_seconds: float = field(
-        default=20.0,
-        metadata={"description": "DeepSeek Search 单次请求超时（秒）"},
-    )
-    deepseek_quota_cooldown_seconds: int = field(
-        default=300,
-        metadata={"description": "DeepSeek 额度不足/Key 失效后隐藏多久（秒，默认 5 分钟）"},
     )
 
 
@@ -98,22 +65,6 @@ class Bilibili:
         default=False,
         metadata={"description": "是否自动回复B站私信（默认关闭）"},
     )
-    login_timeout_seconds: int = field(
-        default=180,
-        metadata={"description": "二维码登录等待超时（秒）"},
-    )
-    max_replies_per_poll: int = field(
-        default=50,
-        metadata={"description": "每轮最多回复多少条（积压会进入回复池，下一轮继续）"},
-    )
-    max_send_failures: int = field(
-        default=3,
-        metadata={"description": "同一条B站评论/私信/一次性定时弹幕发送失败上限；达到后标记无法回复（默认 3）"},
-    )
-    reply_cooldown_seconds: float = field(
-        default=60.0,
-        metadata={"description": "同一会话两次回复之间的最小间隔（秒）"},
-    )
     dynamic_diary_enabled: bool = field(
         default=False,
         metadata={"description": "是否启用 B 站动态日记（每日摘要并发布，默认关闭）"},
@@ -131,18 +82,6 @@ class Bilibili:
     cookie_file: str = field(
         default="data/bilibili/cookies.json",
         metadata={"description": "B站登录 cookie 保存路径（相对数据目录）"},
-    )
-    live_interaction_cooldown_seconds: float = field(
-        default=5.0,
-        metadata={"description": "直播间自动回复同房间冷却（秒）；所有弹幕都会触发回复，节流只靠这一项"},
-    )
-    live_interaction_max_reply_chars: int = field(
-        default=20,
-        metadata={"description": "直播间弹幕回复最大字符数"},
-    )
-    live_interaction_at_only: bool = field(
-        default=True,
-        metadata={"description": "已废弃：现在所有非空弹幕都会触发回复，节流由 live_interaction_cooldown_seconds 控制"},
     )
     live_interaction_mention_names: Optional[List[str]] = field(
         default_factory=list,
@@ -166,22 +105,6 @@ class Bilibili:
         default=False,
         metadata={
             "description": "是否定时主动看一眼直播间画面并发一条弹幕（默认关闭）"
-        },
-    )
-    live_interaction_auto_look_interval_minutes: int = field(
-        default=30,
-        metadata={"description": "主动观察间隔（分钟，最小 5）"},
-    )
-    live_interaction_summary_every: int = field(
-        default=200,
-        metadata={
-            "description": "直播间弹幕自动总结间隔（条）；每累计这么多条自动压缩到 group_summary（key 带 bilibili_live:room: 前缀），0 关闭"
-        },
-    )
-    live_interaction_screenshot_replies: bool = field(
-        default=False,
-        metadata={
-            "description": "是否把每条自动回复时的直播画面截图保存到数据目录（默认关闭）"
         },
     )
     live_interaction_reply_chance: float = field(
@@ -215,10 +138,6 @@ class ASR:
     enabled: bool = field(
         default=True,
         metadata={"description": "是否启用外部 ASR（默认开启；实际调用受各功能开关控制）"},
-    )
-    provider: str = field(
-        default="siliconflow",
-        metadata={"description": "ASR 供应商：siliconflow / openai_compatible"},
     )
     model: str = field(
         default="XingChenAGI/XingChenASR-V3.2-Ultra",

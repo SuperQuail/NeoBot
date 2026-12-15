@@ -13,6 +13,7 @@ from neobot_app.message.numbering import MessageNumbering
 from neobot_app.reply.event import ReplyEvent, ReplyState
 from neobot_app.reply.orchestrator import ReplyOrchestrator
 from neobot_app.reply.orchestrator_parts.agent_prompt import AgentPromptMixin
+from neobot_app.reply.orchestrator_parts.agent_state import AgentLoopState
 from neobot_contracts.ports.logging import NullLogger
 
 ONEBOT_ACCOUNT = 11111
@@ -80,6 +81,12 @@ class _PromptStub(AgentPromptMixin):
         self._provider = None
         self._prompt_store = None
         self.captured_numbering = None
+
+    def _is_official_platform(self, event) -> bool:
+        return False
+
+    def _is_at_mentioned_event(self, event) -> bool:
+        return False
 
     def _resolve_last_reply(self, queue, queue_key):
         return None, False
@@ -171,6 +178,7 @@ async def test_agent_inject_new_entries_uses_event_bot_account(monkeypatch):
         messages=[],
         is_group=False,
         rendered_user_ids=set(),
+        state=AgentLoopState(),
     )
 
     assert captured["bot_account"] == OFFICIAL_ACCOUNT
@@ -183,7 +191,6 @@ async def test_private_pipeline_tail_uses_event_bot_account(monkeypatch):
     orch = _orchestrator(_config(99999), None)
     orch._logger = NullLogger()
     orch._estimate_tokens = lambda messages: 1
-    orch._get_private_chat_max_tokens = lambda: 1_000_000
 
     async def _suspend(queue, queue_copy, queue_key):
         return [object()], None
@@ -200,83 +207,10 @@ async def test_private_pipeline_tail_uses_event_bot_account(monkeypatch):
         queue_copy=SimpleNamespace(),
         numbering=MessageNumbering(),
         messages=[],
+        state=AgentLoopState(),
         native_vision_active=False,
         vision_context=SimpleNamespace(request_messages=lambda messages: messages),
     )
 
     assert continued is True
     assert captured["bot_account"] == OFFICIAL_ACCOUNT
-
-
-# ── observability：成本续用的重启渲染 ──────────────────────────────
-
-
-class _Estimate:
-    cost = 1.0
-
-    @staticmethod
-    def cheaper_than_full_miss() -> bool:
-        return True
-
-
-class _Calculator:
-    def estimate_cost(self, key, text):
-        return _Estimate()
-
-
-def _cost_orchestrator(config) -> ReplyOrchestrator:
-    orch = _orchestrator(config, None)
-    orch._cost_pipeline_enabled = lambda: True
-    orch._cache_calculator = _Calculator()
-    orch._provider = None
-    orch._show_boundary_markers = lambda: False
-    return orch
-
-
-def test_cost_restart_render_uses_explicit_event_account(monkeypatch):
-    """重启成本渲染收到事件账号时优先使用它。"""
-    captured: dict = {}
-
-    def fake_build(queue, queue_key, **kwargs):
-        captured.update(kwargs)
-        return [{"role": "user", "content": "历史消息" * 5}]
-
-    monkeypatch.setattr(role_messages, "build_role_messages", fake_build)
-    orch = _cost_orchestrator(_config(99999))
-
-    assert (
-        orch._cache_continue_cheaper_than_restart(
-            [{"role": "user", "content": "你好" * 20}],
-            "system prompt",
-            SimpleNamespace(),
-            "42",
-            MessageNumbering(),
-            bot_account=OFFICIAL_ACCOUNT,
-        )
-        is True
-    )
-    assert captured["bot_account"] == OFFICIAL_ACCOUNT
-
-
-def test_cost_restart_render_falls_back_to_config_account(monkeypatch):
-    """未传事件账号时回退提供者主账号（未解析/单通道即 config）。"""
-    captured: dict = {}
-
-    def fake_build(queue, queue_key, **kwargs):
-        captured.update(kwargs)
-        return [{"role": "user", "content": "历史消息" * 5}]
-
-    monkeypatch.setattr(role_messages, "build_role_messages", fake_build)
-    orch = _cost_orchestrator(_config(99999))
-
-    assert (
-        orch._cache_continue_cheaper_than_restart(
-            [{"role": "user", "content": "你好" * 20}],
-            "system prompt",
-            SimpleNamespace(),
-            "42",
-            MessageNumbering(),
-        )
-        is True
-    )
-    assert captured["bot_account"] == 99999

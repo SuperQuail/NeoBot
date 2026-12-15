@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/audio/
   - app/src/neobot_app/analysis/
   - app/src/neobot_app/bilibili/
-verified_against: 156ac685
-verified_hash: 4acff7fc4e25
+verified_against: 3e445558
+verified_hash: e1109aa3b2e8
 ---
 
 # 21 网页解析 · 音频 · 本地分析 · 视频抽帧

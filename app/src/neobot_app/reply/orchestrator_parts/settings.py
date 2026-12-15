@@ -46,11 +46,7 @@ class SettingsMixin:
                 return val
         return _chat_default("reply_cooldown_seconds")
     def _get_wait_cooldown_seconds(self) -> int:
-        if self._config is not None:
-            val = getattr(self._config.chat, "wait_cooldown_seconds", None)
-            if isinstance(val, int):
-                return val
-        return _chat_default("wait_cooldown_seconds")
+        return 60
     def _get_sentence_cooldown_seconds(self) -> float:
         if self._config is not None:
             val = getattr(self._config.chat, "reply_sentence_cooldown_seconds", None)
@@ -92,28 +88,12 @@ class SettingsMixin:
     def _get_silent_nudge_settings(self) -> tuple[bool, int, int, float, int]:
         """读取沉默提醒(nudge)配置,容忍缺省与 None:返回 (开关, 首次轮数, 后续轮数, 秒数, 上限)。"""
         enabled = bool(_chat_default("silent_nudge_enabled"))
-        first_rounds = int(_chat_default("silent_nudge_first_rounds"))
-        repeat_rounds = int(_chat_default("silent_nudge_repeat_rounds"))
-        seconds = float(_chat_default("silent_nudge_seconds"))
-        max_emitted = int(_chat_default("silent_nudge_max"))
         if self._config is not None:
             chat = getattr(self._config, "chat", None)
             val = getattr(chat, "silent_nudge_enabled", None)
             if isinstance(val, bool):
                 enabled = val
-            val = getattr(chat, "silent_nudge_first_rounds", None)
-            if isinstance(val, int) and not isinstance(val, bool):
-                first_rounds = max(0, val)
-            val = getattr(chat, "silent_nudge_repeat_rounds", None)
-            if isinstance(val, int) and not isinstance(val, bool):
-                repeat_rounds = max(0, val)
-            val = getattr(chat, "silent_nudge_seconds", None)
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
-                seconds = max(0.0, float(val))
-            val = getattr(chat, "silent_nudge_max", None)
-            if isinstance(val, int) and not isinstance(val, bool):
-                max_emitted = max(0, val)
-        return enabled, first_rounds, repeat_rounds, seconds, max_emitted
+        return enabled, 5, 10, 45.0, 3
     def _get_io_timeout_seconds(self) -> float:
         return 30.0
     def _get_dependency_timeout_seconds(self) -> float:
@@ -133,20 +113,8 @@ class SettingsMixin:
             if timeout > 0:
                 return timeout
         return 120.0
-    def _get_private_chat_max_tokens(self) -> int:
-        if self._config is not None:
-            val = getattr(self._config.chat, "private_chat_max_tokens", None)
-            if isinstance(val, int) and val > 0:
-                return val
-        return _chat_default("private_chat_max_tokens")
     def _get_private_chat_new_message_collect_seconds(self) -> float:
-        if self._config is not None:
-            val = getattr(
-                self._config.chat, "private_chat_new_message_collect_seconds", None
-            )
-            if isinstance(val, (int, float)) and val > 0:
-                return float(val)
-        return float(_chat_default("private_chat_new_message_collect_seconds"))
+        return 5.0
     def _get_native_vision_total_image_threshold(self) -> int:
         """原生视觉自动图片阈值（默认 10）。
 
@@ -194,29 +162,13 @@ class SettingsMixin:
         """
         return primary_bot_account(self._config)
     def _show_boundary_markers(self) -> bool:
-        if self._config is None:
-            return False
-        chat = getattr(self._config, "chat", None)
-        return bool(getattr(chat, "show_last_reply_markers", _chat_default("show_last_reply_markers")))
+        return False
     def _inject_member_archives(self) -> bool:
         """群聊是否注入群员个人档案（默认 False，由 agent 按需读取）。"""
         if self._config is None:
             return False
         chat = getattr(self._config, "chat", None)
         return bool(getattr(chat, "inject_member_archives", _chat_default("inject_member_archives")))
-    def _cost_pipeline_enabled(self) -> bool:
-        if self._config is None:
-            return False
-        chat = getattr(self._config, "chat", None)
-        enabled = bool(getattr(chat, "cost_pipeline_enabled", _chat_default("cost_pipeline_enabled")))
-        return enabled and self._cache_calculator is not None
-    def _get_cost_pipeline_threshold(self) -> int:
-        if self._config is not None:
-            chat = getattr(self._config, "chat", None)
-            val = getattr(chat, "cost_pipeline_threshold", None)
-            if isinstance(val, int) and val >= 0:
-                return val
-        return _chat_default("cost_pipeline_threshold")
     def _get_long_reply_fallback_template(self) -> str:
         return raw_text("long_reply_fallback", store=self._prompt_store)
     def _get_long_reply_max_length(self) -> int:
@@ -237,18 +189,20 @@ class SettingsMixin:
         chat = getattr(self._config, "chat", None)
         value = getattr(chat, "enable_ai_reply_regenerate_on_length_limit", True)
         return bool(value)
-    def _get_group_chat_reply_lifespan(self) -> int:
-        if self._config is not None:
-            val = getattr(self._config.chat, "group_chat_reply_lifespan", None)
-            if isinstance(val, int) and val >= 0:
-                return val
-        return 5
     def _get_group_chat_suspend_wait_seconds(self) -> int:
+        """群聊挂起静默时长（秒）：静默超过它就销毁管线，下次消息重建。默认 4 小时。"""
         if self._config is not None:
             val = getattr(self._config.chat, "group_chat_suspend_wait_seconds", None)
             if isinstance(val, int) and val > 0:
                 return val
-        return 3600
+        return _chat_default("group_chat_suspend_wait_seconds")
+    def _get_time_context_refresh_seconds(self) -> float:
+        """模型可见时间上下文的最小刷新间隔（秒，默认 600）；0 表示每次模型调用都注入。"""
+        if self._config is not None:
+            val = getattr(self._config.chat, "time_context_refresh_seconds", None)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                return float(val)
+        return float(_chat_default("time_context_refresh_seconds"))
     def _get_at_mention_reply_delay_seconds(self) -> float:
         if self._config is not None:
             val = getattr(self._config.chat, "at_mention_reply_delay_seconds", None)

@@ -279,7 +279,10 @@ class ReferencesMixin:
         self._logger.debug(
             "参考图生图请求 /images/edits", count=len(decoded), field=field
         )
-        return await client.post("/images/edits", data=data, files=files)
+        from neobot_app.magpie.media import native_path
+
+        endpoint = await native_path(client, registered_model, "images/edits")
+        return await client.post(endpoint, data=data, files=files)
 
     async def _extract_image_bytes(self, data: dict[str, Any]) -> bytes:
         items = data.get("data")

@@ -82,14 +82,11 @@ async function tick() {
 }
 
 async function chooseModel(trigger: HTMLElement, label: string) {
-  await act(async () => {
-    fireEvent.keyDown(trigger, { key: 'ArrowDown' });
-  });
-  const option = screen.getByRole('option', { name: label });
-  await act(async () => {
-    option.focus();
-    fireEvent.keyDown(option, { key: 'Enter' });
-  });
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    await act(async () => fireEvent.click(trigger));
+  }
+  const candidate = screen.getByRole('button', { name: new RegExp(label) });
+  await act(async () => fireEvent.click(candidate));
 }
 
 beforeEach(() => {
@@ -130,8 +127,8 @@ describe('配置面板自动读取', () => {
       panel: <AssignPanel />,
       read: api.configModels,
       assertRecovered: () =>
-        expect(screen.getByRole('combobox', { name: '主对话使用的模型' })).toHaveTextContent(
-          '原始模型 · main',
+        expect(screen.getByRole('button', { name: '主对话使用的模型' })).toHaveTextContent(
+          '原始模型',
         ),
     },
   ])('$name 首次读取失败后，下一周期无需点击即可恢复', async ({ panel, read, assertRecovered }) => {
@@ -212,14 +209,14 @@ describe('配置面板自动读取', () => {
       ok({ ...MODELS, assignments: { roles: { primary_chat_model: 'missing' } } }),
     );
     await mount(<AssignPanel />);
-    const select = screen.getByRole('combobox', { name: '主对话使用的模型' });
-    expect(select).toHaveAttribute('aria-invalid', 'true');
+    const select = screen.getByRole('button', { name: '主对话使用的模型' });
+    expect(select).toHaveAccessibleDescription(/模型库中不存在：missing/);
     vi.mocked(api.configModels).mockResolvedValue(
       ok({ ...MODELS, revision: '00000000000000000000000000000008' }),
     );
     await tick();
-    expect(select).toHaveTextContent('原始模型 · main');
-    expect(select).toHaveAttribute('aria-invalid', 'false');
+    expect(select).toHaveTextContent('原始模型');
+    expect(select).not.toHaveAccessibleDescription(/模型库中不存在/);
     expect(screen.queryByRole('button', { name: '刷新' })).not.toBeInTheDocument();
     expect(notify).not.toHaveBeenCalled();
   });
@@ -382,13 +379,13 @@ describe('配置面板自动读取', () => {
     const pending = deferred<Result<ModelsPayload>>();
     vi.mocked(api.configModels).mockReturnValueOnce(pending.promise);
     await tick();
-    const select = screen.getByRole('combobox', { name: '主对话使用的模型' });
-    await chooseModel(select, '推理模型 · reason');
+    const select = screen.getByRole('button', { name: '主对话使用的模型' });
+    await chooseModel(select, '推理模型');
     await act(async () => {
       pending.resolve(ok({ ...MODELS, revision: '00000000000000000000000000000088' }));
     });
     await tick();
-    expect(select).toHaveTextContent('推理模型 · reason');
+    expect(select).toHaveTextContent('推理模型');
     expect(api.configModels).toHaveBeenCalledTimes(2);
     vi.mocked(api.modelsAssignmentsSave).mockResolvedValue({
       ok: false,

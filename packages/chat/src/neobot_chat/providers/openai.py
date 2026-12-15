@@ -10,12 +10,49 @@ from neobot_chat.providers.base import (
     normalized_tool_calls,
     set_finish_reason,
 )
+from neobot_chat.providers.usage import openai_usage_fields
 from neobot_chat.providers.vision import to_openai_content
+from neobot_chat.reasoning_replay import REPLAY_NEVER, with_reasoning
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
 
 
 class OpenAIProvider(BaseHTTPProvider):
     """OpenAI Chat Completions API 实现"""
+
+    #: OpenAI Chat Completions 没有 reasoning 输入字段（o 系列只用 ``reasoning.effort``
+    #: 控制强度，不回传内容），硬塞 ``reasoning_content`` 会被严格端点判 400。
+    #: 第三方网关（SiliconFlow / OpenRouter 等）即便**返回**思考，也不可假定它能收回去。
+    reasoning_replay_policy = REPLAY_NEVER
+
+    @staticmethod
+    def _reasoning_text(payload: dict[str, Any]) -> str | None:
+        """从响应/增量里取思考文本。
+
+        兼容两种命名：DeepSeek 系网关的 ``reasoning_content``，以及 OpenRouter 一系的
+        ``reasoning``（可能是字符串，也可能是分段数组）。只为「看得到思考」，不回放。
+        """
+        for key in ("reasoning_content", "reasoning", "thinking"):
+            value = payload.get(key)
+            if isinstance(value, str) and value:
+                return value
+            if isinstance(value, list):
+                parts = [
+                    str(block.get("text") or block.get("content") or "")
+                    for block in value
+                    if isinstance(block, dict)
+                ]
+                text = "".join(parts)
+                if text:
+                    return text
+        return None
+
+    @classmethod
+    def _with_reasoning(cls, message: Message, text: str | None) -> Message:
+        """把思考挂到消息的中立载体上（只供观测/落库，不回放给 API）。"""
+        if not text:
+            return message
+        message["extensions"] = with_reasoning(message.get("extensions"), text=text, provider="openai")
+        return message
 
     def __init__(
         self,
@@ -151,15 +188,16 @@ class OpenAIProvider(BaseHTTPProvider):
         if tool_calls:
             result["tool_calls"] = normalized_tool_calls(tool_calls)
 
+        self._with_reasoning(result, self._reasoning_text(choice))
+
         set_finish_reason(result, raw_choice.get("finish_reason"))
 
         usage = data.get("usage")
         if isinstance(usage, dict):
             extensions = dict(result.get("extensions") or {})
-            extensions["usage"] = {
-                "input_tokens": usage.get("prompt_tokens", 0),
-                "output_tokens": usage.get("completion_tokens", 0),
-            }
+            # 缓存命中（prompt_tokens_details.cached_tokens 等）必须归一化，
+            # 否则统计页的命中率恒为 0（口径见 providers/usage.py）
+            extensions["usage"] = openai_usage_fields(usage)
             result["extensions"] = extensions
 
         return result
@@ -172,8 +210,10 @@ class OpenAIProvider(BaseHTTPProvider):
         payload = self._build_payload(messages, tools, stream=True)
 
         content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         tool_calls_map: dict[int, ToolCall] = {}
         finish_reason: str | None = None
+        stream_usage: dict[str, Any] | None = None
 
         async for line in self._stream_with_retry(
             "POST", "/chat/completions", json=payload
@@ -189,6 +229,10 @@ class OpenAIProvider(BaseHTTPProvider):
                 data = json.loads(data_str)
             except json.JSONDecodeError:
                 continue
+            usage_data = data.get("usage")
+            if isinstance(usage_data, dict):
+                # 流式 usage 通常在最后一个 chunk（stream_options.include_usage）
+                stream_usage = openai_usage_fields(usage_data)
             choices = data.get("choices", [])
             if not choices:
                 continue
@@ -196,6 +240,11 @@ class OpenAIProvider(BaseHTTPProvider):
             if isinstance(chunk_finish_reason, str) and chunk_finish_reason:
                 finish_reason = chunk_finish_reason
             delta = choices[0].get("delta", {})
+
+            reasoning_delta = self._reasoning_text(delta)
+            if reasoning_delta:
+                reasoning_parts.append(reasoning_delta)
+                yield ChatChunk(reasoning_delta=reasoning_delta)
 
             content = delta.get("content")
             if isinstance(content, str) and content:
@@ -229,8 +278,13 @@ class OpenAIProvider(BaseHTTPProvider):
             "content": "".join(content_parts) or None,
         }
         set_finish_reason(message, finish_reason)
+        self._with_reasoning(message, "".join(reasoning_parts) or None)
         if tool_calls_map:
             message["tool_calls"] = normalized_tool_calls(
                 [tool_calls_map[i] for i in sorted(tool_calls_map)]
             )
+        if stream_usage is not None:
+            extensions = dict(message.get("extensions") or {})
+            extensions["usage"] = stream_usage
+            message["extensions"] = extensions
         yield ChatChunk(message=message)

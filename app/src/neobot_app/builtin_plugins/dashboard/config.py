@@ -28,6 +28,10 @@ class DashboardConfig(BaseModel):
         le=65535,
         description="监听端口。被占用时从该端口起向后自动尝试 10 个端口。",
     )
+    magpie_web_port: int = Field(
+        default=9982, ge=1, le=65535,
+        description="托管 Magpie 独立管理页的本机端口，重启面板后生效。",
+    )
     base_path: str = Field(
         default="",
         description="访问前缀，用于反向代理子路径部署（如 /neobot），留空表示根路径。",

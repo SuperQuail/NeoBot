@@ -23,26 +23,17 @@ def _web_search_config_dict(config: Any) -> dict[str, Any]:
     engines = getattr(section, "engines", None)
     result: dict[str, Any] = {
         "engines": list(engines) if engines else ["bing", "duckduckgo"],
-        "max_rounds": int(getattr(section, "max_search_rounds", None) or 5),
-        "preview_pages_limit": int(getattr(section, "preview_pages_limit", None) or 30),
-        "variant_result_limit": int(getattr(section, "variant_result_limit", None) or 6),
+        "max_rounds": 5,
+        "preview_pages_limit": 30,
+        "variant_result_limit": 6,
         "browser_fallback": bool(getattr(section, "browser_fallback", True)),
-        "browser_timeout_seconds": float(
-            getattr(section, "browser_timeout_seconds", None) or 8.0
-        ),
+        "browser_timeout_seconds": 8.0,
         "deepseek_enabled": bool(getattr(section, "deepseek_enabled", False)),
-        "deepseek_timeout_seconds": float(
-            getattr(section, "deepseek_timeout_seconds", None) or 20.0
-        ),
-        "deepseek_quota_cooldown_seconds": int(
-            getattr(section, "deepseek_quota_cooldown_seconds", None) or 300
-        ),
+        "deepseek_timeout_seconds": 20.0,
+        "deepseek_quota_cooldown_seconds": 300,
         "deepseek_api_key": os.environ.get("DeepSeek_APIKey", "").strip(),
         "deepseek_base_url": os.environ.get("DeepSeek_URL", "").strip(),
     }
-    budgets = getattr(section, "engine_timeout_seconds", None)
-    if isinstance(budgets, dict) and budgets:
-        result["engine_budgets"] = {str(k): float(v) for k, v in budgets.items()}
     return result
 
 

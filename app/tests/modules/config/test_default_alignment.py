@@ -49,23 +49,19 @@ def test_chat_getters_fall_back_to_schema_defaults() -> None:
     schema = Chat()
     orchestrator = _bare_orchestrator(SimpleNamespace(chat=SimpleNamespace()))
     assert orchestrator._get_cooldown_seconds() == schema.reply_cooldown_seconds == 0
-    assert orchestrator._get_private_chat_max_tokens() == schema.private_chat_max_tokens
     assert orchestrator._get_silent_nudge_settings() == (
         schema.silent_nudge_enabled,
-        schema.silent_nudge_first_rounds,
-        schema.silent_nudge_repeat_rounds,
-        schema.silent_nudge_seconds,
-        schema.silent_nudge_max,
+        5,
+        10,
+        45,
+        3,
     )
 
 
 def test_chat_getters_honour_explicit_values() -> None:
-    config = SimpleNamespace(
-        chat=SimpleNamespace(reply_cooldown_seconds=0, private_chat_max_tokens=1234)
-    )
+    config = SimpleNamespace(chat=SimpleNamespace(reply_cooldown_seconds=0))
     orchestrator = _bare_orchestrator(config)
     assert orchestrator._get_cooldown_seconds() == 0
-    assert orchestrator._get_private_chat_max_tokens() == 1234
 
 
 # ── poll_interval_seconds ───────────────────────────────────────────
@@ -126,5 +122,5 @@ def test_self_heal_defaults_to_strong_reasoning_model() -> None:
 
     definition = models.get(key)
     assert definition is not None
-    assert definition.settings.deepseek_thinking_mode == "enabled"
-    assert definition.settings.deepseek_reasoning_effort in {"high", "max"}
+    # 推理强度只有顶层字段（settings 上的旧 DeepSeek 思考参数已删除）
+    assert definition.reasoning_effort in {"", "high", "max"}

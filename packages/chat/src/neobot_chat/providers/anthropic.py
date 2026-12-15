@@ -12,14 +12,23 @@ from neobot_chat.providers.base import (
     tool_arguments_object,
     tool_arguments_text,
 )
+from neobot_chat.providers.usage import anthropic_usage_fields
 from neobot_chat.providers.vision import contains_images, to_anthropic_content
+from neobot_chat.reasoning_replay import REPLAY_ALWAYS, replay_switch, with_reasoning
 from neobot_chat.schema.exceptions import NativeVisionUnsupportedError
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
+
+#: 思考块类型：只有这两种能被原样回传（``thinking`` 必须带 ``signature``）
+_THINKING_BLOCK_TYPES = frozenset({"thinking", "redacted_thinking"})
 
 
 class AnthropicProvider(BaseHTTPProvider):
     """Anthropic Messages API 实现"""
 
+    #: Anthropic extended thinking：带 ``tool_use`` 的多轮必须把 history 里的
+    #: ``thinking`` / ``redacted_thinking`` 块（含签名）原样回传，否则 API 报
+    #: ``Expected thinking ... but found text`` / 签名校验失败。
+    reasoning_replay_policy = REPLAY_ALWAYS
     def __init__(
         self,
         api_key: str,
@@ -88,7 +97,8 @@ class AnthropicProvider(BaseHTTPProvider):
         return system, converted
 
     def _convert_assistant_msg(self, msg: Message) -> dict:
-        blocks: list[dict] = []
+        # 思考块必须排在 text / tool_use 之前，且逐字节保持原样（含 signature）
+        blocks: list[dict] = self._replay_thinking_blocks(msg)
         content = msg.get("content")
         if isinstance(content, str) and content:
             blocks.append({"type": "text", "text": content})
@@ -118,6 +128,40 @@ class AnthropicProvider(BaseHTTPProvider):
             raw_arguments=raw[:200],
             reason=reason,
         )
+
+    def _replay_thinking_blocks(self, msg: Message) -> list[dict]:
+        """历史 assistant 消息里可以原样回传的思考块。
+
+        只认 provider 命名空间里存下来的**原始块**（``extensions["anthropic"].thinking_blocks``）：
+        ``thinking`` 块必须带签名，光有文本是无法回传的（API 会报签名校验失败）。
+        没有块就不放 —— 宁可少回传，也不要把伪造的思考块发给 Anthropic。
+
+        排查开关 ``NEOBOT_REASONING_REPLAY=off`` 时整体关掉。
+        """
+        if replay_switch() is False:
+            return []
+        extensions = msg.get("extensions")
+        if not isinstance(extensions, dict):
+            return []
+        anthropic = extensions.get("anthropic")
+        if not isinstance(anthropic, dict):
+            return []
+        raw_blocks = anthropic.get("thinking_blocks")
+        if not isinstance(raw_blocks, list):
+            return []
+        blocks: list[dict] = []
+        for block in raw_blocks:
+            if not isinstance(block, dict):
+                continue
+            if str(block.get("type") or "") not in _THINKING_BLOCK_TYPES:
+                continue
+            if block["type"] == "thinking":
+                # 签名是回传的必备条件：缺签名的块会被 API 拒绝，且会污染整段会话
+                signature = block.get("signature")
+                if not isinstance(signature, str) or not signature:
+                    continue
+            blocks.append(dict(block))
+        return blocks
 
     @staticmethod
     def _convert_tool_msg(msg: Message) -> dict:
@@ -175,10 +219,9 @@ class AnthropicProvider(BaseHTTPProvider):
         usage = data.get("usage")
         if isinstance(usage, dict):
             extensions = dict(result.get("extensions") or {})
-            extensions["usage"] = {
-                "input_tokens": usage.get("input_tokens", 0),
-                "output_tokens": usage.get("output_tokens", 0),
-            }
+            # cache_read_input_tokens / cache_creation_input_tokens 必须归一化：
+            # Anthropic 的 input_tokens 不含缓存读写，不补回来命中率与计费都失真
+            extensions["usage"] = anthropic_usage_fields(usage)
             result["extensions"] = extensions
 
         return result
@@ -187,6 +230,9 @@ class AnthropicProvider(BaseHTTPProvider):
     def _parse_response(data: dict) -> Message:
         result: Message = {"role": "assistant", "content": None}
         tool_calls: list[ToolCall] = []
+        thinking_parts: list[str] = []
+        redacted_parts: list[str] = []
+        thinking_blocks: list[dict] = []
 
         for block in data.get("content", []):
             block_type = block.get("type")
@@ -203,9 +249,32 @@ class AnthropicProvider(BaseHTTPProvider):
                     )
                     if tool_call is not None:
                         tool_calls.append(tool_call)
+                case "thinking":
+                    text = block.get("thinking")
+                    if isinstance(text, str) and text:
+                        thinking_parts.append(text)
+                    # 原始块（含 signature）原样留存：下一轮带 tool_use 时必须回传
+                    if isinstance(block.get("signature"), str) and block["signature"]:
+                        thinking_blocks.append(dict(block))
+                case "redacted_thinking":
+                    data_field = block.get("data")
+                    if isinstance(data_field, str) and data_field:
+                        redacted_parts.append(data_field)
+                    thinking_blocks.append(dict(block))
 
         if tool_calls:
             result["tool_calls"] = tool_calls
+        extensions = dict(result.get("extensions") or {})
+        if thinking_blocks:
+            extensions["anthropic"] = {"thinking_blocks": thinking_blocks}
+        message = with_reasoning(
+            extensions,
+            text="".join(thinking_parts) or None,
+            redacted="".join(redacted_parts) or None,
+            provider="anthropic",
+        )
+        if message:
+            result["extensions"] = message
         return result
 
     @staticmethod
@@ -252,11 +321,18 @@ class AnthropicProvider(BaseHTTPProvider):
 
         content_parts: list[str] = []
         tool_calls: list[ToolCall] = []
+        thinking_parts: list[str] = []
+        thinking_signature: list[str] = []
+        current_thinking: list[str] = []
+        redacted_parts: list[str] = []
+        thinking_blocks: list[dict] = []
+        in_thinking = False
         current_tool: ToolCall | None = None
         # content_block_start 里带的初始 input：无参工具不会有 input_json_delta，
         # 它必须成为最终的 arguments，否则会留下空串（非法 JSON）。
         current_tool_input: object = None
         finish_reason: str | None = None
+        stream_usage: dict[str, Any] | None = None
 
         event_type = ""
         async for line in self._stream_with_retry(
@@ -276,9 +352,16 @@ class AnthropicProvider(BaseHTTPProvider):
                 continue
 
             match event_type:
+                case "message_start":
+                    # 输入/缓存用量在 message_start 里先下发一次
+                    usage_start = (data.get("message") or {}).get("usage")
+                    if isinstance(usage_start, dict):
+                        stream_usage = dict(usage_start)
+
                 case "content_block_start":
                     block = data.get("content_block", {})
-                    if block.get("type") == "tool_use":
+                    block_type = block.get("type")
+                    if block_type == "tool_use":
                         current_tool = self._build_tool_call(
                             tool_id=block.get("id"),
                             tool_name=block.get("name"),
@@ -287,20 +370,59 @@ class AnthropicProvider(BaseHTTPProvider):
                             arguments="",
                         )
                         current_tool_input = block.get("input")
+                    elif block_type == "thinking":
+                        in_thinking = True
+                        thinking_signature = []
+                        current_thinking = []
+                        initial = block.get("thinking")
+                        if isinstance(initial, str) and initial:
+                            current_thinking.append(initial)
+                            thinking_parts.append(initial)
+                            yield ChatChunk(reasoning_delta=initial)
+                    elif block_type == "redacted_thinking":
+                        payload_data = block.get("data")
+                        if isinstance(payload_data, str) and payload_data:
+                            redacted_parts.append(payload_data)
+                            thinking_blocks.append(dict(block))
 
                 case "content_block_delta":
                     delta = data.get("delta", {})
-                    if delta.get("type") == "text_delta":
+                    delta_type = delta.get("type")
+                    if delta_type == "text_delta":
                         text = delta.get("text")
                         if isinstance(text, str) and text:
                             content_parts.append(text)
                             yield ChatChunk(delta=text)
-                    elif delta.get("type") == "input_json_delta" and current_tool:
+                    elif delta_type == "thinking_delta":
+                        text = delta.get("thinking")
+                        if isinstance(text, str) and text:
+                            current_thinking.append(text)
+                            thinking_parts.append(text)
+                            yield ChatChunk(reasoning_delta=text)
+                    elif delta_type == "signature_delta":
+                        signature = delta.get("signature")
+                        if isinstance(signature, str) and signature:
+                            thinking_signature.append(signature)
+                    elif delta_type == "input_json_delta" and current_tool:
                         partial_json = delta.get("partial_json")
                         if isinstance(partial_json, str):
                             current_tool["function"]["arguments"] += partial_json
 
                 case "content_block_stop":
+                    if in_thinking:
+                        # 签名只在流末尾以 signature_delta 下发；没有签名就不留块
+                        signature = "".join(thinking_signature)
+                        if signature:
+                            thinking_blocks.append(
+                                {
+                                    "type": "thinking",
+                                    "thinking": "".join(current_thinking),
+                                    "signature": signature,
+                                }
+                            )
+                        in_thinking = False
+                        thinking_signature = []
+                        current_thinking = []
                     if current_tool:
                         if not current_tool["function"]["arguments"].strip():
                             # 没有任何增量 = 无参工具，用初始 input（通常为空对象）收尾。
@@ -317,6 +439,9 @@ class AnthropicProvider(BaseHTTPProvider):
                     normalized = normalize_anthropic_stop_reason(stop_reason)
                     if normalized is not None:
                         finish_reason = normalized
+                    usage_delta = data.get("usage")
+                    if isinstance(usage_delta, dict):
+                        stream_usage = {**(stream_usage or {}), **usage_delta}
 
                 case "message_stop":
                     break
@@ -328,4 +453,17 @@ class AnthropicProvider(BaseHTTPProvider):
         set_finish_reason(message, finish_reason)
         if tool_calls:
             message["tool_calls"] = tool_calls
+        extensions = dict(message.get("extensions") or {})
+        if thinking_blocks:
+            extensions["anthropic"] = {"thinking_blocks": thinking_blocks}
+        extensions = with_reasoning(
+            extensions,
+            text="".join(thinking_parts) or None,
+            redacted="".join(redacted_parts) or None,
+            provider="anthropic",
+        )
+        if stream_usage is not None:
+            extensions["usage"] = anthropic_usage_fields(stream_usage)
+        if extensions:
+            message["extensions"] = extensions
         yield ChatChunk(message=message)
