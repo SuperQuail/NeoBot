@@ -265,7 +265,7 @@ class SentActionLog:
         fields: dict[str, Any] = {"tool": action.tool, "action": action.action}
         if exc is not None:
             fields["error_type"] = type(exc).__name__
-            fields["error"] = str(exc)
+            fields["error"] = redacted_error_text(exc)
         try:
             logger.warning(message, **fields)
         except Exception:

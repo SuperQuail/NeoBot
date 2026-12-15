@@ -38,8 +38,9 @@ def redacted_error_text(error: object, limit: int = 2048) -> str:
 
     SQLAlchemy 等异常会附带绑定参数（可能含完整工具参数 JSON），不能原样落日志。
     """
-    text = scrub_secret_values(str(error))
-    text = _INTERNAL_CONTEXT_RE.sub(lambda match: match.group(1) + "<redacted>", text)
+    text = _INTERNAL_CONTEXT_RE.sub(
+        lambda match: match.group(1) + "<redacted>", str(error)
+    )
     text = scrub_secret_values(text)
     if len(text) <= limit:
         return text
