@@ -9,7 +9,7 @@ covers:
   - packages/chat/src/neobot_chat/providers/
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - packages/chat/src/neobot_chat/reasoning.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 121490121e96
 ---
 

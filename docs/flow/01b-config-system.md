@@ -4,7 +4,7 @@ covers:
   - app/src/neobot_app/config/
   - app/src/neobot_app/runtime/hot_reload_registry.py
   - app/src/neobot_app/bootstrap/_config.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 895d8964fe65
 ---
 

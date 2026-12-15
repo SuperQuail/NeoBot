@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/message/queue.py
   - app/src/neobot_app/runtime/gateway.py
   - app/src/neobot_app/runtime/inbound_pipeline.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: c359eb957967
 ---
 

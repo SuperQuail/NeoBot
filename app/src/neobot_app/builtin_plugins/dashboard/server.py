@@ -28,6 +28,7 @@ from .bilibili_login import BilibiliQrLoginFlow
 from .qqbot_panel import QQBotPageExtension
 from .config import DashboardConfig
 from .config_manager import BotConfigManager, EnvFileManager
+from .magpie_proxy import MagpiePageProxy, is_magpie_page_path
 from .metrics import Metrics, latency_sample_capacity
 from .security import (
     IpAllowList,
@@ -171,6 +172,7 @@ class DashboardServer:
         self.env_manager = EnvFileManager(env_path=env_path, backup_dir=backup_dir, logger=logger)
         self.magpie = MagpieControl(self.data_dir, config.magpie_web_port)
         self.api = DashboardApi(console=self)
+        self._magpie_page_proxy = MagpiePageProxy(self)
         self.bilibili_login = BilibiliQrLoginFlow(lambda: self.api._service("bilibili_service"))
 
         self._config_cache: dict[str, Any] = {}
@@ -371,6 +373,8 @@ class DashboardServer:
 
             register_manager(None)
             await self.magpie.close()
+        if hasattr(self, "_magpie_page_proxy"):
+            await self._magpie_page_proxy.close()
         self.metrics.flush()
 
     # ------------------------------------------------------------------
@@ -502,6 +506,8 @@ class DashboardServer:
         self._route(app, "GET", "/favicon.ico", self._favicon)
         self._route(app, "GET", "/image/{name}", self._image)
         self._route(app, "GET", "/assets/{name}", self._asset)
+        self._route(app, "*", "/magpie", self._magpie_page)
+        self._route(app, "*", "/magpie/{tail:.*}", self._magpie_page)
         self._route(app, "GET", "/api/extensions", self.api.extensions)
         self._route(app, "GET", "/", self._index)
         # 兜底路由承接所有方法：先问 HTTP 扩展（子插件挂载的页面与接口），
@@ -556,6 +562,7 @@ class DashboardServer:
 
         # 扩展的数据接口可能不在 /api/ 下，初始化保护与会话校验必须共用这个判据。
         extension_protected = self._extension_requires_auth(path)
+        magpie_protected = is_magpie_page_path(path)
         if path in _PRE_SESSION_STATE_CHANGE_PATHS and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             # 会话建立前无法校验 CSRF token，用 Content-Type / Origin 兜住跨站提交
             guarded = _cross_site_guard(request, trust_proxy=self.config.trust_proxy_headers)
@@ -565,7 +572,11 @@ class DashboardServer:
         if not configured:
             # 未设置密码：禁止外网访问；本机只允许进入设置流程。
             # 状态接口与静态资源始终可访问，便于前端展示明确的提示。
-            if path == "/api/auth/status" or (not path.startswith(_API_PREFIX) and not extension_protected):
+            if path == "/api/auth/status" or (
+                not path.startswith(_API_PREFIX)
+                and not extension_protected
+                and not magpie_protected
+            ):
                 return await handler(request)
             if not loopback:
                 return _json_error(
@@ -595,7 +606,9 @@ class DashboardServer:
         }
         # 子插件挂载的接口（auth_prefixes）与面板 /api 一样必须先有会话；
         # 其余静态资源与 SPA 页面本身不需要鉴权（数据全部来自受保护的接口）
-        if not extension_protected and (not path.startswith(_API_PREFIX) or path in public):
+        if not extension_protected and not magpie_protected and (
+            not path.startswith(_API_PREFIX) or path in public
+        ):
             return await handler(request)
 
         token = request.headers.get("X-Token") or request.cookies.get(COOKIE_NAME) or ""
@@ -603,7 +616,7 @@ class DashboardServer:
         if session is None:
             return _json_error("需要登录", status=401)
         request["dashboard_session"] = session
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not magpie_protected:
             supplied = request.headers.get("X-CSRF-Token", "")
             if not supplied or not secrets_equal(supplied, session.csrf_token):
                 return _json_error("CSRF 校验失败，请刷新页面后重试", status=403)
@@ -638,7 +651,11 @@ class DashboardServer:
         if path == "/qqbot" or path.startswith("/qqbot/"):
             # 机器人通道页嵌在面板内容区（同源 iframe）里，保留侧栏；只允许同源嵌套。
             response.headers["X-Frame-Options"] = "SAMEORIGIN"
-        if path.startswith(_API_PREFIX) or self._extension_requires_auth(path):
+        if (
+            path.startswith(_API_PREFIX)
+            or self._extension_requires_auth(path)
+            or is_magpie_page_path(path)
+        ):
             response.headers["Cache-Control"] = "no-store"
         from .api_parts.plugin_views import apply_plugin_view_headers
 
@@ -759,6 +776,9 @@ class DashboardServer:
         except ValueError:
             return None
         return target
+
+    async def _magpie_page(self, request: web.Request) -> web.StreamResponse:
+        return await self._magpie_page_proxy.handle(request)
 
     async def _healthz(self, request: web.Request) -> web.StreamResponse:
         return web.json_response(

@@ -7,7 +7,7 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 00547ecc4129
 ---
 

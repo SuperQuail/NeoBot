@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/image/
   - app/src/neobot_app/vision_detect/
   - app/src/neobot_app/message/image_pipeline.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 714610b45aa5
 ---
 

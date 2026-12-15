@@ -2,7 +2,7 @@
 flow: 11-minigame
 covers:
   - app/src/neobot_app/builtin_plugins/minigame/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 8b5f7d1c7d06
 ---
 

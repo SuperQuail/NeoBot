@@ -130,6 +130,12 @@ class MagpieManager:
             raise RuntimeError("Magpie 未运行")
         return f"http://127.0.0.1:{self.web_port}/?k={self._web_key}"
 
+    def web_auth_cookie(self) -> tuple[str, str]:
+        """返回面板同源代理访问 Magpie web 时需要注入的 Cookie。"""
+        if not self.running or not self._web_key:
+            raise RuntimeError("Magpie 未运行")
+        return f"magpie_web_{self.web_port}", self._web_key
+
     async def status(self) -> dict[str, Any]:
         installed = self.binary.is_file() and not self.binary.is_symlink()
         error = self._error

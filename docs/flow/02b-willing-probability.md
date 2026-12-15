@@ -3,7 +3,7 @@ flow: 02b-willing-probability
 covers:
   - app/src/neobot_app/willing/
   - app/src/neobot_app/runtime/event_pipeline.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 65bf49356abb
 ---
 

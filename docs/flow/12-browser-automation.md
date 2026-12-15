@@ -3,7 +3,7 @@ flow: 12-browser-automation
 covers:
   - app/src/neobot_app/browser/
   - app/src/neobot_app/runtime/browser_lifecycle.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: b59c4c5d7fd1
 ---
 

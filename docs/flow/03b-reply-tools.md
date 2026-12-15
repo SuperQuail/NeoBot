@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/reply/tool_parts/reply_tools.py
   - app/src/neobot_app/reply/output_guard.py
   - app/src/neobot_app/reply/vision_context.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 5bf141fdff83
 ---
 

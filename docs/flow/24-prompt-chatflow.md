@@ -5,7 +5,7 @@ covers:
   - app/src/neobot_app/reply/flow_registry.py
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 95f305a42d74
 ---
 

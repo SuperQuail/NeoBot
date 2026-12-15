@@ -2,7 +2,7 @@
 flow: 15-drawing
 covers:
   - app/src/neobot_app/drawing/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 15e2c9d98433
 ---
 

@@ -198,11 +198,11 @@ describe('Magpie 网关面板', () => {
     vi.mocked(api.magpieStatus).mockResolvedValue(
       ok({ ...STATUS, installed: true, running: true, version: '0.9.1' }),
     );
-    vi.mocked(api.magpieOpen).mockResolvedValue({ ok: false, status: 403, data: null, error: '远程管理请先通过本机隧道访问面板和 Magpie 端口' } as never);
+    vi.mocked(api.magpieOpen).mockResolvedValue({ ok: false, status: 403, data: null, error: '远程管理已关闭' } as never);
 
     await openGateway();
     await user.click(await screen.findByRole('button', { name: /打开独立页面（9982）/ }));
-    expect(await screen.findByText(/远程管理请先通过本机隧道/)).toBeInTheDocument();
+    expect(await screen.findByText('远程管理已关闭')).toBeInTheDocument();
     expect(open).toHaveBeenCalledWith('about:blank', '_blank');
     expect(popup.opener).toBeNull();
     expect(popup.close).toHaveBeenCalledOnce();
@@ -210,7 +210,7 @@ describe('Magpie 网关面板', () => {
     open.mockRestore();
   });
 
-  it('在预开的窗口中进入本机 9982 管理页', async () => {
+  it('在预开的窗口中进入同源 Magpie 代理页', async () => {
     const user = userEvent.setup();
     const popup = {
       opener: window,
@@ -222,11 +222,15 @@ describe('Magpie 网关面板', () => {
     vi.mocked(api.magpieStatus).mockResolvedValue(
       ok({ ...STATUS, installed: true, running: true, version: '0.9.1' }),
     );
-    vi.mocked(api.magpieOpen).mockResolvedValue(ok({ url: 'http://127.0.0.1:9982/' }));
+    vi.mocked(api.magpieOpen).mockResolvedValue(ok({ url: '/magpie/' }));
     try {
       await openGateway();
       await user.click(await screen.findByRole('button', { name: /打开独立页面（9982）/ }));
-      await waitFor(() => expect(popup.location.replace).toHaveBeenCalledWith('http://127.0.0.1:9982/'));
+      await waitFor(() =>
+        expect(popup.location.replace).toHaveBeenCalledWith(
+          new URL('/magpie/', window.location.href).href,
+        ),
+      );
       expect(popup.opener).toBeNull();
       expect(popup.close).not.toHaveBeenCalled();
     } finally {

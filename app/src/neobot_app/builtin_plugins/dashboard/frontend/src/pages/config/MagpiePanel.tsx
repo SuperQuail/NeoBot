@@ -307,7 +307,7 @@ export default function MagpiePanel({
         {status?.running && (
           <p className="magpie-hint">
             <TriangleAlert size={14} aria-hidden="true" />
-            打开独立页面只在本机可用；远程访问请先通过本机隧道，否则会提示权限受限。
+            独立页面经控制台同源代理 `/magpie/` 访问；远端会话需开启 dashboard.allow_remote_manage。
           </p>
         )}
       </div>

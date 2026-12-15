@@ -2,7 +2,7 @@
 flow: 17-commands
 covers:
   - app/src/neobot_app/commands/
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 130ca8f87ba7
 ---
 

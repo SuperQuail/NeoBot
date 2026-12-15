@@ -9,7 +9,7 @@ covers:
   - app/src/neobot_app/reply/output_guard.py
   - app/src/neobot_app/reply/vision_context.py
   - app/src/neobot_app/reply/flow_registry.py
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: 9077f0e0124c
 ---
 

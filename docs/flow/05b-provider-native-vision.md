@@ -7,7 +7,7 @@ covers:
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/bootstrap/_providers.py
 
-verified_against: 3e445558
+verified_against: a46bb0f2
 verified_hash: b492fb1e39cd
 ---
 
