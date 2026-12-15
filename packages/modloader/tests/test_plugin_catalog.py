@@ -27,7 +27,7 @@ def _candidate(tmp_path):
         "source": {"tree_sha256": source_digest(source)},
         "artifact": {"sha256": package.sha256},
         "compatibility": {
-            "neobot": ">=2.0.2a11,<3",
+            "neobot": ">=2.0.2a11,<4",
             "python": ">=3.13,<3.15",
             "platforms": ["windows", "linux", "macos"],
         },
