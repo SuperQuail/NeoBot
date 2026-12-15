@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a1",
-  "created_at": "2026-12-15T11:25:58.165957034Z",
+  "version": "3.0.0-a2",
+  "created_at": "2026-12-15T12:05:50.711114735Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:412f9b4ae2918d355f9e1be940078910a9066f9f785389cb4c09993025420332",
+  "fingerprint": "sha256:9ad0ecbed1dd0dcc8f907b02d6b854817bddff195aee6e421e885c78de20897a",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-15T11:25:58.165957625Z"
+    "at": "2026-12-15T12:05:50.711115275Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "2.3.0",
-      "next": "3.0.0-a1",
+      "current": "3.0.0-a1",
+      "next": "3.0.0-a2",
       "bump": "major",
-      "tag": "v3.0.0a1",
+      "tag": "v3.0.0a2",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a1",
-      "tag": "v3.0.0a1",
-      "previous_tag": "v2.3.0",
+      "version": "3.0.0-a2",
+      "tag": "v3.0.0a2",
+      "previous_tag": "v3.0.0a1",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -137,6 +137,21 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/magpie-remote-proxy.md",
+      "type": "feat",
+      "scope": "dashboard",
+      "bump": "minor",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "Magpie 独立页面改为经控制台同源 `/magpie/` 反向代理访问：已登录且允许远端管理的会话可以在远端直接打开 Magpie，无需暴露 9982 端口或手动建立双端口隧道。代理在服务端注入 Magpie 每次启动生成的 web key Cookie，不向浏览器暴露密钥，并保留登录鉴权、管理权限与跨站写请求校验。",
+      "commit": "367e4d9bd1b320c774e6f1c45aaf601b4fd9bc6e",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/367e4d9bd1b320c774e6f1c45aaf601b4fd9bc6e",
+      "pull_number": 389,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/389",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/schema-backup.md",
       "type": "perf",
       "scope": "storage",
@@ -152,6 +167,10 @@
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/386",
       "author": "Tang-Tian-dev"
     }
+  ],
+  "previous_changes": [
+    ".changes/agno-magpie.md",
+    ".changes/schema-backup.md"
   ],
   "qegg": {
     "version": "0.13.0"

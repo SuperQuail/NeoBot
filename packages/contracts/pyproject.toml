@@ -1,6 +1,6 @@
 [project]
 name = "neobot-contracts"
-version = "3.0.0-a1"
+version = "3.0.0-a2"
 description = "Cross-module domain models and port interfaces for NeoBot"
 readme = "README.md"
 authors = [
