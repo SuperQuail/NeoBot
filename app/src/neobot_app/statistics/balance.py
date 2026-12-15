@@ -5,6 +5,8 @@ from typing import Any
 
 import httpx
 
+from neobot_app.utils.http import httpx_verify_for_url
+
 from neobot_contracts.ports.logging import Logger, NullLogger
 
 
@@ -80,7 +82,10 @@ class BalanceChecker:
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(
+            timeout=30.0,
+            verify=httpx_verify_for_url(self._base_url, trust_env=True),
+        ) as client:
             resp = await client.get(
                 f"{self._base_url}/user/balance",
                 headers=headers,

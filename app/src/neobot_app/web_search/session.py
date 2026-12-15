@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from neobot_app.utils.http import shared_ssl_context
 from neobot_app.utils.ssrf import validate_public_url_async
 from neobot_app.web_search.manager import SearchManager
 from neobot_app.web_search.models import SearchResponse, SearchResult
@@ -188,6 +189,7 @@ class SearchSession:
             timeout=self._read_timeout,
             follow_redirects=True,
             headers=dict(self.READ_HEADERS),
+            verify=shared_ssl_context(trust_env=True),
         ) as client:
             await self._fetch_all(client, results_to_fetch)
 

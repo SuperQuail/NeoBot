@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from neobot_app.skills.base import SkillModule
+from neobot_app.utils.http import httpx_verify_for_url
 from neobot_app.utils.ssrf import validate_public_url_async
 
 MAX_RESPONSE_BYTES = 256 * 1024
@@ -152,7 +153,11 @@ class BalanceQuerySkill(SkillModule):
         timeout = max(1.0, min(MAX_TIMEOUT_SECONDS, timeout))
 
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                follow_redirects=False,
+                timeout=timeout,
+                verify=httpx_verify_for_url(url, trust_env=True),
+            ) as client:
                 response = await client.request(
                     method,
                     url,

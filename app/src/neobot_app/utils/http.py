@@ -14,6 +14,8 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import ssl
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlparse
 
@@ -105,6 +107,27 @@ def sanitize_no_proxy_environment() -> list[str]:
     return changed
 
 
+@lru_cache(maxsize=4)
+def shared_ssl_context(*, trust_env: bool = False) -> ssl.SSLContext:
+    """缓存 httpx 的默认 SSLContext。
+
+    httpx 每次新建默认客户端都会重建 cafile/系统证书上下文，Windows 上单次可达
+    1.5s 并阻塞事件循环；缓存后复用同一上下文，客户端构造回到毫秒级。
+    """
+    return httpx.create_ssl_context(verify=True, cert=None, trust_env=trust_env)
+
+
+def httpx_verify_for_url(url: Any, *, trust_env: bool = False) -> bool | ssl.SSLContext:
+    """按目标协议选择 httpx ``verify``：纯 HTTP 不建 SSLContext，HTTPS 用共享上下文。"""
+    try:
+        scheme = urlparse(str(url)).scheme.casefold()
+    except ValueError:
+        scheme = ""
+    if scheme == "http":
+        return False
+    return shared_ssl_context(trust_env=trust_env)
+
+
 def image_http_client(
     *,
     timeout: Any = 30.0,
@@ -120,4 +143,5 @@ def image_http_client(
         timeout=timeout,
         follow_redirects=follow_redirects,
         trust_env=not is_local_or_private_url(url),
+        verify=httpx_verify_for_url(url, trust_env=not is_local_or_private_url(url)),
     )

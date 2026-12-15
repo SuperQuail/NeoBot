@@ -403,7 +403,7 @@ function AssignPanel() {
           if (meta.multi) assignments[meta.role] = multiRefs(draft, meta, library);
           else assignments[meta.role] = singleRef(draft, meta, library);
         }
-        const result = await api.modelsAssignmentsSave({ assignments, revision });
+        const result = await api.modelsAssignmentsSave({ assignments, revision, reload: true });
         if (!result.ok) {
           setError(
             result.status === 409
@@ -428,8 +428,8 @@ function AssignPanel() {
         setError('');
         notify(
           entriesWritten
-            ? `模型分配已保存，并新建 ${entriesWritten} 个 Magpie 模型条目`
-            : '模型分配已保存；重载配置后生效',
+            ? `模型分配已保存并重载，新建 ${entriesWritten} 个 Magpie 模型条目`
+            : '模型分配已保存并重载生效',
           'ok',
         );
       } catch (error) {
@@ -526,6 +526,10 @@ function AssignPanel() {
           }
           revision = removed.data?.revision ?? revision;
         }
+      }
+      if (!failure) {
+        const reloaded = await api.configReload();
+        if (!reloaded.ok) failure = reloaded.error || '配置重载失败，请稍后手动重载';
       }
       const refreshed = await api.configModels();
       if (!refreshed.ok || !refreshed.data) {
@@ -854,7 +858,7 @@ function AssignPanel() {
               : dirty
                 ? `${changedRoles.length} 项分配待保存`
                 : savedNotice
-                  ? '已保存，待重载'
+                  ? '已保存并重载'
                   : '分配与文件同步'}
           </strong>
           <span>
@@ -862,7 +866,7 @@ function AssignPanel() {
               ? `${invalidRoles.length} 个用途需要补充或修正模型`
               : gatewayEntriesCount
                 ? `保存时会新建 ${gatewayEntriesCount} 个 Magpie 模型条目`
-                : `${library.length + (magpie.catalog?.models?.length || 0)} 个候选模型 · 保存后重载配置生效`}
+                : `${library.length + (magpie.catalog?.models?.length || 0)} 个候选模型 · 保存后自动重载生效`}
           </span>
         </div>
         <Button

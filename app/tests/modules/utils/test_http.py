@@ -8,10 +8,12 @@ import httpx
 import pytest
 
 from neobot_app.utils.http import (
+    httpx_verify_for_url,
     image_http_client,
     is_local_or_private_url,
     normalize_no_proxy_entry,
     sanitize_no_proxy_environment,
+    shared_ssl_context,
 )
 
 
@@ -72,6 +74,14 @@ async def test_image_http_client_keeps_proxy_trust_for_public_urls() -> None:
         assert isinstance(client, httpx.AsyncClient)
     finally:
         await client.aclose()
+
+
+def test_httpx_verify_skips_ssl_context_for_plain_http_and_reuses_https_context() -> None:
+    assert httpx_verify_for_url("http://127.0.0.1:9983/api/hello") is False
+    first = httpx_verify_for_url("https://cdn.example.com/a.png")
+    second = httpx_verify_for_url("https://another.example.com/b.png")
+    assert first is second
+    assert first is shared_ssl_context(trust_env=False)
 
 
 # ---------------------------------------------------------------------------

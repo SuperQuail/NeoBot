@@ -13,6 +13,8 @@ from typing import Any
 
 import httpx
 
+from neobot_app.utils.http import httpx_verify_for_url
+
 
 @dataclass(slots=True)
 class ModelProbeResult:
@@ -101,6 +103,7 @@ async def list_provider_models(
             timeout=httpx.Timeout(float(timeout), connect=min(float(timeout), 10.0)),
             trust_env=bool(use_system_proxy),
             follow_redirects=True,
+            verify=httpx_verify_for_url(url, trust_env=bool(use_system_proxy)),
         ) as client:
             response = await client.get(url, headers=headers)
     except httpx.ConnectError as exc:
@@ -175,6 +178,7 @@ async def probe_model(
             timeout=httpx.Timeout(float(timeout), connect=min(float(timeout), 10.0)),
             trust_env=bool(use_system_proxy),
             follow_redirects=True,
+            verify=httpx_verify_for_url(url, trust_env=bool(use_system_proxy)),
         ) as client:
             response = await client.get(url, headers=headers)
             latency = int((time.perf_counter() - started) * 1000)
@@ -289,6 +293,7 @@ async def _probe_chat(
             timeout=httpx.Timeout(float(timeout), connect=min(float(timeout), 10.0)),
             trust_env=bool(use_system_proxy),
             follow_redirects=True,
+            verify=httpx_verify_for_url(url, trust_env=bool(use_system_proxy)),
         ) as client:
             response = await client.post(url, headers=headers, json=payload)
     except httpx.ConnectError as exc:

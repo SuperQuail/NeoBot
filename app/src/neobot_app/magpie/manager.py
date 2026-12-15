@@ -16,6 +16,7 @@ import httpx
 from . import releases
 from .credentials import MAGPIE_BASE_URL
 from .winjob import KillOnCloseJob
+from neobot_app.utils.http import httpx_verify_for_url
 
 #: 网关的调用方钥匙文件名（magpie ``internal/access``：``<配置目录>/caller-keys.json``）
 CALLER_KEYS_FILE = "caller-keys.json"
@@ -191,7 +192,11 @@ class MagpieManager:
         return env
 
     async def _wait_ready(self) -> None:
-        async with httpx.AsyncClient(timeout=1, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=1,
+            trust_env=False,
+            verify=httpx_verify_for_url(self.gateway_url, trust_env=False),
+        ) as client:
             async with asyncio.timeout(30):
                 while self._proc is not None and self._proc.returncode is None:
                     try:
