@@ -113,6 +113,11 @@ def test_lunar_date_text_returns_text() -> None:
     assert result == "正月初一"
 
 
+def test_lunar_date_text_marks_leap_month() -> None:
+    """Arrange: 指定公历日期 2025-07-25（闰六月初一）；Act: lunar_date_text；Assert: 月份带「闰」。"""
+    assert time_utils.lunar_date_text(date(2025, 7, 25)) == "闰六月初一"
+
+
 def test_get_current_time_and_lunar_date_contains_time() -> None:
     """Arrange: 无参数；Act: get_current_time_and_lunar_date；Assert: 包含时间与农历前缀。"""
     result = time_utils.get_current_time_and_lunar_date()

@@ -10,7 +10,7 @@ import re
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 
-from lunarcalendar import Converter, Solar
+from lunar_lite import solar_to_lunar
 from neobot_contracts.time_context import now_utc as _contract_now_utc
 
 
@@ -36,9 +36,7 @@ class LunarStr:
 
     @classmethod
     def from_year_month_day(cls, year: int, month: int, day: int) -> "LunarStr":
-        solar = Solar(year, month, day)
-        lunar = Converter.Solar2Lunar(solar)
-        return cls(lunar)
+        return cls(solar_to_lunar(date(year, month, day)))
 
     def __repr__(self) -> str:
         return f"LunarStr(year={self.year}, month={self.month}, day={self.day})"
@@ -52,7 +50,7 @@ class LunarStr:
             self.day_str = self.days[lunar.day - 1]
         except IndexError as exc:
             raise ValueError("月份或日期超出有效范围！") from exc
-        if lunar.isleap:
+        if lunar.is_leap_month:
             self.month_str = "闰" + self.month_str
 
     def get_calendar_date_str(self) -> str:
@@ -114,8 +112,7 @@ def combine_local(day: date, clock: dtime) -> datetime:
 
 def lunar_date_text(day: date | None = None) -> str:
     target = day or today_local()
-    lunar = Converter.Solar2Lunar(Solar.from_date(target))
-    return LunarStr(lunar).get_date_str()
+    return LunarStr(solar_to_lunar(target)).get_date_str()
 
 
 # ── 模型可见时间上下文（参考 DSH time-context 的设计） ────────────────────────
