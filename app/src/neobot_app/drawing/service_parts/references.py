@@ -282,7 +282,10 @@ class ReferencesMixin:
         from neobot_app.magpie.media import native_path
 
         endpoint = await native_path(client, registered_model, "images/edits")
-        return await client.post(endpoint, data=data, files=files)
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller("draw"):
+            return await client.post(endpoint, data=data, files=files)
 
     async def _extract_image_bytes(self, data: dict[str, Any]) -> bytes:
         items = data.get("data")

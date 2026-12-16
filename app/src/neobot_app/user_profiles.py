@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import random
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -32,6 +34,22 @@ from neobot_storage._retry import _is_locked_error
 
 
 _FAVORABILITY_UPDATE_ATTEMPTS = 12
+#: 参与「档案是否变化」指纹的用户资料字段（与提示词注入的资料保持一致）
+_PROFILE_SIGNATURE_FIELDS = (
+    "nick_name",
+    "remark",
+    "profile",
+    "avatar_analysis",
+    "sex",
+    "known_gender",
+    "birthday",
+    "age",
+    "city",
+    "country",
+    "labs",
+    "relation_ship",
+    "long_nick",
+)
 
 
 def _sex_to_text(value: object) -> str | None:
@@ -121,6 +139,177 @@ class UserProfileService:
     async def get_group(self, group_id: str | int) -> Any | None:
         async with self._uow_factory() as uow:
             return await uow.profiles.get_group(self._group_key(group_id))
+
+    async def search_users(
+        self,
+        query: str | int,
+        *,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """按昵称/备注/QQ号/openid 搜索用户，并返回好感度摘要。"""
+        text = str(query or "").strip()
+        if not text:
+            return []
+        try:
+            max_results = max(1, min(int(limit or 10), 50))
+        except (TypeError, ValueError):
+            max_results = 10
+
+        records: list[Any] = []
+        seen_ids: set[str] = set()
+        async with self._uow_factory() as uow:
+            repo = uow.profiles
+            lookup_ids: list[str] = []
+            canonical = self._user_key(text)
+            for candidate in (canonical, text):
+                if candidate and candidate not in lookup_ids:
+                    lookup_ids.append(candidate)
+            for uid in lookup_ids:
+                record = await repo.get_user(uid)
+                if record is not None:
+                    records.append(record)
+            search = getattr(repo, "search_users", None)
+            if callable(search):
+                rows = await search(text, limit=max_results * 2)
+                records.extend(list(rows or []))
+
+            results: list[dict[str, Any]] = []
+            for record in records:
+                raw_id = str(getattr(record, "user_id", "") or "").strip()
+                if not raw_id:
+                    continue
+                key = self._user_key(raw_id) or raw_id
+                if key in seen_ids:
+                    continue
+                seen_ids.add(key)
+                if key != raw_id:
+                    canonical_record = await repo.get_user(key)
+                    if canonical_record is not None:
+                        record = canonical_record
+                favorability = int(getattr(record, "favorability", 0) or 0)
+                results.append(
+                    {
+                        "user_id": key,
+                        "identity": profile_identity(key),
+                        "nick_name": getattr(record, "nick_name", None) or "",
+                        "remark": getattr(record, "remark", None) or "",
+                        "favorability": favorability,
+                        "label": favorability_to_text(favorability),
+                    }
+                )
+                if len(results) >= max_results:
+                    break
+            return results
+
+    @staticmethod
+    def _profile_signature(profile: Any | None) -> str:
+        values = {}
+        for field_name in _PROFILE_SIGNATURE_FIELDS:
+            value = getattr(profile, field_name, None) if profile is not None else None
+            if isinstance(value, (list, tuple, set)):
+                value = sorted(str(item) for item in value)
+            values[field_name] = "" if value is None else str(value)
+        payload = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _snapshot_archive_signature(text: str | None) -> str:
+        return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+
+    async def _snapshot_entry(
+        self,
+        user_id: str,
+        profile: Any | None,
+        *,
+        track_archive: bool,
+    ) -> dict[str, Any]:
+        archive_text = await self._fetch_user_archive(user_id) if track_archive else None
+        return {
+            "favorability": int(getattr(profile, "favorability", 0) or 0),
+            "profile_hash": self._profile_signature(profile),
+            "archive_hash": self._snapshot_archive_signature(archive_text) if track_archive else "",
+            "archive_tracked": bool(track_archive),
+        }
+
+    async def capture_injected_user_snapshot(
+        self,
+        conversation_kind: str,
+        conversation_id: str | int,
+        *,
+        message_queue: Any | None = None,
+        include_group_archives: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """记录本次提示词注入时的用户资料/好感度基线，供后续 diff 使用。"""
+        kind = str(conversation_kind or "").strip().lower()
+        conv_id = str(conversation_id or "").strip()
+        if not conv_id:
+            return {}
+        user_ids: list[str] = []
+        if kind == "private":
+            user_ids = [conv_id]
+        elif kind == "group":
+            members = self._collect_group_members_from_queue(conv_id, message_queue, window=20)
+            for member in members or []:
+                uid = getattr(member, "user_id", None)
+                if uid is not None:
+                    user_ids.append(str(uid))
+        if not user_ids:
+            return {}
+
+        snapshot: dict[str, dict[str, Any]] = {}
+        seen: set[str] = set()
+        for raw_id in user_ids:
+            key = self._user_key(raw_id) or raw_id
+            if key in seen:
+                continue
+            seen.add(key)
+            track_archive = kind == "private" or bool(include_group_archives)
+            profile = await self.get_user(key)
+            snapshot[key] = await self._snapshot_entry(
+                key, profile, track_archive=track_archive
+            )
+        return snapshot
+
+    async def diff_injected_user_snapshot(
+        self,
+        snapshot: dict[str, dict[str, Any]],
+    ) -> tuple[list[str], dict[str, dict[str, Any]]]:
+        """对比当前存储与注入基线；返回需要注入的提示行与更新后的基线。"""
+        if not snapshot:
+            return [], dict(snapshot or {})
+        lines: list[str] = []
+        updated: dict[str, dict[str, Any]] = {}
+        for user_id, entry in snapshot.items():
+            profile = await self.get_user(user_id)
+            track_archive = bool(entry.get("archive_tracked"))
+            current = await self._snapshot_entry(
+                user_id, profile, track_archive=track_archive
+            )
+            updated[user_id] = current
+            name = escape_prompt_text(
+                getattr(profile, "nick_name", None) or display_user_id(user_id)
+            )
+            identity = escape_prompt_text(profile_identity(user_id))
+            old_favorability = int(entry.get("favorability", 0) or 0)
+            new_favorability = int(current.get("favorability", 0) or 0)
+            if new_favorability != old_favorability:
+                lines.append(
+                    f"{name}（{identity}）的好感度已从 "
+                    f"{favorability_to_text(old_favorability)}({old_favorability}) 更新为 "
+                    f"{favorability_to_text(new_favorability)}({new_favorability})。"
+                )
+            if current.get("profile_hash") != entry.get("profile_hash"):
+                lines.append(
+                    f"{name}（{identity}）的用户档案资料已发生变化，"
+                    "可调用 user_profile__read_user_info 按需查看。"
+                )
+            if track_archive and current.get("archive_hash") != entry.get("archive_hash"):
+                lines.append(
+                    f"{name}（{identity}）的长期档案已发生变化，"
+                    "可调用 archive_crud__read_archive 按需查看"
+                    "（table_name 优先 user_summary，缺失时用 user_profile）。"
+                )
+        return lines, updated
 
     async def update_user_remark(self, user_id: str | int, remark: str | None) -> Any | None:
         user_id_str = self._user_key(user_id)

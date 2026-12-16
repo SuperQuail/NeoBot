@@ -411,13 +411,16 @@ class VideoFrameService:
         for sheet in sheets:
             try:
                 part = _build_vision_image_part(sheet.read_bytes(), logger=self._logger)
-                response = await asyncio.wait_for(
-                    call_client(
-                        self._vision_provider.chat,
-                        [{"role": "user", "content": [{"type": "text", "text": prompt}, part]}],
-                    ),
-                    timeout=_VISION_TIMEOUT_SECONDS,
-                )
+                from neobot_chat.magpie_callers import magpie_caller
+
+                with magpie_caller("bilibili"):
+                    response = await asyncio.wait_for(
+                        call_client(
+                            self._vision_provider.chat,
+                            [{"role": "user", "content": [{"type": "text", "text": prompt}, part]}],
+                        ),
+                        timeout=_VISION_TIMEOUT_SECONDS,
+                    )
             except Exception as exc:
                 self._logger.warning(f"B站视频画面描述失败: {exc}")
                 break

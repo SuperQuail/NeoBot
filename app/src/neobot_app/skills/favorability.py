@@ -25,6 +25,7 @@ class FavorabilitySkill(SkillModule):
     def instructions(self) -> str:
         return (
             "好感度 Skill 提供以下能力：\n\n"
+            "  search_favorability — 按昵称、QQ号或官方 openid 搜索用户并查看 bot 对其的好感度。\n"
             "  update_favorability — 调整用户好感度，每次变更幅度有限制。"
             "根据近期聊天中用户表现出的态度、行为、互动质量等综合判断，适当调整好感度。"
         )
@@ -45,28 +46,50 @@ class FavorabilitySkill(SkillModule):
         pass
 
     def get_tools(self) -> list[dict]:
-        if self._profile_service is None or self._max_change <= 0:
+        if self._profile_service is None:
             return []
-        return [
+        tools = [
             self._tool_def(
-                "update_favorability",
-                f"调整用户好感度。每次变更幅度限制在 ±{self._max_change} 以内，"
-                f"范围 {self._min_value} 到 {self._max_value}。"
-                "根据近期聊天中用户表现出的态度、行为、互动质量等综合判断，适当调整好感度。"
-                "正向互动增加好感度，负向互动减少好感度。",
+                "search_favorability",
+                "按昵称、QQ号或官方 openid 搜索用户，并查看 bot 对该用户的好感度（数值与等级）。"
+                "可精确传入 QQ号/openid，也可用昵称/备注模糊搜索。",
                 {
                     "properties": {
-                        "user_id": {"type": "string", "description": "目标QQ号"},
-                        "change": {
-                            "type": "integer",
-                            "description": f"好感度变更量，范围 [{-self._max_change}, {self._max_change}]",
+                        "query": {
+                            "type": "string",
+                            "description": "昵称、QQ号或官方 openid",
                         },
-                        "reason": {"type": "string", "description": "可选，变更原因简述"},
+                        "limit": {
+                            "type": "integer",
+                            "description": "可选，最多返回条数，默认 10，最大 50",
+                        },
                     },
-                    "required": ["user_id", "change"],
+                    "required": ["query"],
                 },
             ),
         ]
+        if self._max_change > 0:
+            tools.append(
+                self._tool_def(
+                    "update_favorability",
+                    f"调整用户好感度。每次变更幅度限制在 ±{self._max_change} 以内，"
+                    f"范围 {self._min_value} 到 {self._max_value}。"
+                    "根据近期聊天中用户表现出的态度、行为、互动质量等综合判断，适当调整好感度。"
+                    "正向互动增加好感度，负向互动减少好感度。",
+                    {
+                        "properties": {
+                            "user_id": {"type": "string", "description": "目标QQ号或官方 openid"},
+                            "change": {
+                                "type": "integer",
+                                "description": f"好感度变更量，范围 [{-self._max_change}, {self._max_change}]",
+                            },
+                            "reason": {"type": "string", "description": "可选，变更原因简述"},
+                        },
+                        "required": ["user_id", "change"],
+                    },
+                )
+            )
+        return tools
 
     async def execute(self, tool_name: str, args: dict[str, Any]) -> str:
         handler = _HANDLERS.get(tool_name)
@@ -75,6 +98,22 @@ class FavorabilitySkill(SkillModule):
         return await handler(self, args)
 
 # ── Handlers ──
+
+async def _handle_search_favorability(self: FavorabilitySkill, args: dict) -> str:
+    if self._profile_service is None:
+        return _json({"ok": False, "error": "profile_service 未配置"})
+    query = str(args.get("query", "")).strip()
+    if not query:
+        return _json({"ok": False, "error": "缺少 query（昵称/QQ号/openid）"})
+    search = getattr(self._profile_service, "search_users", None)
+    if not callable(search):
+        return _json({"ok": False, "error": "当前资料服务不支持搜索用户"})
+    try:
+        results = await search(query, limit=args.get("limit", 10))
+        return _json({"ok": True, "query": query, "count": len(results), "results": results})
+    except Exception as e:
+        return _json({"ok": False, "error": str(e)})
+
 
 async def _handle_update_favorability(self: FavorabilitySkill, args: dict) -> str:
     if self._profile_service is None:
@@ -97,5 +136,6 @@ async def _handle_update_favorability(self: FavorabilitySkill, args: dict) -> st
         return _json({"ok": False, "error": str(e)})
 
 _HANDLERS = {
+    "search_favorability": _handle_search_favorability,
     "update_favorability": _handle_update_favorability,
 }

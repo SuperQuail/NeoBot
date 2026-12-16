@@ -137,6 +137,7 @@ async def request_compact(
     preamble: str = "",
     extra_rules: str = "",
     system: str = COMPACT_SYSTEM_PROMPT,
+    caller: str = "compact",
 ) -> CompactOutcome:
     """共享压缩调用：拼共享请求 → 调一次 provider → 去 code fence。
 
@@ -153,7 +154,10 @@ async def request_compact(
         system=system,
     )
     try:
-        response = await provider.chat(messages)
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller(caller):
+            response = await provider.chat(messages)
     except Exception as exc:
         return CompactOutcome(error=exc, reason=f"{type(exc).__name__}: {exc}")
     if not isinstance(response, dict):
@@ -335,6 +339,7 @@ async def compact_archive_record(
         preamble=preamble,
         extra_rules=rules,
         system="You are the archive compaction engine for NeoBot.",
+        caller="archive",
     )
     candidate = str(outcome.text or "").strip()
     min_chars = min(100, max(20, target // 10))

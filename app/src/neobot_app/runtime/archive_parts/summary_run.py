@@ -163,10 +163,13 @@ class SummaryRunMixin:
                     return False
                 call_timeout = self._next_call_timeout(remaining)
                 try:
-                    response = await asyncio.wait_for(
-                        self._provider.chat(chat_messages, tools=tools),
-                        timeout=call_timeout,
-                    )
+                    from neobot_chat.magpie_callers import magpie_caller
+
+                    with magpie_caller("archive"):
+                        response = await asyncio.wait_for(
+                            self._provider.chat(chat_messages, tools=tools),
+                            timeout=call_timeout,
+                        )
                 except asyncio.TimeoutError:
                     # 超时请求不会返回 usage：这次调用在本地用量统计里完全不存在，
                     # 但服务端已经按实际生成计费。必须留下可排查的痕迹，

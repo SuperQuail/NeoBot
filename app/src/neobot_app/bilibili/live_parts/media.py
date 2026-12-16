@@ -105,9 +105,12 @@ class _MediaMixin:
                     ],
                 }
             ]
-            response = self._vision_provider.chat(messages)
-            if inspect.isawaitable(response):
-                response = await response
+            from neobot_chat.magpie_callers import magpie_caller
+
+            with magpie_caller("bilibili"):
+                response = self._vision_provider.chat(messages)
+                if inspect.isawaitable(response):
+                    response = await response
             content = response.get("content", "") if isinstance(response, dict) else get_field(response, "content", "")
             return str(content or "").strip()
         except asyncio.CancelledError:

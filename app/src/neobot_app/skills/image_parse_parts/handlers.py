@@ -196,7 +196,10 @@ async def _handle_parse_image(self: ImageParseSkill, args: dict) -> str:
 
         # ── 调用 vision 模型 ──
         check_image_policy(self._adapter, conversation)
-        result = await self._vision_provider.chat([{"role": "user", "content": content_parts}])
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller("image"):
+            result = await self._vision_provider.chat([{"role": "user", "content": content_parts}])
         text = result.get("content", "") if isinstance(result, dict) else str(result)
 
         if _is_multi_mode():

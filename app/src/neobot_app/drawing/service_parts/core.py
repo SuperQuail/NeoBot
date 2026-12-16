@@ -17,6 +17,7 @@ from neobot_contracts.ports.unit_of_work import UnitOfWorkFactory
 
 from neobot_app.core import DATA_DIR
 from neobot_app.utils.http import httpx_verify_for_url, shared_ssl_context
+from neobot_chat.magpie_callers import MagpieCallerAuth
 from neobot_app.drawing.config import (
     DrawServiceConfig,
 )
@@ -94,6 +95,7 @@ class CoreMixin:
                     model.base_url,
                     trust_env=bool(getattr(model, "use_system_proxy", False)),
                 ),
+                auth=MagpieCallerAuth(model.api_key),
             )
         self._model = self._models.get(self._default_model_name)
         self._client = self._clients.get(self._default_model_name)

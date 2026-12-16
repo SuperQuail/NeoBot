@@ -366,9 +366,12 @@ class _GenerationMixin:
         if self._provider is None:
             return "", {}
         try:
-            response = self._provider.chat(messages)
-            if inspect.isawaitable(response):
-                response = await response
+            from neobot_chat.magpie_callers import magpie_caller
+
+            with magpie_caller("bilibili"):
+                response = self._provider.chat(messages)
+                if inspect.isawaitable(response):
+                    response = await response
         except asyncio.CancelledError:
             raise
         except Exception as exc:

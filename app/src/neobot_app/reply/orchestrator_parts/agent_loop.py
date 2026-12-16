@@ -73,6 +73,8 @@ class AgentLoopMixin:
         state.is_group = is_group
         state.rendered_user_ids = rendered_user_ids
         state.previous_entries = queue_copy.entries(queue_key)
+        # 用户档案/好感度基线：管线重建时记录一次，之后每 2 小时 diff。
+        await self._init_user_context_snapshot(event, queue_copy, queue_key, state)
         # 时间上下文的「上一条模型可见消息」基线：管线重建时取队列里最新一条的时间
         # （取不到就留 None，首次注入的经过时长会写成 unavailable）。
         state.note_model_visible_entries(state.previous_entries)
@@ -192,9 +194,16 @@ class AgentLoopMixin:
                 # time_context_refresh_seconds（默认 600 秒）节流；注入的是带绝对
                 # 时刻 + 时区说明 + 经过时长的一条 durable user 消息，保留在历史里。
                 time_dynamic = self._time_context_dynamic(state, step=iteration + 1)
+                profile_dynamic = await self._user_context_diff_dynamic(
+                    event, queue_key, state
+                )
                 rendered = self._inject_runtime_blocks(
                     messages,
-                    dynamic={"silent_nudge": bool(nudge_reason), **time_dynamic},
+                    dynamic={
+                        "silent_nudge": bool(nudge_reason),
+                        **time_dynamic,
+                        **profile_dynamic,
+                    },
                     state=injection_state,
                 )
                 if "current_time" in rendered:

@@ -14,6 +14,7 @@ from neobot_app.config.schemas.bot import TTS as TTSConfig
 from neobot_app.core import DATA_DIR
 from neobot_app.utils.file_helper import create_audio_segment
 from neobot_app.utils.http import httpx_verify_for_url
+from neobot_chat.magpie_callers import MagpieCallerAuth
 
 
 _REFERENCE_VOICE_NAME = "neo-default-voice"
@@ -72,6 +73,7 @@ class TTSService:
                 self._model.base_url,
                 trust_env=bool(getattr(self._model, "use_system_proxy", False)),
             ),
+            auth=MagpieCallerAuth(self._model.api_key),
         )
 
     @property
@@ -207,7 +209,10 @@ class TTSService:
         chosen_voice = voice or self._active_voice
         if chosen_voice:
             payload["voice"] = chosen_voice
-        response = await self._client.post("/audio/speech", json=payload)
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller("tts"):
+            response = await self._client.post("/audio/speech", json=payload)
         await self._raise_for_status_with_body(response, "生成语音失败")
 
         trace_id = response.headers.get("x-siliconcloud-trace-id")

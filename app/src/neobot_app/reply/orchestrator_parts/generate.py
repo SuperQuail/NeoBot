@@ -142,10 +142,15 @@ class GenerateMixin:
         else:
             messages = before_model.payload.get("messages", messages)
             try:
-                response = await asyncio.wait_for(
-                    self._provider.chat(messages),
-                    timeout=timeout,
-                )
+                from neobot_chat.magpie_callers import magpie_caller
+
+                ref = getattr(event, "conversation_ref", None)
+                caller = "group" if getattr(ref, "kind", "") == "group" else "private"
+                with magpie_caller(caller):
+                    response = await asyncio.wait_for(
+                        self._provider.chat(messages),
+                        timeout=timeout,
+                    )
             except asyncio.TimeoutError:
                 event.error = f"AI response timed out after {timeout:.0f}s"
                 # 交给回复收尾点统一记录，避免同一超时重复告警。

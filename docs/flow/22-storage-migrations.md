@@ -3,7 +3,7 @@ flow: 22-storage-migrations
 covers:
   - packages/storage/src/neobot_storage/
 verified_against: a46bb0f2
-verified_hash: 147e9fa530e0
+verified_hash: de43801bd4df
 ---
 
 # 22 存储与迁移

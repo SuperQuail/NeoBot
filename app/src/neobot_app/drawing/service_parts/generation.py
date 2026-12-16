@@ -108,7 +108,10 @@ class GenerationMixin:
             from neobot_app.magpie.media import native_path
 
             endpoint = await native_path(client, registered_model, "images/generations")
-            response = await client.post(endpoint, json=payload)
+            from neobot_chat.magpie_callers import magpie_caller
+
+            with magpie_caller("draw"):
+                response = await client.post(endpoint, json=payload)
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:

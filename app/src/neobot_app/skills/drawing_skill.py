@@ -364,7 +364,10 @@ class DrawingSkill(SkillModule):
                 ],
             }
         ]
-        response = await self._vision_provider.chat(messages)
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller("image"):
+            response = await self._vision_provider.chat(messages)
         description = str(response.get("content") or "") if isinstance(response, dict) else ""
         return _json({
             "ok": True,

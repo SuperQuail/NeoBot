@@ -12,6 +12,7 @@ import httpx
 
 from neobot_contracts.ports.logging import Logger, NullLogger
 
+from neobot_chat.magpie_callers import MagpieCallerAuth
 from neobot_chat.schema.exceptions import ProviderError
 from neobot_chat.schema.types import ChatChunk, Message, ToolCall, ToolDefinition
 from neobot_chat.providers.vision import raise_if_image_unsupported
@@ -277,6 +278,7 @@ class BaseHTTPProvider:
                 verify=_httpx_verify_for_url(
                     self.base_url, trust_env=self.use_system_proxy
                 ),
+                auth=MagpieCallerAuth(self.api_key),
             )
         return self._client
 

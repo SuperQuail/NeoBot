@@ -26,6 +26,9 @@ _DYNAMIC: dict[str, dict[str, object]] = {
     "new_member_profiles": {"new_member_profiles_text": "新出现的群友档案"},
     "group_chat_resume": {"resume_text": "群聊挂起恢复说明"},
     "vision_fallback_notice": {"vision_fallback": "原生视觉回退说明"},
+    "user_context_update": {
+        "user_context_update_text": "<用户信息更新>好感度已更新</用户信息更新>",
+    },
     "silent_nudge": {"silent_nudge": True},
     "no_tool_call_reminder": {"no_tool_call_reminder": True},
     "prev_no_tool_call_reminder": {"prev_no_tool_call_reminder": True},

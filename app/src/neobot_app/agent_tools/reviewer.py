@@ -187,20 +187,23 @@ async def _invoke(
     reviewer: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, deadline: float
 ) -> Any:
     """调用审查 provider，单次调用不越过总超时。"""
+    from neobot_chat.magpie_callers import magpie_caller
+
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise asyncio.TimeoutError()
     chat = reviewer.chat
     kwargs = {"tools": tools} if tools is not None else {}
-    if inspect.iscoroutinefunction(chat):
-        response = chat(messages, **kwargs)
-    else:
-        response = await asyncio.to_thread(chat, messages, **kwargs)
-    if inspect.isawaitable(response):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise asyncio.TimeoutError()
-        return await asyncio.wait_for(response, timeout=remaining)
+    with magpie_caller("review"):
+        if inspect.iscoroutinefunction(chat):
+            response = chat(messages, **kwargs)
+        else:
+            response = await asyncio.to_thread(chat, messages, **kwargs)
+        if inspect.isawaitable(response):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise asyncio.TimeoutError()
+            return await asyncio.wait_for(response, timeout=remaining)
     return response
 
 
