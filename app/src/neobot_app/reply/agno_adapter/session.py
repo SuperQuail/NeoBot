@@ -18,6 +18,11 @@
 * ``NEOBOT_AGNO_SESSION_DB`` —— 数据库文件路径（默认 ``DATA_DIR/agno/sessions.db``）。
 * ``NEOBOT_AGNO_HISTORY_MESSAGES`` —— 回放的历史消息条数上限（默认 500；Agno 默认
   只回放最近 3 次 run，而这里一次 run 只跑一轮模型调用，必须显式放宽）。
+
+**裁剪策略**（见 :meth:`AgnoSessionStore.trim_history`）：Agno 的 ``get_messages(limit=N)``
+取的是「最后 N 条」，会话一超过上限，回放窗口的头每轮就滑掉几条 → 前缀缓存每轮全灭。
+所以这里不等它滑动，而是在超过上限时**一次性裁到 70%**（整 run 删除最旧的），让回放窗口
+在两次裁剪之间保持纯追加，前缀稳定。
 """
 
 from __future__ import annotations
@@ -136,24 +141,38 @@ def known_prefix_length(
 ) -> int:
     """窗口里有多少条消息 Agno 会话已经见过（按顺序做子序列匹配）。
 
-    只按顺序前进：一旦某条窗口消息在会话剩余部分里找不到，后面全部当作新消息。
-    这样「会话被裁剪过」「渲染模板改过」都只会让本轮多发一点（自愈），不会漏发；
-    也不会因为消息重复出现而错配——匹配到就往前走，天然按顺序消耗。
+    返回值是**窗口坐标**：最后一个命中的窗口消息的位置 + 1（即窗口里视为「已见」的
+    条数，调用方直接拿它当 ``sent_through = skip + 返回值`` 切增量）。注意不能返回
+    会话里的位置：会话与窗口中间可能隔着尾部上下文块、工具回执等窗口里没有的消息，
+    也可能因为裁剪少了头部消息，两套坐标并不一致。
+
+    **头部未命中要容忍**：会话被 trim 过（见 :meth:`AgnoSessionStore.trim_history`）之后，
+    窗口头部会残留几条已经不在会话里的老消息。此时如果照旧「找不到就停」，就会返回 0 →
+    整段窗口重发一次并写进会话，前缀缓存全灭。所以从头扫描时，还没匹配到任何一条的
+    「未命中」直接跳过（continue），只把它当作被裁掉的老消息。
+
+    一旦匹配到过至少一条，再遇到未命中就 ``break``（保持「新消息之后视作全新」的原语义）：
+    匹配顺序前进，既不会因为消息重复而错配，也不会漏发。
     """
     if not window or not known:
         return 0
     pointer = 0
-    matched = 0
-    for message in window:
+    matched_through = 0
+    started = False
+    for position, message in enumerate(window):
         signature = dict_signature(message)
         for index in range(pointer, len(known)):
             if known[index] == signature:
                 pointer = index + 1
-                matched += 1
+                matched_through = position + 1
+                started = True
                 break
         else:
-            break
-    return matched
+            if started:
+                break
+            # 头部残留的「已被裁剪掉的老消息」：跳过，继续往后匹配。
+            continue
+    return matched_through
 
 
 class AgnoSessionStore:
@@ -170,6 +189,9 @@ class AgnoSessionStore:
         self._db: Any = None
         self._loop: Any = None
         self._locks: dict[str, asyncio.Lock] = {}
+        #: 每个会话当前可回放（非 history）消息条数的进程内估计：读会话时校准、
+        #: 每跑完一轮按实际写入条数累加。用于在没有整库读取的情况下判断「该裁了」。
+        self._live_counts: dict[str, int] = {}
 
     # ------------------------------------------------------------------
     # 配置
@@ -202,6 +224,7 @@ class AgnoSessionStore:
     # ------------------------------------------------------------------
     def _drop(self) -> None:
         db, self._db, self._loop = self._db, None, None
+        self._live_counts.clear()
         if db is None:
             return
         engine = getattr(db, "db_engine", None)
@@ -268,6 +291,8 @@ class AgnoSessionStore:
             signatures = await self.history_signatures(session_id)
         except Exception:
             return 0
+        # 刚读过会话：顺手校准「可回放消息条数」估计（重建点之后的逐轮裁剪判定用它）
+        self._live_counts[session_id] = len(signatures)
         return known_prefix_length(window, signatures)
 
     async def clear_session(self, session_id: str) -> bool:
@@ -280,9 +305,44 @@ class AgnoSessionStore:
         if db is None:
             return False
         try:
-            return bool(await db.delete_session(session_id=session_id))
+            deleted = bool(await db.delete_session(session_id=session_id))
         except Exception:  # noqa: BLE001 - 清理失败按未清理处理
             return False
+        if deleted:
+            self._live_counts.pop(session_id, None)
+        return deleted
+
+    def note_messages_added(self, session_id: str, count: int) -> None:
+        """登记本会话又写进了多少条可回放消息（供 :meth:`maybe_trim_history` 判定）。
+
+        只更新「已经读过一次会话」的会话的计数：计数未知时保持未知，下一次
+        ``known_prefix`` / ``trim_history`` 读库时再校准，不凭空猜。
+        """
+        if not session_id or count <= 0:
+            return
+        current = self._live_counts.get(session_id)
+        if current is None:
+            return
+        self._live_counts[session_id] = current + int(count)
+
+    async def maybe_trim_history(self, session_id: str, *, max_messages: int | None = None) -> int:
+        """每轮模型调用前的轻量裁剪检查：计数超上限才真正读库裁剪。
+
+        为什么需要它：``trim_history`` 只在管线重建点跑，而一条管线（群聊挂起等待 /
+        私聊连续会话）可以持续很多轮。中途会话涨过回放上限后，Agno 的
+        ``get_messages(limit=N)`` 又会开始每轮滑窗、前缀缓存每轮全灭。这里用进程内计数
+        做 O(1) 判断，超了就在**下一轮调用之前**裁掉（代价只剩裁剪当轮的一次失配）。
+        计数未知（进程刚起 / 没读过会话）时返回 0，什么都不做。
+        """
+        if not self.enabled:
+            return 0
+        count = self._live_counts.get(session_id)
+        if count is None:
+            return 0
+        cap = int(max_messages) if max_messages is not None else history_messages_limit()
+        if cap <= 0 or count <= cap:
+            return 0
+        return await self.trim_history(session_id, max_messages=cap)
 
     async def history_signatures(self, session_id: str) -> list[tuple[str, str, tuple[str, ...], str]]:
         """会话已存的历史消息指纹（按时间顺序）。"""
@@ -302,6 +362,74 @@ class AgnoSessionStore:
         if not callable(getter):
             return []
         return [agno_signature(message) for message in getter()]
+
+    async def trim_history(self, session_id: str, *, max_messages: int | None = None) -> int:
+        """会话超出上限时，从最旧的 run 开始整 run 删掉，一次性裁到上限的 70%。
+
+        Agno 的 ``get_messages(limit=N)`` 只取「最后 N 条」：会话一超过上限，每轮窗口头部
+        就会滑掉几条 → 前缀缓存每轮全灭。这里改为主动裁：超过 ``cap`` 时删到 ``target``
+        （``max(1, cap * 0.7)``），之后若干轮的回放窗口都是纯追加、前缀稳定，直到下一次裁。
+
+        删除按**整 run** 进行（Agno 的删除粒度就是 ``delete_runs``），且按存储顺序（最旧
+        在前）删。返回被删掉的非 history 消息条数；任何异常都返回 0——裁剪失败最多多花
+        一点 token，绝不能阻塞回复。
+        """
+        cap = int(max_messages) if max_messages is not None else history_messages_limit()
+        if cap <= 0 or not self.enabled:
+            return 0
+        try:
+            db = self.db
+        except Exception:  # 建库失败按「没有会话」处理
+            return 0
+        if db is None:
+            return 0
+        try:
+            from agno.db.base import SessionType
+
+            session = await db.get_session(
+                session_id=session_id,
+                session_type=SessionType.AGENT,
+                runs_limit=None,
+            )
+            if session is None:
+                return 0
+            runs = list(getattr(session, "runs", None) or ())
+            if not runs:
+                return 0
+
+            def live_messages(run: Any) -> int:
+                # 与 Agno ``get_messages`` 的 skip_history_messages 口径一致：
+                # 被标成 history 的消息不回放，也不该算进上限。
+                return sum(
+                    1 for message in (getattr(run, "messages", None) or ())
+                    if not getattr(message, "from_history", False)
+                )
+
+            counts = [live_messages(run) for run in runs]
+            total = sum(counts)
+            if total <= cap:
+                self._live_counts[session_id] = total
+                return 0
+            target = max(1, int(cap * 0.7))
+            doomed: list[str] = []
+            removed = 0
+            remaining = total
+            for run, count in zip(runs, counts):
+                if remaining <= target:
+                    break
+                run_id = getattr(run, "run_id", None)
+                if not run_id:
+                    continue
+                doomed.append(str(run_id))
+                removed += count
+                remaining -= count
+            if not doomed:
+                return 0
+            await db.delete_runs(doomed)
+            self._live_counts[session_id] = max(0, remaining)
+            return removed
+        except Exception:  # noqa: BLE001 - 裁剪是尽力而为，失败一律当作没裁
+            return 0
 
 
 def _running_loop() -> Any:

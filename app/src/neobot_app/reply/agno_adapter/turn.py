@@ -185,6 +185,7 @@ async def run_agno_turn(
             session_id=session_id,
             db=None,
             system_prompt=system_prompt,
+            store=None,
         )
     # 同一会话的 run 串行化：两个并发 run 各自写一份 session 会互相覆盖（丢消息）。
     async with store.lock(session_id):
@@ -200,6 +201,7 @@ async def run_agno_turn(
             session_id=session_id,
             db=db,
             system_prompt=system_prompt,
+            store=store,
         )
 
 
@@ -216,6 +218,7 @@ async def _run_turn(
     session_id: str | None,
     db: Any,
     system_prompt: str | None,
+    store: Any = None,
 ) -> AgnoTurnResult:
     """真正跑一次 run（调用方已按需持有会话锁）。"""
     import asyncio
@@ -322,6 +325,13 @@ async def _run_turn(
         for message in agno_messages
         if not getattr(message, "from_history", False) and id(message) not in sent_ids
     ]
+    # 本轮写进会话的可回放消息 = 下发的增量 + 本轮自己产出的消息；登记进 store 的
+    # 进程内计数，供下一轮调用前的 maybe_trim_history 判断回放窗口是否快撞上限。
+    if store is not None and session_id and db is not None:
+        try:
+            store.note_messages_added(session_id, len(sent_messages) + len(own_messages))
+        except Exception:  # 计数只是优化，失败不影响返回
+            pass
     return AgnoTurnResult(
         messages=agno_messages,
         sent_messages=sent_messages,

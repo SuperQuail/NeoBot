@@ -196,6 +196,14 @@ class AgentPromptMixin(AgentHistoryMixin):
                 pass
         if not str(queue_key or ""):
             return
+        # 上下文被重写、Agno 会话被清掉后，旧轮次的 tools 数组已无从对齐，
+        # 记忆里的激活清单随之失效（重建管线时不该再把它恢复回来）。
+        try:
+            from .skill_activation_state import forget_skill_activation
+
+            forget_skill_activation(queue_key)
+        except Exception:  # noqa: BLE001 - 记忆清理失败不阻塞回复
+            pass
         try:
             from neobot_app.reply.agno_adapter.session import (
                 get_session_store,
@@ -723,9 +731,9 @@ class AgentPromptMixin(AgentHistoryMixin):
         # 1.5 历史总结（history compaction）：**重建点只读不压**。读出该会话当前
         #     生效的内存总结（压缩是上一次管线静默超时销毁时在后台压出来的），据此
         #     渲染本轮：被总结覆盖的消息摘掉、已淘汰但还没被覆盖的条目补回来（最新
-        #     200 条原始消息因此原样保留），总结以 <compacted-summary> 注入在 system
-        #     之后、聊天记录之前。压缩触发点在管线销毁路径，见
-        #     ``_schedule_history_compaction``。**只在管线重建点做一次**。
+        #     200 条原始消息因此原样保留），总结以 <compacted-summary> 注入在聊天记录
+        #     之后、尾部上下文之前（见 ``prompt/assembly.py``）。压缩触发点在管线销毁
+        #     路径，见 ``_schedule_history_compaction``。**只在管线重建点做一次**。
         history_view, history_summary = self._history_compaction_view(
             event, queue, queue_key
         )

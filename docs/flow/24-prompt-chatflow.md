@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/reply/flow_registry.py
   - app/src/neobot_app/observability/context_recorder.py
   - app/src/neobot_app/observability/prompt_diff.py
-verified_against: a46bb0f2
-verified_hash: 355a0679cd87
+verified_against: 6f61e6a6
+verified_hash: 39e15ff53d7a
 ---
 
 # 24 提示词系统与聊天流快照
@@ -67,6 +67,13 @@ debug「提示词块已跳过」——排查「这段为什么没注入」先看
 `tool_restriction` / `native_vision` / `official_platform_note` / `at_mention_priority`）不归
 `build_system` 渲染，也不会出现在 `skipped` 或日志里：它们由编排器
 `_append_round_blocks` 用本轮 features/dynamic 追加。
+
+初始 messages 的顺序由 `prompt/assembly.py::assemble_initial_messages` 独占决定，且**只追加**：
+`system -> 聊天记录 -> <compacted-summary> 历史总结 -> 尾部上下文`。历史总结排在聊天记录**之后**
+（不是 system 与聊天记录之间）：它是每次滚动压缩都会换的一份可变内容，落在历史之前会让
+provider 的前缀缓存从那一行起整段 miss，Agno 会话的顺序匹配也会在第一条就失配、把整段历史
+当新消息重发。尾部上下文（群档案 / 群友信息 / 印象 / 技能索引 / 允许工具 / @ 提示…）同样
+只能在管线重建点刷新，不随每次模型调用重算。
 
 ## 时序
 

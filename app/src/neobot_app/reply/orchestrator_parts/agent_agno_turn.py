@@ -151,6 +151,20 @@ class AgentAgnoTurnMixin:
             # 管线第一轮：会话里已经带过的部分不再重发（冷启动时等于全量注入一次，
             # 之后每次只发这个会话没见过的新增）。
             sent_through = skip + await store.known_prefix(session_id, messages[skip:])
+            # 必须**在匹配之后**裁剪：先按裁剪前的会话算出水位线，再把会话裁到 70%。
+            # 这样本轮不会因为裁剪丢掉刚匹配上的位置，之后几轮窗口纯追加、前缀稳定。
+            try:
+                await store.trim_history(session_id)
+            except Exception:  # 裁剪失败不能阻塞回复（多花一点 token 而已）
+                pass
+        elif store.enabled:
+            # 管线中途（挂起恢复 / 连续会话）：会话涨过回放上限后 Agno 的
+            # ``get_messages(limit=N)`` 会重新每轮滑窗——按进程内计数提前裁掉，
+            # 别等到下一次管线重建。计数未知时该方法自行 no-op。
+            try:
+                await store.maybe_trim_history(session_id)
+            except Exception:  # 裁剪失败不能阻塞回复
+                pass
         delta_messages, track_watermark = _turn_delta(messages, skip, sent_through=sent_through)
         # 原生视觉的图片附录拼在本轮增量末尾，因此历史仍然是纯文本。
         outgoing_messages = (

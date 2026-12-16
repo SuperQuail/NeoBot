@@ -7,8 +7,8 @@ covers:
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/bootstrap/_providers.py
 
-verified_against: a46bb0f2
-verified_hash: 6176b92cf006
+verified_against: 6f61e6a6
+verified_hash: bf511b205457
 ---
 
 # 05b Provider 实现与原生视觉降级：注册表 · 三种供应商 · 异常契约 · 包装器
@@ -182,7 +182,7 @@ flowchart TD
     M -- "否" --> N["system 抽成顶层 system 字符串<br/>tool 消息转 user 与 tool_result"]
     N --> L
     L --> O["响应解析"]
-    O --> P["openai: chat 与 stream 都只取 prompt_tokens<br/>completion_tokens"]
+    O --> P["openai: 只取 prompt_tokens / completion_tokens<br/>命中与未命中由 usage.py 归一补算"]
     O --> Q["deepseek: 额外取 prompt_cache_hit 与 miss<br/>completion_tokens_details"]
     O --> R["anthropic: stop_reason 中 max_tokens 归一化为 length"]
 ```
@@ -480,6 +480,10 @@ flowchart TD
 * 用量记账的 `registered_key` 在开启原生视觉后恒为空（包装器不透传），`_lookup` 只能按
   `model_name` 回落，同名条目最后一个注册者胜 —— 这是 W21 的具体后果，
   表现是「按模型绑定的计价脚本串到别的条目」。
+* 缓存口径由 `providers/usage.py` 统一归一（`openai_usage_fields` / `anthropic_usage_fields`），
+  且**命中为 0 时也要补算未命中**：OpenAI 兼容与 DeepSeek 官方没报 `cache_miss` 时按
+  `input_tokens - hit` 补，否则 `hit + miss == 0` 会被下游当成「无数据」而不是「0% 命中」；
+  只有输入本身为 0（或调用方绕过归一）才会两者同时为 0。
 * `finish_reason` 是**唯一**能区分「模型主动沉默」与「被长度上限截断」的字段
   （`base.py:22-30` 的注释），它只留在 `extensions` 里，不会被 `_serialize_messages` 回灌给 API。
 * Anthropic 的流式路径如果服务端没下发 `message_delta.stop_reason`，`finish_reason` 会缺失，

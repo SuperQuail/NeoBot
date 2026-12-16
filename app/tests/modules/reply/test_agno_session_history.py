@@ -317,3 +317,174 @@ def test_known_prefix_length_stops_at_first_unknown_message():
     assert known_prefix_length(window, []) == 0
     # 顺序错位就停：不能因为后面的消息「见过」就跳过中间那条新的
     assert known_prefix_length([{"role": "user", "content": "b"}], known) == 0
+
+
+def test_known_prefix_length_tolerates_trimmed_head_messages():
+    """会话被裁掉开头时：头部残留的老消息跳过，后面的命中部分照样算数。
+
+    返回值是**窗口坐标**（最后一个命中的窗口消息的位置 + 1）：调用方直接把它当窗口
+    切片下标，被跳过头部老消息也算「已见」，不会重发也不会错位。
+    """
+    known = [
+        dict_signature({"role": "user", "content": "b"}),
+        dict_signature({"role": "assistant", "content": "b 的回复"}),
+    ]
+    window = [
+        {"role": "user", "content": "a"},  # 已经被 trim 掉的老消息（跳过但算已见）
+        {"role": "user", "content": "b"},
+        {"role": "assistant", "content": "b 的回复"},
+        {"role": "user", "content": "c"},  # 真正的新消息
+    ]
+
+    # 位置 0 未命中且尚未开始匹配 → 跳过；随后命中窗口位置 1、2 → 边界 3（窗口坐标）
+    assert known_prefix_length(window, known) == 3
+    # 匹配中断后的尾巴不算「已见过」：命中到窗口位置 1 的「b」就停 → 边界 2
+    assert known_prefix_length(window, [dict_signature({"role": "user", "content": "b"})]) == 2
+    # 一条都匹配不上（全是被裁掉的老消息）仍然是 0
+    assert known_prefix_length(
+        [{"role": "user", "content": "a"}, {"role": "user", "content": "z"}], known
+    ) == 0
+    # 老消息不再让整段失配：不裁剪时会返回 0（整段重发）
+    assert known_prefix_length(
+        [{"role": "user", "content": "b"}, {"role": "assistant", "content": "b 的回复"}], known
+    ) == 2
+    # 会话里比窗口多出的消息不能把窗口坐标顶大：known 头部多 2 条上下文块，窗口照常是从 0 起
+    padded = [
+        dict_signature({"role": "user", "content": "尾部上下文1"}),
+        dict_signature({"role": "user", "content": "尾部上下文2"}),
+        *known,
+    ]
+    assert known_prefix_length(window, padded) == 3
+    full_window = [{"role": "user", "content": "b"}, {"role": "assistant", "content": "b 的回复"}]
+    assert known_prefix_length(full_window, padded) == 2
+
+
+# ── 超过回放上限 → 主动裁剪（一次性裁到 70%） ──────────────────────
+
+
+async def _session_runs(store: AgnoSessionStore, session_id: str) -> list:
+    """会话当前存的所有 run（按存储顺序，最旧在前）。"""
+    from agno.db.base import SessionType
+
+    session = await store.db.get_session(
+        session_id=session_id, session_type=SessionType.AGENT, runs_limit=None
+    )
+    return list(getattr(session, "runs", None) or ())
+
+
+def _live_message_count(runs: list) -> int:
+    """非 history 消息条数（与 Agno ``get_messages`` 的回放口径一致）。"""
+    return sum(
+        1
+        for run in runs
+        for message in (getattr(run, "messages", None) or ())
+        if not getattr(message, "from_history", False)
+    )
+
+
+async def _run_turns(store: AgnoSessionStore, session_id: str, texts: list[str]) -> None:
+    provider = _Provider([])
+    for text in texts:
+        await run_agno_turn(
+            provider=provider,
+            messages=[{"role": "user", "content": text}],
+            bridge=AgnoToolBridge(_Executor([])),
+            max_tool_turns=1,
+            session_id=session_id,
+            session_store=store,
+        )
+
+
+async def test_trim_history_drops_oldest_runs_down_to_target(store):
+    session_id = session_id_for("group-trim")
+    await _run_turns(store, session_id, [f"第{i}条" for i in range(6)])
+    before = await _session_runs(store, session_id)
+    assert len(before) == 6
+    assert _live_message_count(before) == 12  # 每轮 1 问 1 答
+
+    # cap=5 → target = int(5 * 0.7) = 3：从最旧的 run 开始整 run 删
+    removed = await store.trim_history(session_id, max_messages=5)
+
+    after = await _session_runs(store, session_id)
+    remaining = _live_message_count(after)
+    assert removed > 0
+    assert remaining <= 3 == max(1, int(5 * 0.7))
+    assert len(after) < len(before)
+    # 删的是最旧的：剩下的内容一定是最近那几轮
+    kept = {run.run_id for run in after}
+    assert kept == {run.run_id for run in before[len(before) - len(after):]}
+    signatures = await store.history_signatures(session_id)
+    assert "第0条" not in [signature[1] for signature in signatures]
+    assert "第5条" in [signature[1] for signature in signatures]
+    # 没超限就什么都不做
+    assert await store.trim_history(session_id, max_messages=10_000) == 0
+
+
+async def test_trim_history_removes_oldest_runs_until_under_target(store):
+    """cap 很小（target=1）时也只会删到「剩余条数 <= target」为止，不会多删。"""
+    session_id = session_id_for("group-trim-tiny")
+    await _run_turns(store, session_id, ["一", "二", "三"])
+    before = await _session_runs(store, session_id)
+    assert _live_message_count(before) == 6
+
+    removed = await store.trim_history(session_id, max_messages=1)
+
+    after = await _session_runs(store, session_id)
+    assert removed > 0
+    assert _live_message_count(after) <= 1
+    # 丢掉的是最旧的那些 run
+    assert {run.run_id for run in after} <= {run.run_id for run in before}
+    # 每条被删的 run 都参与计数：返回值就是「+ 被删掉的那些非 history 消息」
+    assert removed == _live_message_count(before) - _live_message_count(after)
+
+
+async def test_turn_after_trim_sees_only_kept_history(store):
+    """裁剪后照常跑一轮：模型看到的历史从保留部分开始，被删的老消息不再出现。"""
+    session_id = session_id_for("group-trim-turn")
+    await _run_turns(store, session_id, [f"第{i}轮" for i in range(6)])
+    await store.trim_history(session_id, max_messages=4)
+
+    provider = _Provider([])
+    await run_agno_turn(
+        provider=provider,
+        messages=[{"role": "user", "content": "裁剪后的新问题"}],
+        bridge=AgnoToolBridge(_Executor([])),
+        max_tool_turns=1,
+        session_id=session_id,
+        session_store=store,
+    )
+
+    seen = _contents(provider.calls[-1])
+    assert seen[-1] == "裁剪后的新问题"
+    assert seen.count("裁剪后的新问题") == 1
+    assert "第0轮" not in seen
+    # 保留下来的一轮仍在历史里
+    assert "第5轮" in seen
+
+
+async def test_known_prefix_after_trim_skips_the_deleted_head(store):
+    """裁剪后窗口头部含被删消息时，仍能匹配到正确的边界（不整段重发）。"""
+    session_id = session_id_for("group-trim-prefix")
+    await _run_turns(store, session_id, [f"第{i}条" for i in range(6)])
+    await store.trim_history(session_id, max_messages=4)
+
+    signatures = await store.history_signatures(session_id)
+    kept_texts = [signature[1] for signature in signatures]
+    assert kept_texts  # 保留部分非空
+    kept_user = next(text for text in kept_texts if text.startswith("第"))
+
+    # 窗口：被裁掉的老消息 + 保留部分 + 新消息
+    window = [
+        {"role": "user", "content": "第0条"},  # 已被 trim 掉
+        {"role": "user", "content": kept_user},
+        {"role": "assistant", "content": "收到"},
+        {"role": "user", "content": "全新的消息"},
+    ]
+    matched = await store.known_prefix(session_id, window)
+
+    # 被裁掉的老消息被跳过、保留部分整段命中 → 边界是窗口坐标：命中到位置 2 → 3
+    assert matched == 3
+    # 老消息被跳过而不是让整段失配（修好之前这里是 0 → 整段重发）
+    assert matched != 0
+    # 水位线之后的窗口切片里只剩真正的新消息：没有把老消息又发一遍，也不会漏发/重发保留部分
+    assert [m["content"] for m in window[matched:]] == ["全新的消息"]

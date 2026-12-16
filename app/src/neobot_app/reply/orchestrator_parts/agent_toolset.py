@@ -196,6 +196,28 @@ class AgentToolsetMixin:
                     event_id=event.event_id,
                     error=str(exc),
                 )
+        # 恢复同一会话上一次管线留下的按需加载技能：管线重建后模型可见的 tools
+        # 数组仍与上一轮一致（前缀缓存不被打断），也不必重新 skills__load_tools。
+        # 与 event.preactivate 可并存 —— preactivate_skills 自身幂等。
+        try:
+            from .skill_activation_state import restore_skill_activation
+
+            restored = restore_skill_activation(queue_key)
+            if restored and self._skill_manager is not None:
+                loaded = reply_toolset.executor.preactivate_skills(restored)
+                self._logger.info(
+                    "恢复会话已激活技能",
+                    event_id=event.event_id,
+                    queue_key=queue_key,
+                    restored=restored,
+                    loaded=loaded,
+                )
+        except Exception as exc:  # 恢复失败不能影响回复
+            self._logger.warning(
+                "恢复已激活技能失败，已忽略",
+                event_id=event.event_id,
+                error=str(exc),
+            )
         if self._skill_manager is not None and conv_kind in {"group", "private"}:
             from neobot_app.skills.agent_tools_skill import AgentToolsSkill
             from neobot_app.agent_tools.contracts import ToolContext

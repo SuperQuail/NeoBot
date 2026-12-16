@@ -19,7 +19,9 @@
     ``input_tokens == cache_hit_tokens + cache_miss_tokens``
 
 ``cache_miss_tokens`` 必须显式算出来：只看命中的话，``_record_context`` 的
-``hit / (hit + miss)`` 会把「命中 100%、未命中 0」这种假象画上仪表盘。
+``hit / (hit + miss)`` 会把「命中 100%、未命中 0」这种假象画上仪表盘；反过来，
+没有命中（或供应商根本没报缓存字段）时 miss 也不能留 0，否则 ``hit + miss == 0``
+会被当成「无数据」而不是「0% 命中」。
 """
 
 from __future__ import annotations
@@ -67,13 +69,18 @@ def openai_usage_fields(usage: Mapping[str, Any]) -> dict[str, Any]:
 
     ``prompt_tokens`` 已含命中部分，所以未命中 = 输入总量 - 命中。DeepSeek 官方（自带
     成对的 hit/miss）同样走这里，行为与改造前一致。
+
+    ``miss`` 只在供应商**显式**报了非 0 时才采用（DeepSeek 原生
+    ``prompt_cache_miss_tokens``）；除此之外一律按 ``input_tokens - hit`` 补算 ——
+    包括 hit 为 0（供应商没报缓存字段）的情况，否则 ``hit + miss == 0`` 会被下游
+    当成「无数据」而不是「0% 命中」。
     """
     input_tokens = _int(usage.get("prompt_tokens")) or _int(usage.get("input_tokens"))
     output_tokens = _int(usage.get("completion_tokens")) or _int(usage.get("output_tokens"))
     hit, miss = _deepseek_cache(usage)
     if not hit:
         hit = _openai_details_cache(usage)
-    if hit and not miss:
+    if not miss and input_tokens > 0:
         miss = max(input_tokens - hit, 0)
     fields: dict[str, Any] = {
         "input_tokens": input_tokens,
@@ -94,6 +101,9 @@ def anthropic_usage_fields(usage: Mapping[str, Any]) -> dict[str, Any]:
     Anthropic 的 ``input_tokens`` **不含**缓存读写：总输入 = ``input_tokens`` +
     ``cache_read_input_tokens`` + ``cache_creation_input_tokens``。不补回来的话，
     计费会漏掉全部缓存 token（少算），命中率也会算成 100%。
+
+    未命中 = 常规输入 + 写缓存（写缓存同样不享受命中价）。这两项本身就是「没命中的那部分」，
+    所以除 ``input_tokens == 0`` 外不会出现命中与未命中双双为 0。
     """
     plain_input = _int(usage.get("input_tokens")) or _int(usage.get("prompt_tokens"))
     cache_read = _int(usage.get("cache_read_input_tokens"))

@@ -9,8 +9,8 @@ covers:
   - app/src/neobot_app/reply/output_guard.py
   - app/src/neobot_app/reply/vision_context.py
   - app/src/neobot_app/reply/flow_registry.py
-verified_against: a46bb0f2
-verified_hash: 1ea6451de0b9
+verified_against: 6f61e6a6
+verified_hash: 58dda33731e1
 ---
 
 # 03 回复管线：状态机 / 冷却 / 静默看门狗 / 发送与后处理

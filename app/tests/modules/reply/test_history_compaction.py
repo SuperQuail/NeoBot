@@ -29,7 +29,10 @@ from .history_compaction_support import (
     _BrokenProvider,
     _Provider,
     _Stub,
+    _checkpoint,
+    _checkpoint_after_history,
     _config,
+    _content_index,
     _drain,
     _event,
     _group_message,
@@ -255,8 +258,9 @@ async def test_rebuild_uses_old_summary_then_new_summary_after_completion() -> N
 
     # 压缩还在跑：这一轮重建用**旧总结**，被旧总结覆盖的 1..60 不渲染
     messages = await _prepare(stub, queue)
-    assert OLD_SUMMARY in messages[1]["content"]
-    assert NEW_SUMMARY not in messages[1]["content"]
+    checkpoint = _checkpoint_after_history(messages, "历史")
+    assert OLD_SUMMARY in messages[checkpoint]["content"]
+    assert NEW_SUMMARY not in messages[checkpoint]["content"]
     assert _rendered_ids(stub) == list(range(61, 321))
 
     blocking.release.set()
@@ -268,8 +272,9 @@ async def test_rebuild_uses_old_summary_then_new_summary_after_completion() -> N
 
     # 下一次重建：新总结 + 只剩最新 200 条未覆盖消息
     messages = await _prepare(stub, queue)
-    assert NEW_SUMMARY in messages[1]["content"]
-    assert OLD_SUMMARY not in messages[1]["content"]
+    checkpoint = _checkpoint_after_history(messages, "历史")
+    assert NEW_SUMMARY in messages[checkpoint]["content"]
+    assert OLD_SUMMARY not in messages[checkpoint]["content"]
     assert _rendered_ids(stub) == list(range(121, 321))
 
 
@@ -339,16 +344,20 @@ async def test_agent_rebuild_injects_summary_and_hides_covered_messages() -> Non
     # 重建点只读：不启动任何压缩
     assert provider.calls == []
     assert messages[0] == {"role": "system", "content": "system prompt"}
-    assert COMPACT_MARKER_OPEN in messages[1]["content"]
-    assert COMPACT_MARKER_CLOSE in messages[1]["content"]
-    assert OLD_SUMMARY in messages[1]["content"]
-    assert messages[2]["content"].startswith("历史")
+    # 聊天记录紧跟在 system 之后：检查点没有插到 system 与历史之间
+    assert _content_index(messages, "历史") == 1
+    # 检查点按标记定位，且必须排在所有历史行之后
+    checkpoint_index = _checkpoint_after_history(messages, "历史")
+    checkpoint = messages[checkpoint_index]
+    assert COMPACT_MARKER_OPEN in checkpoint["content"]
+    assert COMPACT_MARKER_CLOSE in checkpoint["content"]
+    assert OLD_SUMMARY in checkpoint["content"]
     # 被覆盖的 1..60 不渲染，最新 200 条 + 未覆盖缓冲照常渲染
     assert _rendered_ids(stub) == list(range(61, 261))
 
 
 async def test_common_mode_generation_injects_summary_without_compacting() -> None:
-    """common 模式同样只注入总结、不触发压缩。"""
+    """common 模式同样只注入总结、不触发压缩；检查点在历史之后、尾部上下文之前。"""
     provider = _Provider(content="好的")
     store = HistorySummaryStore()
     queue = _queue(260)
@@ -356,14 +365,24 @@ async def test_common_mode_generation_injects_summary_without_compacting() -> No
     stub = _CommonStub(provider=provider, store=store, config=_config(), queue=queue)
 
     await stub._generate_reply(
-        _event(), "system prompt", [{"role": "user", "content": "占位"}]
+        _event(),
+        "system prompt",
+        [{"role": "user", "content": "占位"}],
+        [{"role": "user", "content": "群档案 v1"}],
     )
 
     # 只发了这一条回复请求，没有任何压缩请求
     assert len(provider.calls) == 1
     sent = provider.calls[0]
     assert sent[0] == {"role": "system", "content": "system prompt"}
-    assert OLD_SUMMARY in sent[1]["content"]
+    # 这里的历史行是真实渲染出来的聊天记录：最新一条 msg#0260 就是历史区间的末尾
+    checkpoint_index = _checkpoint_after_history(sent, "msg#0260")
+    checkpoint = sent[checkpoint_index]
+    assert COMPACT_MARKER_OPEN in checkpoint["content"]
+    assert COMPACT_MARKER_CLOSE in checkpoint["content"]
+    assert OLD_SUMMARY in checkpoint["content"]
+    # 尾部上下文仍然排在检查点后面（每轮会变的块不能插到历史里）
+    assert _content_index(sent, "群档案 v1") > checkpoint_index
     rendered = "\n".join(str(message.get("content", "")) for message in sent)
     for message_id in range(61, 261):
         assert f"msg#{message_id:04d}" in rendered
@@ -434,7 +453,7 @@ async def test_failed_compaction_keeps_evicted_buffer_and_old_summary() -> None:
     assert pending_ids == list(range(61, 251))
 
     messages = await _prepare(stub, queue)
-    assert OLD_SUMMARY in messages[1]["content"]
+    assert OLD_SUMMARY in _checkpoint(messages)["content"]
     assert _rendered_ids(stub) == list(range(61, 301))
 
 
@@ -461,7 +480,7 @@ async def test_upstream_timeout_marks_timeout_and_keeps_everything() -> None:
     assert len(queue.pending_evicted_entries(QUEUE_KEY)) == 190
 
     messages = await _prepare(stub, queue)
-    assert OLD_SUMMARY in messages[1]["content"]
+    assert OLD_SUMMARY in _checkpoint(messages)["content"]
     assert _rendered_ids(stub) == list(range(61, 301))
 
 

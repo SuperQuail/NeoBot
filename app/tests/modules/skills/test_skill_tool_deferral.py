@@ -93,6 +93,52 @@ def test_instructions_still_list_every_skill():
     assert "- lazy: lazy 描述" in instructions
 
 
+def test_loader_definition_is_stable_while_tools_grow():
+    """loader 的 enum 取全量可加载技能，加载技能后不得变化（避免改写 tools 定义）。"""
+    import json
+
+    from neobot_app.skills.activation import SkillToolActivation
+
+    manager = _manager(eager=set())
+    activation = SkillToolActivation(manager, resident={"always"})
+
+    assert activation.loadable_names() == ["lazy"]
+    assert activation.candidates() == ["lazy"]
+    before_loader = activation.loader_definition()
+    before_tools = _names(activation.tools())
+    assert before_loader is not None
+    assert before_tools == {"always__ping"}
+
+    activation.load({"skills": ["lazy"]})
+
+    # 已加载后候选（未加载提示）为空，但 loader 定义保持完全一致
+    assert activation.candidates() == []
+    assert activation.loadable_names() == ["lazy"]
+    assert activation.loader_definition() == before_loader
+    assert _names(activation.tools()) == {
+        "always__ping",
+        "lazy__fetch",
+        "lazy__store",
+    }
+    enum = (
+        activation.loader_definition()["function"]["parameters"]["properties"]["skills"][
+            "items"
+        ]["enum"]
+    )
+    assert enum == ["lazy"]
+    assert json.dumps(activation.loader_definition(), sort_keys=True) == json.dumps(
+        before_loader, sort_keys=True
+    )
+    # 重复加载已加载技能仍走 already 分支
+    assert "已经可用" in activation.load({"skills": ["lazy"]})
+
+
+def test_no_loader_definition_without_deferred_skills():
+    from neobot_app.skills.activation import SkillToolActivation
+
+    assert SkillToolActivation(_manager(eager=None)).loader_definition() is None
+
+
 def test_full_injection_payload_shrinks_after_deferral():
     """按需加载的核心收益：注入的 schema 体积显著下降。"""
     manager = SkillManager()

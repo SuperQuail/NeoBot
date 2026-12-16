@@ -94,27 +94,46 @@ class SkillToolActivation:
         deferred = getattr(self._manager, "is_tool_deferred", None)
         return not (callable(deferred) and deferred(name))
 
-    def candidates(self) -> list[str]:
-        """仍可加载的技能名（已常驻/已加载/不可用的都不列出）。"""
-        manager = self._manager
-        names = getattr(manager, "deferred_skill_names", None)
+    def _visible_names(self, names: Iterable[str] | None) -> list[str]:
+        """从候选技能名里挑出「按需加载、非常驻、且至少有一个可见工具」的。"""
         if not names:
             return []
-        pending = []
+        manager = self._manager
+        tool_names = getattr(manager, "skill_tool_names", None)
+        usable = []
         for name in names:
-            if name in self._activated or self.is_resident(name):
+            if self.is_resident(name):
                 continue
-            tool_names = getattr(manager, "skill_tool_names", None)
             available = list(tool_names(name)) if callable(tool_names) else []
             if available and not any(self._is_visible(item) for item in available):
                 continue
-            pending.append(name)
-        return sorted(pending)
+            usable.append(name)
+        return sorted(usable)
+
+    def candidates(self) -> list[str]:
+        """仍可加载的技能名（已常驻/已加载/不可用的都不列出）。"""
+        names = getattr(self._manager, "deferred_skill_names", None)
+        if not names:
+            return []
+        return self._visible_names(
+            name for name in names if name not in self._activated
+        )
+
+    def loadable_names(self) -> list[str]:
+        """全量可加载技能名：不排除已加载的，用作 loader 的稳定 enum。
+
+        enum 若取 `candidates()`，模型每加载一个技能 enum 就缩小、tools 定义
+        随之改写，导致请求里排在 messages 前的 tools 段变化、消息前缀缓存全部失效。
+        """
+        names = getattr(self._manager, "deferred_skill_names", None)
+        return self._visible_names(names)
 
     def loader_definition(self) -> dict | None:
         """`skills__load_tools` 的定义；没有可加载技能时返回 None。"""
-        pending = self.candidates()
-        if not pending:
+        # enum 取全量可加载技能、不随已加载缩小，避免每加载一次就改写
+        # tools 定义打断前缀缓存。
+        loadable = self.loadable_names()
+        if not loadable:
             return None
         return _tool_def(
             LOADER_TOOL_NAME,
@@ -125,7 +144,7 @@ class SkillToolActivation:
                 "properties": {
                     "skills": {
                         "type": "array",
-                        "items": {"type": "string", "enum": pending},
+                        "items": {"type": "string", "enum": loadable},
                         "description": "要加载的技能名列表，取自提示词的技能索引。",
                     },
                 },
