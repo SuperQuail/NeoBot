@@ -202,10 +202,15 @@ def test_orders_are_unique_within_stage_and_scope(stage: Stage):
                 "background_notification",
                 "new_member_profiles",
                 "group_chat_resume",
+                "user_context_update",
                 "vision_fallback_notice",
             ),
         ),
-        (Stage.RUNTIME_DATA, Scope.PRIVATE, ("background_notification", "vision_fallback_notice")),
+        (
+            Stage.RUNTIME_DATA,
+            Scope.PRIVATE,
+            ("background_notification", "user_context_update", "vision_fallback_notice"),
+        ),
         # 提醒类
         (Stage.REMINDER, Scope.GROUP, ("avoid_repeat", "silent_nudge", "prev_no_tool_call_reminder", "no_tool_call_reminder")),
         (Stage.REMINDER, Scope.PRIVATE, ("avoid_repeat", "silent_nudge", "prev_no_tool_call_reminder", "no_tool_call_reminder")),

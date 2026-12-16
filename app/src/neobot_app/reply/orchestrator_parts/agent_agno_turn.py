@@ -163,9 +163,17 @@ class AgentAgnoTurnMixin:
                 messages=request, tools=tools, timeout_seconds=model_timeout,
             )
             outgoing = before.payload.get("messages", request)
-            response = before.result if before.consumed and isinstance(before.result, dict) else (
-                await self._provider.chat(outgoing, tools=before.payload.get("tools", tools) or None)
-            )
+            if before.consumed and isinstance(before.result, dict):
+                response = before.result
+            else:
+                from neobot_chat.magpie_callers import magpie_caller
+
+                ref = getattr(event, "conversation_ref", None)
+                caller = "group" if getattr(ref, "kind", "") == "group" else "private"
+                with magpie_caller(caller):
+                    response = await self._provider.chat(
+                        outgoing, tools=before.payload.get("tools", tools) or None
+                    )
             after = await self._emit_runtime_event(
                 "model.call.after", event, queue_key=queue_key, iteration=iteration + 1,
                 messages=outgoing, response=response,

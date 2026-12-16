@@ -189,6 +189,10 @@ class MagpieManager:
             env[key] = str(path)
         env["MAGPIE_ADDR"] = "127.0.0.1:9983"
         env["MAGPIE_WEB_KEY"] = self._web_key
+        # Magpie 是 Go 程序：更积极的 GC 与软堆上限降低常驻内存，
+        # 不改变任何功能；GOMEMLIMIT 是软上限，活堆超过时仍可继续工作。
+        env["GOGC"] = "50"
+        env["GOMEMLIMIT"] = "64MiB"
         return env
 
     async def _wait_ready(self) -> None:

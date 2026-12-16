@@ -345,10 +345,13 @@ class ImageParseService:
 
         check_image_policy(self._adapter, self._conversation.get())
         try:
-            response = await asyncio.wait_for(
-                self._vision_provider.chat(messages),
-                timeout=60.0,
-            )
+            from neobot_chat.magpie_callers import magpie_caller
+
+            with magpie_caller("image"):
+                response = await asyncio.wait_for(
+                    self._vision_provider.chat(messages),
+                    timeout=60.0,
+                )
             content = response.get("content", "")
             text = content.strip() if isinstance(content, str) else str(content)
             if not text:

@@ -19,6 +19,10 @@ class AgentLoopState:
     rendered_user_ids: set[str] = field(default_factory=set)
     previous_entries: list[Any] = field(default_factory=list)
 
+    # ── 用户档案/好感度周期 diff（默认每 2 小时） ──
+    user_profile_snapshot: dict[str, dict[str, Any]] = field(default_factory=dict)
+    user_profile_diff_checked_at: float | None = None
+
     # ── 时间上下文（DSH time-context 语义） ──
     #: 管线内的回合序号（每次挂起恢复 / 新消息 +1），渲染进 ``turn {n}``。
     time_context_turn: int = 0

@@ -125,10 +125,13 @@ class OverflowToolMixin:
                 break
             call_timeout = self._next_call_timeout(remaining)
             try:
-                response = await asyncio.wait_for(
-                    self._provider.chat(chat_messages, tools=tools),
-                    timeout=call_timeout,
-                )
+                from neobot_chat.magpie_callers import magpie_caller
+
+                with magpie_caller("archive"):
+                    response = await asyncio.wait_for(
+                        self._provider.chat(chat_messages, tools=tools),
+                        timeout=call_timeout,
+                    )
             except asyncio.TimeoutError:
                 self._logger.warning(
                     "档案超限压缩模型调用超时，本次调用不会计入用量统计",

@@ -166,13 +166,16 @@ async def _handle_analyze_user_avatar(self: UserProfileSkill, args: dict) -> str
 
     # 解析头像
     try:
-        result = await self._image_parse_provider.chat([{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": requirement},
-                {"type": "image", "source": {"type": "url", "url": avatar_url}},
-            ],
-        }])
+        from neobot_chat.magpie_callers import magpie_caller
+
+        with magpie_caller("image"):
+            result = await self._image_parse_provider.chat([{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": requirement},
+                    {"type": "image", "source": {"type": "url", "url": avatar_url}},
+                ],
+            }])
         analysis = result.get("content", "") if isinstance(result, dict) else str(result)
         analysis = analysis.strip()
         if not analysis:

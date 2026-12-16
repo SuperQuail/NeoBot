@@ -523,6 +523,15 @@ BLOCKS: tuple[Block, ...] = (
         requires=(dynamic_present("vision_fallback"),),
         note="原生视觉回退说明（图片无法发送时）",
     ),
+    Block(
+        "user_context_update",
+        Stage.RUNTIME_DATA,
+        CHAT_SCOPES,
+        order=35,
+        text=dynamic_text("user_context_update_text"),
+        requires=(dynamic_present("user_context_update_text"),),
+        note="用户档案/好感度周期 diff 变更通知（每 2 小时）",
+    ),
     # ── 提醒类 user 块 ──
     Block(
         "avoid_repeat",

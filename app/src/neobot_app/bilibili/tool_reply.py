@@ -200,7 +200,10 @@ async def run_tool_reply(
     async def _call_provider(tools: tuple[dict[str, Any], ...]) -> Any:
         """provider 自身的异常统一包成 ProviderError（调用方按可重试处理）。"""
         try:
-            return await provider.chat(conversation, tools=list(tools))
+            from neobot_chat.magpie_callers import magpie_caller
+
+            with magpie_caller("bilibili"):
+                return await provider.chat(conversation, tools=list(tools))
         except ProviderError:
             raise
         except Exception as exc:

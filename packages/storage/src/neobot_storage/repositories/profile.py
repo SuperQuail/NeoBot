@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 
 from neobot_storage.models import UserData, GroupData
 
@@ -75,6 +75,30 @@ class SqlAlchemyProfileRepository:
     async def delete_user(self, user_id: str) -> None:
         """删除一条用户资料行（仅身份合并用：数据先并入 openid 行再删源行）。"""
         await self._session.execute(delete(UserData).where(UserData.user_id == user_id))
+
+    async def search_users(self, query: str, *, limit: int = 20) -> list[UserData]:
+        """按 QQ号/openid/昵称/备注模糊搜索用户资料，精确 ID 命中排最前。"""
+        text = str(query or "").strip()
+        if not text:
+            return []
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        stmt = (
+            select(UserData)
+            .where(
+                or_(
+                    UserData.user_id == text,
+                    UserData.user_id.ilike(pattern, escape="\\"),
+                    UserData.nick_name.ilike(pattern, escape="\\"),
+                    UserData.remark.ilike(pattern, escape="\\"),
+                    UserData.long_nick.ilike(pattern, escape="\\"),
+                )
+            )
+            .order_by(case((UserData.user_id == text, 0), else_=1), UserData.user_id)
+            .limit(max(1, min(int(limit), 100)))
+        )
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
 
     async def delete_group(self, group_id: str) -> None:
         """删除一条群资料行（仅身份合并用）。"""
