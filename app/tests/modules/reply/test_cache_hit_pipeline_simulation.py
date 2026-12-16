@@ -19,6 +19,10 @@
 所以这里断言的是「稳态每轮命中率高位」，而不是某个函数的返回值；并且额外断言更强的那条
 不变量：**上一轮请求整体就是本轮请求的前缀**（纯追加）。
 
+本文件只放用例；仿真设施在 ``cache_pipeline_sim_support.py``（替身 / 工厂 / 门槛常量），
+观测与事件驱动在 ``cache_pipeline_sim_harness.py``（请求记录、LCP 命中率、``_simulate``）。
+两个模块都不以 ``test_`` 开头，不会被 pytest 收集。
+
 一条旁证（仿真里看得到、但不在断言里）
 --------------------------------------
 重建点上，队列渲染出来的自身发言历史（tool 结果文本是「你通过 send_reply（群 X）发送了：…」
@@ -29,41 +33,34 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import statistics
 from types import SimpleNamespace
-from typing import Any, Iterable, Sequence
+from typing import Sequence
 
 import pytest
-from neobot_adapter.model.basic import PostMessageMessagesender
-from neobot_adapter.model.message import GroupMessage, MessageSegment, MessageTypeEnum
-from neobot_app.message.queue import MessageQueue
-from neobot_app.prompt.role_messages import build_role_messages
 from neobot_app.reply.orchestrator import ReplyOrchestrator
 from neobot_app.runtime.compact import COMPACT_MARKER_OPEN
-from neobot_app.willing.models import WillingDecision
 
-QUEUE_KEY = "888888"
-BOT_QQ = 10001
-
-#: 稳定的 system 提示词：真实管线里 system 是逐字节稳定的（每轮会变的块走尾部上下文），
-#: 这里用固定文本等价替代，好让命中率只反映「前缀是否纯追加」。
-SYSTEM_PROMPT = "你是群聊里的聊天机器人，回答简短自然。\n（稳定 system 提示词）"
-
-#: 稳态命中的门槛（见各用例断言）
-
-STEADY_HIT_FLOOR = 0.85
-
-#: 一次性往请求尾部追加一大段内容（注入总结检查点）的那一轮：请求边长，
-#: 单轮命中率按 ``len(上一轮) / len(本轮)`` 打折，门槛单独放宽
-INJECTED_BLOCK_HIT_FLOOR = 0.80
-
-#: 事件开跑之前群里已有的消息条数（Bot 是被后来那条消息触发的，历史不是空的）
-WARMUP_MESSAGES = 20
-
-
-# ── 替身：配置 / 适配器 / 提示词构建 ────────────────────────────────
+from .cache_pipeline_sim_harness import (
+    _SimProvider,
+    _hits,
+    _lcp_length,
+    _print_rounds,
+    _serialize_message,
+    _simulate,
+)
+from .cache_pipeline_sim_support import (
+    INJECTED_BLOCK_HIT_FLOOR,
+    QUEUE_KEY,
+    STEADY_HIT_FLOOR,
+    WARMUP_MESSAGES,
+    _FakeSkillManager,
+    _group_message,
+    _make_orchestrator,
+    _make_queue,
+    _speaker_id,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -74,437 +71,6 @@ def _clean_skill_activation_registry():
     clear_all()
     yield
     clear_all()
-
-
-class _FakeChat:
-    """除显式字段外，所有配置属性默认返回 None（触发源模块的默认分支）。"""
-
-    reply_mode = "agent"
-
-    def __getattr__(self, name: str):
-        return None
-
-
-class _FakeBot:
-    nick_name = "Bot"
-
-
-class _FakeConfig:
-    chat = _FakeChat()
-    bot = _FakeBot()
-
-
-class _FakeAdapter:
-    async def send(self, conversation_ref, payload, wait_response: bool = True):
-        return {"status": "ok", "message_id": 2001}
-
-    async def call_api(self, action, params):
-        return {"status": "ok"}
-
-
-class _StablePromptBuilder:
-    """system 稳定、聊天记录走**真实**渲染的角色消息构建器。
-
-    历史渲染必须是真的：缓存命中取决于「重建出来的历史行是否与上一轮逐字节相同」，
-    用常量替身会把这条最关键的契约整个绕过去。
-    """
-
-    async def build_group_chat_prompt(self, **kwargs):
-        return SYSTEM_PROMPT
-
-    async def build_friend_chat_prompt(self, **kwargs):
-        return SYSTEM_PROMPT
-
-    async def build_group_chat_messages(
-        self,
-        *,
-        group_id: str,
-        message_queue: MessageQueue,
-        numbering=None,
-        last_reply_message_id=None,
-        all_new: bool = False,
-        bot_account: int = 0,
-        include_image_markers: bool = False,
-    ):
-        return build_role_messages(
-            message_queue,
-            str(group_id),
-            numbering=numbering,
-            bot_account=int(bot_account or 0),
-            last_reply_message_id=last_reply_message_id,
-            all_new=all_new,
-            include_image_markers=include_image_markers,
-        )
-
-    async def build_friend_chat_messages(
-        self,
-        *,
-        user_id: str,
-        message_queue: MessageQueue,
-        numbering=None,
-        last_reply_message_id=None,
-        all_new: bool = False,
-        bot_account: int = 0,
-        include_image_markers: bool = False,
-    ):
-        return build_role_messages(
-            message_queue,
-            str(user_id),
-            numbering=numbering,
-            bot_account=int(bot_account or 0),
-            last_reply_message_id=last_reply_message_id,
-            all_new=all_new,
-            include_image_markers=include_image_markers,
-        )
-
-
-class _FakeSkillManager:
-    """最小技能管理器：一个常驻技能 + 一个按需加载技能（``skills__load_tools`` 可加载）。
-
-    只实现 ``SkillToolActivation`` / ``ReplyToolExecutor`` 真正用到的那几个方法，够跑
-    「模型按需加载技能 → 管线重建 → 工具表是否一致」这条路。
-    """
-
-    RESIDENT = "sim_base"
-    DEFERRED = "sim_deferred"
-
-    #: 常驻技能工具 vs 按需技能工具
-    TOOLS = {RESIDENT: ["sim_base__ping"], DEFERRED: ["sim_deferred__work"]}
-
-    @property
-    def skill_names(self) -> list[str]:
-        """与真实 ``SkillManager`` 一致：属性而不是方法（``SkillToolActivation.load`` 直接迭代它）。"""
-        return [self.RESIDENT, self.DEFERRED]
-
-    def is_tool_deferred(self, name: str) -> bool:
-        return name == self.DEFERRED
-
-    @property
-    def deferred_skill_names(self) -> list[str]:
-        return [self.DEFERRED]
-
-    def skill_tool_names(self, name: str) -> list[str]:
-        return list(self.TOOLS.get(name, ()))
-
-    def get_tools(self, activated: Iterable[str] | None = None, *, resident=None) -> list[dict]:
-        names = list(self.TOOLS[self.RESIDENT])
-        if self.DEFERRED in set(activated or ()):
-            names.extend(self.TOOLS[self.DEFERRED])
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": name,
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            }
-            for name in names
-        ]
-
-    def get(self, name: str):
-        """``agent_tools`` 共享技能探测：本替身一个都没有。"""
-        return None
-
-    def get_instructions(self, hidden=None) -> str:
-        """技能索引：内容不参与本用例的断言，留空以免干扰 system 提示词稳定性。"""
-        return ""
-
-    def get_skill_instructions(self, name: str) -> str:
-        return ""
-
-
-# ── 观测：请求序列 → 前缀命中率 ────────────────────────────────────
-
-
-def _serialize_message(message: dict) -> str:
-    """一条请求消息 → 参与前缀比对的文本。"""
-    payload = {
-        "role": message.get("role"),
-        "content": message.get("content"),
-        "tool_calls": message.get("tool_calls"),
-        "tool_call_id": message.get("tool_call_id"),
-        "name": message.get("name"),
-    }
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
-
-
-def _serialize_request(messages: Sequence[dict], tools: Any) -> str:
-    """一次 provider 请求 → 可比较的「提示词文本」。
-
-    顺序与真实请求一致：工具定义（请求最前面）+ 每条消息（system 在位置 0）。
-    """
-    parts = [json.dumps(tools, ensure_ascii=False, sort_keys=True, default=str)]
-    parts.extend(_serialize_message(message) for message in messages)
-    return "\n".join(parts)
-
-
-def _lcp_length(left: str, right: str) -> int:
-    """两个字符串的最长公共前缀长度（字符数）。"""
-    limit = min(len(left), len(right))
-    index = 0
-    while index < limit and left[index] == right[index]:
-        index += 1
-    return index
-
-
-def _lcp_report(prompts: Sequence[str]) -> list[dict[str, Any]]:
-    """相邻两次请求的前缀比对结果（首条是冷启动，没有前一条）。"""
-    rounds: list[dict[str, Any]] = []
-    for index in range(1, len(prompts)):
-        previous, current = prompts[index - 1], prompts[index]
-        shared = _lcp_length(previous, current)
-        rounds.append(
-            {
-                "round": index,
-                "lcp": shared,
-                "length": len(current),
-                "hit": shared / max(1, len(current)),
-                #: 上一轮请求整体是本轮请求的前缀 = 纯追加（前缀缓存最理想的状态）
-                "pure_append": shared == len(previous),
-            }
-        )
-    return rounds
-
-
-def _print_rounds(name: str, rounds: Sequence[dict[str, Any]]) -> None:
-    """把每轮命中率打出来（``pytest -s`` 可见；失败时断言消息里也带着）。"""
-    hits = " ".join(f"{item['hit']:.3f}" for item in rounds)
-    appends = "".join("+" if item["pure_append"] else "-" for item in rounds)
-    print(f"\n[{name}] 命中率: {hits}")
-    print(f"[{name}] 纯追加: {appends}")
-    print(f"[{name}] 请求长度: {' '.join(str(item['length']) for item in rounds)}")
-
-
-def _hits(rounds: Sequence[dict[str, Any]]) -> list[float]:
-    return [item["hit"] for item in rounds]
-
-
-# ── 假 provider ────────────────────────────────────────────────────
-
-
-def _tool_call(call_id: str, name: str, args: dict) -> dict:
-    return {
-        "id": call_id,
-        "type": "function",
-        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
-    }
-
-
-def _last_assistant_replied(messages: Sequence[dict]) -> bool:
-    """模型最近一条 assistant 消息是不是「发言工具调用」（本轮已经发过言）。
-
-    只看**最后一条** assistant：会话里更早的发言属于之前的轮次，拿它当「本轮已回复」
-    会让模型从第二轮起再也不说话（真实的模型也只看自己刚做了什么）。
-    """
-    for message in reversed(messages):
-        if message.get("role") != "assistant":
-            continue
-        names = [
-            str(((call or {}).get("function") or {}).get("name") or "")
-            for call in (message.get("tool_calls") or [])
-        ]
-        return any(name in {"send_reply", "speak", "send_long_reply"} for name in names)
-    return False
-
-
-class _SimProvider:
-    """记录请求、按「本轮是否已发言」作答的假 provider。
-
-    - 本轮还没发言 → 调用 ``send_reply``（真实群聊里模型唯一合法的发言路径）；
-    - 本轮已发言 → 返回纯文本收束（不调用工具），外层循环随之结束本次事件；
-    - ``load_skills_at`` 指定的请求序号改为调用 ``skills__load_tools``（按需加载技能）。
-    """
-
-    model = "sim-model"
-    registered_key = ""
-    max_tokens = 10000
-
-    def __init__(self, *, load_skills_at: Iterable[int] = ()) -> None:
-        self._load_skills_at = set(load_skills_at)
-        #: 每次 ``chat`` 的请求快照：{"prompt", "messages", "tools"}
-        self.requests: list[dict[str, Any]] = []
-
-    async def chat(self, messages, tools=None):
-        snapshot = list(messages)
-        index = len(self.requests)
-        self.requests.append(
-            {
-                "index": index,
-                "prompt": _serialize_request(snapshot, tools),
-                "messages": snapshot,
-                "tools": tools,
-            }
-        )
-        if index in self._load_skills_at:
-            return {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    _tool_call(
-                        f"sim-load-{index}", "skills__load_tools", {"skills": ["sim_deferred"]}
-                    )
-                ],
-            }
-        if _last_assistant_replied(snapshot):
-            return {"role": "assistant", "content": "（本轮已回复）"}
-        return {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [_tool_call(f"sim-reply-{index}", "send_reply", {"text": f"第{index}次回复"})],
-        }
-
-    async def close(self):
-        pass
-
-    # ── 观测辅助 ──
-    @property
-    def prompts(self) -> list[str]:
-        return [request["prompt"] for request in self.requests]
-
-    def rounds(self) -> list[dict[str, Any]]:
-        return _lcp_report(self.prompts)
-
-
-def _make_orchestrator(provider: Any, *, skill_manager: Any = None) -> ReplyOrchestrator:
-    return ReplyOrchestrator(
-        adapter=_FakeAdapter(),
-        prompt_builder=_StablePromptBuilder(),
-        provider=provider,
-        config=_FakeConfig(),
-        skill_manager=skill_manager,
-        logger=None,
-    )
-
-
-# ── 假消息队列 ────────────────────────────────────────────────────
-
-
-def _group_message(message_id: int, text: str, user_id: int) -> GroupMessage:
-    return GroupMessage(
-        message_type=MessageTypeEnum.group,
-        message_id=message_id,
-        user_id=user_id,
-        group_id=int(QUEUE_KEY),
-        message=[MessageSegment(type="text", data={"text": text})],
-        raw_message=text,
-        sender=PostMessageMessagesender(user_id=user_id, nickname=f"群友{user_id % 100}"),
-    )
-
-
-def _speaker_id(message_id: int) -> int:
-    """发言的群友 QQ：三个活跃用户轮流出场，且**永远不等于 Bot 账号**。
-
-    撞上 ``BOT_QQ`` 会让这条用户消息被渲染成「我自己发的」，历史里多出一条
-    assistant + tool 的自身发言记录，整条仿真就失真了。
-    """
-    return 20000 + message_id % 3
-
-
-def _make_queue(*, max_size: int = 200) -> MessageQueue:
-    return MessageQueue(
-        max_size=max_size,
-        # 时间戳条目按间隔插入；写成一个不会触发的间隔，免得干扰消息编号
-        timestamp_interval_seconds=100_000_000,
-        bot_account=BOT_QQ,
-    )
-
-
-def _make_decision() -> WillingDecision:
-    return WillingDecision(
-        manager_name="test",
-        probability=1.0,
-        should_reply=True,
-        reasons=("仿真触发",),
-    )
-
-
-async def _run_event(orch: ReplyOrchestrator, queue: MessageQueue, message_id: int) -> None:
-    """推一条群消息进队列并跑完一整次回复事件（一个事件 = 一条管线）。"""
-    queue.push(
-        QUEUE_KEY,
-        _group_message(
-            message_id, f"msg#{message_id:04d}", user_id=_speaker_id(message_id)
-        ),
-        occurred_at=1_700_000_000 + message_id,
-    )
-    event = orch.start_reply(
-        message=queue.entries(QUEUE_KEY)[-1].message,
-        queue=queue,
-        queue_key=QUEUE_KEY,
-        decision=_make_decision(),
-        skip_cooldown=True,
-    )
-    assert event is not None, "管线应当被创建（未被并发去重 / 冷却拦住）"
-    task = next(task for task in orch._tasks if task.get_name() == f"reply:{event.event_id}")
-    await asyncio.wait_for(task, timeout=30)
-
-
-def _install_no_suspend(monkeypatch) -> None:
-    """挂起等待立刻「静默超时」：一个事件 = 一条管线，下一事件走重建点。"""
-
-    async def _no_suspend(queue, queue_copy, queue_key):
-        return [], "", None
-
-    monkeypatch.setattr(ReplyOrchestrator, "_suspend_group_chat", staticmethod(_no_suspend))
-
-
-async def _simulate(
-    monkeypatch,
-    *,
-    events: int,
-    warmup: int = 0,
-    provider: _SimProvider | None = None,
-    skill_manager: Any = None,
-    between_events=None,
-    history_cap: int | None = None,
-) -> tuple[_SimProvider, list[dict[str, Any]], dict[int, int], list[int]]:
-    """跑 N 个事件，返回 (provider, 每轮前缀比对, 裁剪记录, 每个事件的起始请求序号)。
-
-    ``warmup`` 条消息先压进队列（群里本来就在聊，Bot 只是被后来的一条消息触发）：
-    真实会话重建时队列窗口里已经有历史，请求的「底」不是空的。
-    """
-    if history_cap is not None:
-        monkeypatch.setenv("NEOBOT_AGNO_HISTORY_MESSAGES", str(history_cap))
-    _install_no_suspend(monkeypatch)
-    provider = provider or _SimProvider()
-    orch = _make_orchestrator(provider, skill_manager=skill_manager)
-    queue = _make_queue()
-    for index in range(warmup):
-        message_id = index + 1
-        queue.push(
-            QUEUE_KEY,
-            _group_message(
-                message_id, f"msg#{message_id:04d}", user_id=_speaker_id(message_id)
-            ),
-            occurred_at=1_700_000_000 + message_id,
-        )
-
-    trims: dict[int, int] = {}
-    if history_cap is not None:
-        from neobot_app.reply.agno_adapter.session import AgnoSessionStore
-
-        original = AgnoSessionStore.trim_history
-
-        async def _spy(self, session_id, *, max_messages=None):
-            removed = await original(self, session_id, max_messages=max_messages)
-            if removed:
-                trims[len(provider.requests)] = removed
-            return removed
-
-        monkeypatch.setattr(AgnoSessionStore, "trim_history", _spy)
-
-    starts: list[int] = []
-    try:
-        for step in range(1, events + 1):
-            message_id = warmup + step
-            starts.append(len(provider.requests))
-            await _run_event(orch, queue, message_id)
-            if between_events is not None:
-                between_events(step, orch, queue)
-        return provider, provider.rounds(), trims, starts
-    finally:
-        await orch.shutdown()
 
 
 # ── 场景 a：常规多轮（同一会话、多事件、每事件 1~2 次模型调用）──────
@@ -817,5 +383,3 @@ async def test_summary_text_change_only_invalidates_after_the_checkpoint(monkeyp
     checkpoint_a = _serialize_message(messages_a[_checkpoint_index(messages_a)])
     assert shared <= history_len + len(checkpoint_a)
     assert hit >= 0.90, f"总结换版把前缀打掉太多: hit={hit:.3f}"
-
-

@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: a46bb0f2
-verified_hash: 8ab31a35a64d
+verified_against: 6f61e6a6
+verified_hash: 44bdc5600984
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -409,7 +409,7 @@ flowchart TD
     B2 --> C["其余技能只留一行摘要，进 get_instructions"]
     C --> D["SkillToolActivation｜activation.py:27"]
     D --> E["tools 取 常驻 + 已激活 的工具集"]
-    D --> F["候选人非空才生成 skills__load_tools，enum 即候选技能名"]
+    D --> F["可加载技能非空才生成 skills__load_tools<br/>enum 取全量可加载技能，不随已加载缩小"]
     F --> G["模型调用 skills__load_tools 传技能名数组"]
     G --> H{"逐个名字判定"}
     H -- "不在技能名单" --> H1["未知技能名"]
@@ -428,6 +428,13 @@ flowchart TD
 `get_skill_tools` 供只挂部分技能的子 Agent 取「已加前缀」的定义。
 `exposed_to_main_agent=False` 的技能既不在 `deferred_skill_names` 里，也不会出现在加载候选里。
 加载失败不是错误路径：未知 / 重复 / 不可见都会以人类可读文本回给模型，`_dirty` 只在真的新增时置位。
+enum 取 `loadable_names()`（全量可加载、不排除已加载）而不是 `candidates()`：enum 随加载缩小
+会让 `skills__load_tools` 的定义每加载一个技能就改写一次，而 tools 段排在 messages 之前，
+一处变化就把整段消息前缀缓存打掉。
+激活清单还会**跨管线记忆**在 `orchestrator_parts/skill_activation_state.py`（按 `queue_key`）：
+`agent_loop` 每轮结束登记、`agent_toolset` 重建时 `preactivate_skills` 恢复、
+`agent_prompt._reset_agno_history_after_rewrite` 清掉。否则管线重建后新 executor 的 tools
+退回基础集，模型可见的 tools 数组每重建一次抖一次。记忆是**进程内**的，重启即丢。
 </details>
 
 <details>
@@ -595,7 +602,7 @@ CLI 侧（`cli.py:558`）有同构的一份循环，两条路径共用同一套 
 | 进程与终端记录 | _start 写入记录表 | 前台结束即弹出；close 清空 | 超上限回 resource_limit；Job 附加失败回 process_start_failed |
 | spill 字节与文件计数 | _Capture.append 预留后累加 | close 删除临时目录（计数不重置） | 超限置 spill_failed，结果里 spill_limit_reached=true |
 | `_matched_skills` | inject_skills 每轮覆盖写 | 无用户文本消息时 pop | 只是提示词数据，不授权任何工具 |
-| 已激活技能集合 | SkillToolActivation.load | 随执行器对象生命周期 | 不可见技能只回文本提示，不抛错 |
+| 已激活技能集合 | SkillToolActivation.load；重建时 restore_skill_activation 恢复 | 上下文被重写时 forget_skill_activation，进程重启清空 | 不可见技能只回文本提示，不抛错 |
 | 沙箱临时目录 | ensure_temp_dir 幂等创建 | TempCleaner 按 1800 秒 mtime 删 | 目录被清后旧路径失效，需重新解析 |
 | `.last_maintenance` 标记 | 维护周期末尾写时间戳 | 无（只读比较） | 标记不存在时视为有变更，首跑必做 |
 

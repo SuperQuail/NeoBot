@@ -9,8 +9,8 @@ covers:
   - packages/chat/src/neobot_chat/providers/
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - packages/chat/src/neobot_chat/reasoning.py
-verified_against: a46bb0f2
-verified_hash: f6d5113d7e64
+verified_against: 6f61e6a6
+verified_hash: 44a07358fa12
 ---
 
 # 05 模型路由与降级：角色/编号路由 · 原生视觉回退 · 计费与统计
@@ -381,14 +381,17 @@ flowchart TD
 ```
 # miss > 0                                  -> 用供应商报的未命中数
 # miss == 0 且 hit > 0（整段命中）           -> miss = max(input_tokens - hit, 0)
-# hit == miss == 0（供应商不给缓存字段）      -> 整段输入按未命中
+# hit == miss == 0（输入为 0 / 没走 usage.py）-> 整段输入按未命中
 cost = (hit * cache_hit_price_per_mtokens
         + miss * input_price_per_mtokens
         + output * output_price_per_mtokens) / 1_000_000
 ```
 
 `prompt_tokens` 已含命中部分，整段命中时 `prompt_cache_miss_tokens` 报 0 —— 不能把它当成
-「没报缓存字段」而把整段输入再按未命中价计一遍。内置峰谷脚本用同一套拆分。
+「没报缓存字段」而把整段输入再按未命中价计一遍。`providers/usage.py::openai_usage_fields`
+已经在命中为 0 时按 `input_tokens - hit` 补算未命中（包括供应商根本不报缓存字段的情形），
+所以 `hit` 与 `miss` 双双为 0 只剩「输入本身就是 0 / 调用方绕过了统一归一」这两种来源 ——
+命中率要的是「0% 命中」而不是「无数据」。内置峰谷脚本用同一套拆分。
 
 **触发判据（`tracker.py:158`）**：`billing` 实例存在、该模型 `billing_script` 非空、
 `[billing].enabled=true` 三者同时成立才进脚本路径；否则连 ctx 都不组装（零额外开销，A9）。
