@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a4",
-  "created_at": "2026-12-16T07:58:28.454615137Z",
+  "version": "3.0.0-a5",
+  "created_at": "2026-12-16T14:33:50.838521113Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:b0f38cdae461627175698caeeb3a0a0932029518108342f82d07a80197bb6176",
+  "fingerprint": "sha256:dd332881cad3a3532607b7c493695f1ca9c2ee17030c80763c1e8a12ed854842",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-16T07:58:28.454615508Z"
+    "at": "2026-12-16T14:33:50.838521824Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a3",
-      "next": "3.0.0-a4",
+      "current": "3.0.0-a4",
+      "next": "3.0.0-a5",
       "bump": "major",
-      "tag": "v3.0.0a4",
+      "tag": "v3.0.0a5",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a4",
-      "tag": "v3.0.0a4",
-      "previous_tag": "v3.0.0a3",
+      "version": "3.0.0-a5",
+      "tag": "v3.0.0a5",
+      "previous_tag": "v3.0.0a4",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -134,6 +134,22 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/a36d88bb4ac287c90861f9e550efb61b46ab7ab8",
       "pull_number": 388,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/388",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/cache-prefix-stability.md",
+      "type": "fix",
+      "scope": "cache",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-chat"
+      ],
+      "body": "修复提示词前缀缓存命中率过低：\n\n- Agno 会话回放超过 500 条上限后改为在管线重建点/每轮调用前主动裁到 70%（`trim_history` / `maybe_trim_history`），不再每轮滑窗；`known_prefix` 匹配改为返回窗口坐标并能容忍被裁掉的头部旧消息，水位线不再错位重发；\n- history 总结检查点 `\u003ccompacted-summary\u003e` 挪到聊天记录之后、尾部上下文之前，总结更新不再让整段历史失配；\n- `skills__load_tools` 的 enum 改为全量可加载技能（不再随已加载缩小），技能激活清单按会话持久化并在管线重建后恢复，避免 tools 定义来回抖动；\n- `openai_usage_fields` 在命中为 0 时也补算 `cache_miss_tokens`，0% 命中不再显示成无数据；\n- 新增 Agno 层与真实编排器管线层的缓存命中率仿真测试（假数据 + 假工具调用 + 最长公共前缀命中率）。",
+      "commit": "9089849f777fb2ddb4790e62c4b739f95fe32564",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/9089849f777fb2ddb4790e62c4b739f95fe32564",
+      "pull_number": 396,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/396",
       "author": "Tang-Tian-dev"
     },
     {
@@ -250,9 +266,12 @@
   "previous_changes": [
     ".changes/agno-magpie.md",
     ".changes/magpie-assign-reload.md",
+    ".changes/magpie-callers.md",
     ".changes/magpie-http-performance.md",
+    ".changes/magpie-memory.md",
     ".changes/magpie-remote-proxy.md",
-    ".changes/schema-backup.md"
+    ".changes/schema-backup.md",
+    ".changes/user-context-sync.md"
   ],
   "qegg": {
     "version": "0.13.0"
