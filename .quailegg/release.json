@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a3",
-  "created_at": "2026-12-15T13:56:00.739043672Z",
+  "version": "3.0.0-a4",
+  "created_at": "2026-12-16T07:58:28.454615137Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:40ff158dee2e519bada7e5711d2c377bbe570a3908b56527c5b17480b6665f7e",
+  "fingerprint": "sha256:b0f38cdae461627175698caeeb3a0a0932029518108342f82d07a80197bb6176",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-15T13:56:00.739045515Z"
+    "at": "2026-12-16T07:58:28.454615508Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a2",
-      "next": "3.0.0-a3",
+      "current": "3.0.0-a3",
+      "next": "3.0.0-a4",
       "bump": "major",
-      "tag": "v3.0.0a3",
+      "tag": "v3.0.0a4",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a3",
-      "tag": "v3.0.0a3",
-      "previous_tag": "v3.0.0a2",
+      "version": "3.0.0-a4",
+      "tag": "v3.0.0a4",
+      "previous_tag": "v3.0.0a3",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -152,6 +152,22 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/magpie-callers.md",
+      "type": "feat",
+      "scope": "magpie",
+      "bump": "minor",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-chat"
+      ],
+      "body": "Magpie 调用方按模块切分：通过请求时的调用方上下文把网关标记扩展为 `magpie-neobot-\u003cmodule\u003e`，Usage 分组显示 `neobot-group`（群聊）、`neobot-private`（私聊）、`neobot-image`（图片解析/视觉）、`neobot-archive`（档案总结与压缩）、`neobot-compact`（上下文/历史 compact）、`neobot-review`（审查）、`neobot-bilibili`、`neobot-draw`、`neobot-tts` 等。",
+      "commit": "08cada38290e776db15380f4b5173e7b5f6d8658",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/08cada38290e776db15380f4b5173e7b5f6d8658",
+      "pull_number": 394,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/394",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/magpie-http-performance.md",
       "type": "perf",
       "scope": "magpie",
@@ -165,6 +181,21 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/235c52389947aaf389de382221ecf467299008a3",
       "pull_number": 392,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/392",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/magpie-memory.md",
+      "type": "perf",
+      "scope": "magpie",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "托管 Magpie 子进程默认注入 `GOGC=50` 与 `GOMEMLIMIT=64MiB`，降低 Go 运行时常驻内存与峰值（隔离实测约下降 10–15%），不关闭任何 Magpie 功能。",
+      "commit": "08cada38290e776db15380f4b5173e7b5f6d8658",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/08cada38290e776db15380f4b5173e7b5f6d8658",
+      "pull_number": 394,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/394",
       "author": "Tang-Tian-dev"
     },
     {
@@ -197,10 +228,29 @@
       "pull_number": 386,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/386",
       "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/user-context-sync.md",
+      "type": "feat",
+      "scope": "memory",
+      "bump": "minor",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-contracts",
+        "python@neobot-storage"
+      ],
+      "body": "用户档案与好感度每 2 小时做一次注入基线 diff：好感度变化时把最新数值与等级注入提示词；档案/长期档案变化时注入提醒，并告知可按需使用 `user_profile__read_user_info` / `archive_crud__read_archive` 查看。好感度 Skill 新增 `search_favorability` 工具，支持按昵称、QQ号或官方 openid 搜索并查看好感度。",
+      "commit": "08cada38290e776db15380f4b5173e7b5f6d8658",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/08cada38290e776db15380f4b5173e7b5f6d8658",
+      "pull_number": 394,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/394",
+      "author": "Tang-Tian-dev"
     }
   ],
   "previous_changes": [
     ".changes/agno-magpie.md",
+    ".changes/magpie-assign-reload.md",
+    ".changes/magpie-http-performance.md",
     ".changes/magpie-remote-proxy.md",
     ".changes/schema-backup.md"
   ],
