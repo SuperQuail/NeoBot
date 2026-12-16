@@ -287,6 +287,50 @@ def _has_summary_marker(messages: list[dict]) -> bool:
     )
 
 
+# ── 按内容定位检查点（不依赖装配下标） ──────────────────────────────
+#
+# 检查点的位置本来就不是常量：装配顺序是 system → 聊天记录 → 检查点 → 尾部上下文，
+# 历史行数由队列决定，尾部上下文也可能为空。所以这里一律按**内容**定位：标记
+# （``<compacted-summary>``）找检查点，最新一条历史行的正文找历史区间的末尾。
+
+
+def _content_index(messages: list[dict], needle: str) -> int:
+    """第一条正文含 ``needle`` 的消息下标（找不到返回 -1）。"""
+    for index, message in enumerate(messages):
+        if needle in str(message.get("content", "")):
+            return index
+    return -1
+
+
+def _checkpoint_index(messages: list[dict]) -> int:
+    """唯一的 ``<compacted-summary>`` 检查点下标（缺失 / 重复都算失败）。"""
+    indexes = [
+        index
+        for index, message in enumerate(messages)
+        if COMPACT_MARKER_OPEN in str(message.get("content", ""))
+    ]
+    assert len(indexes) == 1, f"应当恰好有一条检查点，实际 {len(indexes)} 条"
+    return indexes[0]
+
+
+def _checkpoint(messages: list[dict]) -> dict:
+    """按标记取那条检查点消息。"""
+    return messages[_checkpoint_index(messages)]
+
+
+def _checkpoint_after_history(messages: list[dict], newest_history: str) -> int:
+    """断言检查点排在**所有历史行之后**，返回它的下标。
+
+    ``newest_history`` 是最新一条历史行的正文：历史只追加，它就是历史区间的末尾，
+    检查点必须严格排在它后面（落到 system 与历史之间会让整段历史跟着失效）。
+    """
+    history_index = _content_index(messages, newest_history)
+    assert history_index > 0, f"历史区间的末尾（{newest_history!r}）不在消息里"
+    index = _checkpoint_index(messages)
+    assert index > history_index, "检查点没有排在聊天记录之后"
+    return index
+
+
 async def _drain(stub: _Stub, queue_key: str = QUEUE_KEY) -> None:
     """等后台压缩任务跑完（没有任务时立刻返回）。"""
     task = stub._history_compaction_tasks().get(queue_key)

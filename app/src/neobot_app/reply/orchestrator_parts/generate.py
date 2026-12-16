@@ -47,7 +47,8 @@ class GenerateMixin:
         # 每次 common 模式回复都是一条全新请求（等于重建管线），在这里读出该会话
         # 当前生效的内存总结（由上一次管线静默超时销毁时的后台压缩产出）并据此渲染：
         # 被总结覆盖的消息摘掉、未覆盖的（含被淘汰后补回的）照常渲染，总结注入在
-        # 聊天记录之前。压缩本身不在这里触发。
+        # 聊天记录之后、尾部上下文之前（见 ``prompt/assembly.py``）。压缩本身不在这里
+        # 触发。
         history_summary: str | None = None
         history_queue, history_queue_key = self._history_queue_for_event(event)
         if history_queue is not None and history_queue_key:

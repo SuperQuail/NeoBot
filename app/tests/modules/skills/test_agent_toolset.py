@@ -79,24 +79,26 @@ def test_loading_a_skill_adds_its_tools_immediately():
     assert {"gallery__list", "gallery__search"} <= _names(executor.definitions())
 
 
-def test_loader_enum_lists_only_pending_skills():
+def _loader_enum(definitions: list[dict]) -> list[str]:
+    definition = next(
+        item for item in definitions
+        if item["function"]["name"] == LOADER_TOOL_NAME
+    )
+    return definition["function"]["parameters"]["properties"]["skills"]["items"]["enum"]
+
+
+def test_loader_enum_lists_all_loadable_skills_and_never_shrinks():
+    """enum 取全量可加载技能：加载技能不得改写 tools 定义（前缀缓存不能被打断）。"""
     executor = SkillToolsetExecutor(
         _manager(), resident={"file_storage", "sandbox_maintenance"}
     )
-    definition = next(
-        item for item in executor.definitions()
-        if item["function"]["name"] == LOADER_TOOL_NAME
-    )
-    enum = definition["function"]["parameters"]["properties"]["skills"]["items"]["enum"]
-    assert set(enum) == {"gallery", "browser"}
+    before = _loader_enum(executor.definitions())
+    assert set(before) == {"gallery", "browser"}
 
     executor.activation.load({"skills": ["gallery"]})
-    definition = next(
-        item for item in executor.definitions()
-        if item["function"]["name"] == LOADER_TOOL_NAME
-    )
-    enum = definition["function"]["parameters"]["properties"]["skills"]["items"]["enum"]
-    assert set(enum) == {"browser"}
+
+    after = _loader_enum(executor.definitions())
+    assert after == before
 
 
 async def test_executor_routes_loader_and_skill_tools():

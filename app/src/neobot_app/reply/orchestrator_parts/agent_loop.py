@@ -267,6 +267,16 @@ class AgentLoopMixin:
                     reset_silent_deadline=reset_silent_deadline,
                     cancel_for_silence=cancel_for_silence,
                 )
+                # 记住本会话已按需加载的技能：管线重建时新 executor 能恢复同一份
+                # 工具清单，模型可见的 tools 数组不抖动（前缀缓存友好）。
+                try:
+                    from .skill_activation_state import remember_skill_activation
+
+                    remember_skill_activation(
+                        queue_key, reply_toolset.executor.activated_skill_names()
+                    )
+                except Exception:  # noqa: BLE001 - 记忆失败不影响回复
+                    pass
                 if agno_outcome == "silenced":
                     return
                 if agno_outcome == "cancelled":

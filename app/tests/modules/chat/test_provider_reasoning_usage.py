@@ -91,12 +91,76 @@ def test_openai_usage_accepts_common_cache_variants(usage):
 
 
 def test_openai_usage_without_cache_fields_is_all_miss():
+    """供应商压根没报缓存字段 = 0 命中，miss 必须补成整段输入。
+
+    留 0 的话 hit + miss == 0，``_record_context`` 的 ``hit / (hit + miss)`` 会把
+    「0% 命中」当成「无数据」跳过，面板上就没有这一档。
+    """
     fields = openai_usage_fields({"prompt_tokens": 30, "completion_tokens": 5})
 
     assert fields["cache_hit_tokens"] == 0
-    assert fields["cache_miss_tokens"] == 0
-    # 计费侧 _split_cache_tokens 会把「没有缓存字段」整体按未命中处理
+    assert fields["cache_miss_tokens"] == 30
     assert fields["input_tokens"] == 30
+    assert fields["input_tokens"] == fields["cache_hit_tokens"] + fields["cache_miss_tokens"]
+
+
+def test_openai_usage_zero_hit_rate_is_zero_not_missing():
+    """hit 显式报 0（有缓存字段但没命中）同样要算出 miss，命中率是 0% 而非无数据。"""
+    fields = openai_usage_fields(
+        {"prompt_tokens": 30, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 0}}
+    )
+
+    assert fields["cache_hit_tokens"] == 0
+    assert fields["cache_miss_tokens"] == 30
+
+
+def test_openai_usage_zero_input_stays_zero():
+    """输入本身为 0 时不能凭空补出 miss（否则 ``input_tokens == hit + miss`` 被破）。"""
+    fields = openai_usage_fields({"prompt_tokens": 0, "completion_tokens": 5})
+
+    assert fields["input_tokens"] == 0
+    assert fields["cache_hit_tokens"] == 0
+    assert fields["cache_miss_tokens"] == 0
+
+
+def test_openai_usage_full_hit_has_zero_miss():
+    """整段输入全命中：miss 补算为 0，命中率 100% 而不是被多算一遍未命中。"""
+    fields = openai_usage_fields(
+        {"prompt_tokens": 1000, "completion_tokens": 10, "prompt_tokens_details": {"cached_tokens": 1000}}
+    )
+
+    assert fields["cache_hit_tokens"] == 1000
+    assert fields["cache_miss_tokens"] == 0
+
+
+def test_openai_usage_keeps_explicit_deepseek_miss():
+    """DeepSeek 原生 miss 非 0 时原样保留，不被 input - hit 覆盖。"""
+    fields = openai_usage_fields(
+        {
+            "prompt_tokens": 1000,
+            "completion_tokens": 10,
+            "prompt_cache_hit_tokens": 600,
+            "prompt_cache_miss_tokens": 400,
+        }
+    )
+
+    assert fields["cache_hit_tokens"] == 600
+    assert fields["cache_miss_tokens"] == 400
+
+
+def test_openai_usage_deepseek_pair_with_zero_miss_recomputes():
+    """DeepSeek 把 miss 显式报成 0 但输入里确实还有剩余 → 按 input - hit 补算。"""
+    fields = openai_usage_fields(
+        {
+            "prompt_tokens": 1000,
+            "completion_tokens": 10,
+            "prompt_cache_hit_tokens": 600,
+            "prompt_cache_miss_tokens": 0,
+        }
+    )
+
+    assert fields["cache_hit_tokens"] == 600
+    assert fields["cache_miss_tokens"] == 400
 
 
 def test_anthropic_usage_reads_cache_read_and_creation():

@@ -50,7 +50,8 @@ class AgentHistoryMixin:
           调用方沿用原来的全量窗口渲染；
         - ``(view, summary)``：用 ``view`` 渲染聊天记录 —— 已被总结覆盖的条目摘掉、
           已淘汰但还没被覆盖的条目补回来（最新 ``keep_messages`` 条因此原样保留）；
-          ``summary`` 非空时作为 ``<compacted-summary>`` 注入在 system 之后、聊天记录之前。
+          ``summary`` 非空时作为 ``<compacted-summary>`` 注入在聊天记录之后、尾部上下文
+          之前（见 ``prompt/assembly.py`` 的装配顺序）。
 
         总结存在**进程内存**里：后台压缩写完之后，**下一次重建**读到的就是新总结，
         提示词随之重新组装；这一轮回复里正在用的上下文不受影响。
