@@ -1,6 +1,6 @@
 [project]
 name = "neobot-memory"
-version = "3.0.0-a5"
+version = "3.0.0-a6"
 description = "Add your description here"
 readme = "README.md"
 authors = [
