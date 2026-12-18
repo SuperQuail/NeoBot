@@ -7,9 +7,14 @@ import json
 from pathlib import Path
 
 from neobot_app.agents.self_heal import (
+    HealTask,
     SelfHealAgentConfig,
     SelfHealManager,
     SelfHealToolExecutor,
+)
+from neobot_app.agents.self_heal_parts.manager_heal import (
+    _format_relative_time,
+    _relative_error_time_line,
 )
 
 
@@ -517,6 +522,88 @@ def test_self_heal_defaults_two_hours_and_unlimited_iterations() -> None:
     assert agent is not None
     assert agent._agent.max_iterations is None
     assert agent._agent._message_compactor is not None
+
+
+def test_format_relative_time_rules() -> None:
+    assert _format_relative_time(-5) == "刚刚"
+    assert _format_relative_time(0) == "刚刚"
+    assert _format_relative_time(59) == "刚刚"
+    assert _format_relative_time(60) == "约 1 分钟前"
+    assert _format_relative_time(45 * 60) == "约 45 分钟前"
+    assert _format_relative_time(3600) == "约 1 小时前"
+    assert _format_relative_time(2 * 3600 + 15 * 60 + 59) == "约 2 小时 15 分钟前"
+    assert _format_relative_time(86400) == "约 1 天前"
+    assert _format_relative_time(86400 + 3 * 3600) == "约 1 天 3 小时前"
+
+
+def test_relative_error_time_line_uses_earliest_and_latest() -> None:
+    now = 1_000_000.0
+    heal = HealTask(
+        task_id="heal_times",
+        admin_account="10001",
+        trigger_reason="3 个未处理异常累积",
+        error_snapshot=[
+            {"timestamp": now - 7200.0},
+            {"timestamp": now - 900.0},
+        ],
+    )
+
+    assert _relative_error_time_line(heal, now=now) == ("异常发生时间：最早约 2 小时前，最近一次约 15 分钟前")
+
+    single = HealTask(
+        task_id="heal_single",
+        admin_account="10001",
+        trigger_reason="3 个未处理异常累积",
+        error_snapshot=[{"timestamp": now - 900.0}],
+    )
+    assert _relative_error_time_line(single, now=now) == "异常发生时间：约 15 分钟前"
+    assert (
+        _relative_error_time_line(
+            HealTask(
+                task_id="heal_no_time",
+                admin_account="10001",
+                trigger_reason="3 个未处理异常累积",
+                error_snapshot=[{"time": "t0"}],
+            ),
+            now=now,
+        )
+        is None
+    )
+
+
+async def test_result_notification_includes_relative_error_time(monkeypatch) -> None:
+    from neobot_app.agents.self_heal_parts import manager_heal
+
+    published: list[dict] = []
+
+    class _CapturingHub:
+        async def publish(self, **kwargs) -> None:
+            published.append(kwargs)
+
+    manager = SelfHealManager(
+        config=SelfHealAgentConfig(enabled=True, admin_account="10001"),
+        notification_hub=_CapturingHub(),
+    )
+    heal = HealTask(
+        task_id="heal_clock",
+        admin_account="10001",
+        trigger_reason="3 个未处理异常累积",
+        error_snapshot=[
+            {"timestamp": 1_000_000.0},
+            {"timestamp": 1_000_600.0},
+        ],
+        summary="已定位根因",
+        status="completed",
+    )
+    monkeypatch.setattr(manager_heal, "epoch_seconds", lambda: 1_003_600.0)
+
+    await manager._publish_result_notification(heal)
+
+    assert len(published) == 1
+    content = published[0]["content"]
+    assert "触发原因：3 个未处理异常累积" in content
+    assert "异常发生时间：最早约 1 小时前，最近一次约 50 分钟前" in content
+    assert content.index("异常发生时间：") < content.index("诊断摘要：")
 
 
 async def test_self_heal_compacts_long_context(monkeypatch) -> None:

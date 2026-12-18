@@ -13,6 +13,7 @@ from neobot_app.prompt.assets import raw_text
 from neobot_app.statistics.tracker import (
     CURRENT_USAGE_MODULE,
 )
+from neobot_app.time_context import epoch_seconds
 from neobot_app.utils.formater import safe_format
 
 from .models import (
@@ -21,6 +22,46 @@ from .models import (
     START_SOURCE,
     _HEAL_TASK,
 )
+
+
+def _format_relative_time(seconds: float) -> str:
+    """把距今秒数格式化成近似相对时间，供自修复通知展示。"""
+    delta = max(0.0, float(seconds))
+    if delta < 60:
+        return "刚刚"
+    minutes = int(delta // 60)
+    if minutes < 60:
+        return f"约 {minutes} 分钟前"
+    hours, remaining_minutes = divmod(minutes, 60)
+    if hours < 24:
+        minutes_text = f" {remaining_minutes} 分钟" if remaining_minutes else ""
+        return f"约 {hours} 小时{minutes_text}前"
+    days, remaining_hours = divmod(hours, 24)
+    hours_text = f" {remaining_hours} 小时" if remaining_hours else ""
+    return f"约 {days} 天{hours_text}前"
+
+
+def _relative_error_time_line(heal: HealTask, *, now: float | None = None) -> str | None:
+    """生成“异常发生时间”一行；没有可用的错误时间时返回 None。"""
+    timestamps: list[float] = []
+    for error in heal.error_snapshot:
+        if not isinstance(error, dict):
+            continue
+        timestamp = error.get("timestamp")
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+            continue
+        if timestamp > 0:
+            timestamps.append(float(timestamp))
+    if not timestamps:
+        return None
+    current = epoch_seconds() if now is None else now
+    earliest, latest = min(timestamps), max(timestamps)
+    if earliest == latest:
+        return f"异常发生时间：{_format_relative_time(current - earliest)}"
+    return (
+        f"异常发生时间：最早{_format_relative_time(current - earliest)}，"
+        f"最近一次{_format_relative_time(current - latest)}"
+    )
 
 
 class SelfHealManagerHealMixin:
@@ -173,8 +214,11 @@ class SelfHealManagerHealMixin:
         lines = [
             "系统自修复 Agent 已运行完毕。",
             f"触发原因：{heal.trigger_reason}",
-            f"诊断摘要：{summary}",
         ]
+        error_time = _relative_error_time_line(heal)
+        if error_time:
+            lines.append(error_time)
+        lines.append(f"诊断摘要：{summary}")
         if root_cause:
             lines.append(f"根因：{root_cause}")
         lines.append(f"是否已自行修复：{repaired}")
