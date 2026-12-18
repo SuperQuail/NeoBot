@@ -39,6 +39,78 @@ def _is_transport_error(exc: BaseException) -> bool:
     return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
 
 
+#: 4xx/5xx 响应体写进日志与异常文本时的截断长度（够看清上游报错原因，又不刷屏）。
+_STATUS_ERROR_BODY_LIMIT = 500
+
+
+def _response_body_snippet(response: httpx.Response, limit: int = _STATUS_ERROR_BODY_LIMIT) -> str:
+    """错误响应体的单行摘要；读不出时返回空串（可观测性补强绝不能掩盖原始状态错误）。"""
+    try:
+        text = response.text
+    except Exception:
+        text = ""
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        return text[:limit] + "…（已截断）"
+    return text
+
+
+def _request_message_stats(request_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """从请求体里提取消息条数与重复 tool_call_id 数量（只用于错误日志定位）。"""
+    payload = request_kwargs.get("json")
+    if not isinstance(payload, dict):
+        return {}
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return {}
+    counts: dict[str, int] = {}
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or ():
+            if isinstance(call, dict):
+                call_id = str(call.get("id") or "")
+                if call_id:
+                    counts[call_id] = counts.get(call_id, 0) + 1
+    return {
+        "message_count": len(messages),
+        "duplicate_tool_call_ids": sum(1 for count in counts.values() if count > 1),
+    }
+
+
+def _raise_status_error_with_body(
+    response: httpx.Response,
+    *,
+    logger: Logger,
+    request_kwargs: dict[str, Any],
+) -> None:
+    """非 2xx 响应：把响应体（截断）与消息统计写进日志和异常文本，再抛 HTTPStatusError。
+
+    以前只 ``resp.raise_for_status()``，日志里只剩「400 Bad Request」，上游具体
+    报错（如 ``Duplicate 'call_id'`` / 参数非法）只能靠外部网关日志反推。异常类型
+    与 ``status_code`` 语义保持不变，只附加可读的诊断信息。
+    """
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        body = _response_body_snippet(response)
+        url = str(response.request.url) if response.request is not None else ""
+        try:
+            logger.warning(
+                "模型接口返回错误响应",
+                status_code=response.status_code,
+                url=url,
+                response_body=body,
+                **_request_message_stats(request_kwargs),
+            )
+        except Exception:  # 日志失败不能掩盖原始状态错误
+            pass
+        message = f"{exc} | response_body={body}" if body else str(exc)
+        raise httpx.HTTPStatusError(
+            message, request=exc.request, response=exc.response
+        ) from None
+
+
 def set_finish_reason(message: Message, finish_reason: object) -> None:
     """把 provider 的结束原因写进 extensions["finish_reason"]。
 
@@ -146,6 +218,80 @@ def normalized_tool_calls(tool_calls: list[ToolCall]) -> list[ToolCall]:
             copied = list(tool_calls)
         copied[index] = cast(ToolCall, {**call, "function": {**function, "arguments": text}})
     return copied if copied is not None else tool_calls
+
+
+def sanitize_tool_history(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """清理出站历史里的重复 / 孤立工具调用，返回 ``(清理后的消息, 丢弃条数)``。
+
+    历史里一旦出现同一个 ``tool_call_id`` 被多条 assistant ``tool_calls`` / 多条
+    ``tool`` 结果重复使用，严格的上游（d1api / 2oneapi 等 OpenAI 兼容端点）会直接
+    400（``Duplicate 'call_id'`` / ``tool calls and tool results do not match``）。
+    这类脏数据可能已经写进在线会话库，不能只靠新代码不再写脏来救——请求出口必须
+    兜底，保证发出去的每条请求都合法：
+
+    * 重复的 ``tool_calls[].id`` 只保留**首次出现**，后来的助手声明丢弃（因此变成
+      空壳的 assistant 消息一并丢弃）；
+    * 重复的 ``tool`` 结果（同一 id 已经配对过）或找不到对应调用的孤立 ``tool``
+      结果丢弃。
+
+    没有重复 / 孤立时返回原列表的浅拷贝，不改动任何消息；有改动时只复制被改的
+    消息 dict，绝不改写调用方持有的历史对象。
+    """
+    seen: set[str] = set()
+    pending: set[str] = set()
+    out: list[dict[str, Any] | None] = []
+    dropped = 0
+
+    for message in messages:
+        if not isinstance(message, dict):
+            out.append(message)  # type: ignore[arg-type]
+            continue
+        role = str(message.get("role") or "")
+        if role == "assistant" and isinstance(message.get("tool_calls"), list):
+            calls = message["tool_calls"]
+            if not calls:
+                out.append(message)
+                continue
+            kept_calls: list[Any] = []
+            for call in calls:
+                call_id = str(call.get("id") or "") if isinstance(call, dict) else ""
+                if call_id and call_id in seen:
+                    dropped += 1
+                    continue
+                if call_id:
+                    seen.add(call_id)
+                    pending.add(call_id)
+                kept_calls.append(call)
+            if kept_calls:
+                out.append(
+                    message
+                    if len(kept_calls) == len(calls)
+                    else {**message, "tool_calls": kept_calls}
+                )
+            elif str(message.get("content") or "").strip():
+                out.append({key: value for key, value in message.items() if key != "tool_calls"})
+            else:
+                out.append(None)
+                dropped += 1
+            continue
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            if call_id:
+                if call_id in pending:
+                    pending.discard(call_id)
+                elif seen:
+                    # 重复回执（已配对过）或历史里已有调用却找不到对应 tool_call 的
+                    # 孤立回执：丢弃。一条调用都没见过的片段（端到端转换单元测试的
+                    # 合成输入）保持原样，不在这里替调用方改历史。
+                    dropped += 1
+                    continue
+            out.append(message)
+            continue
+        out.append(message)
+
+    if dropped == 0:
+        return list(messages), 0
+    return [message for message in out if isinstance(message, dict)], dropped
 
 
 def apply_reasoning_effort(
@@ -316,7 +462,9 @@ class BaseHTTPProvider:
             if check_status is not None:
                 await check_status(resp)
             else:
-                resp.raise_for_status()
+                _raise_status_error_with_body(
+                    resp, logger=self._logger, request_kwargs=kwargs
+                )
             data = resp.json()
             if retry_empty_choices and isinstance(data, dict) and data.get("choices") == []:
                 if attempt >= max_retries:

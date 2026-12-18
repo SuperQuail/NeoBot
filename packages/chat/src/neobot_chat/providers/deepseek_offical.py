@@ -12,6 +12,7 @@ from neobot_chat.providers.base import (
     BaseHTTPProvider,
     apply_reasoning_effort,
     normalized_tool_calls,
+    sanitize_tool_history,
     set_finish_reason,
 )
 from neobot_chat.schema.exceptions import NativeVisionUnsupportedError, ProviderError
@@ -190,11 +191,24 @@ class DeepSeekOfficalProvider(BaseHTTPProvider):
         *,
         stream: bool,
     ) -> dict[str, Any]:
+        serialized = self._serialize_messages(
+            messages, allow_reasoning=self._allow_reasoning_replay(tools)
+        )
+        # 与 OpenAI 兼容出口同一道兜底：历史里的重复 / 孤立 tool_call_id 一律清理干净。
+        serialized, dropped = sanitize_tool_history(serialized)
+        if dropped:
+            try:
+                self._logger.warning(
+                    "模型请求历史含重复或孤立的工具调用，已在出口清理",
+                    dropped=dropped,
+                    message_count=len(serialized),
+                    model=self.model,
+                )
+            except Exception:
+                pass
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": self._serialize_messages(
-                messages, allow_reasoning=self._allow_reasoning_replay(tools)
-            ),
+            "messages": serialized,
             "stream": stream,
         }
         if tools:

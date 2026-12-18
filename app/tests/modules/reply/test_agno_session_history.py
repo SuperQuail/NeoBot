@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from neobot_app.reply.agno_adapter.model import AgnoNeoBotModel
@@ -317,6 +319,86 @@ def test_known_prefix_length_stops_at_first_unknown_message():
     assert known_prefix_length(window, []) == 0
     # 顺序错位就停：不能因为后面的消息「见过」就跳过中间那条新的
     assert known_prefix_length([{"role": "user", "content": "b"}], known) == 0
+
+
+def test_known_prefix_length_matches_tool_results_by_call_id_not_rendering():
+    """工具结果在 session 里是原文、队列重建后是包装回执，指纹必须按 call id 对齐。
+
+    报告 2026-12-18：正文不一致会让匹配在第一条工具结果处 break，后续已入库的
+    一整段被当增量重发 → 重复 tool_call_id → 上游 400。
+    """
+    assistant = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {"name": "send_reply", "arguments": "{}"},
+            }
+        ],
+    }
+    known = [
+        dict_signature(assistant),
+        dict_signature({"role": "tool", "tool_call_id": "call-1", "content": "原始工具结果"}),
+    ]
+    window = [
+        assistant,
+        {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            # 队列重建时的包装形态：{"ok": true, "value": <原始结果>}
+            "content": json.dumps({"ok": True, "value": "原始工具结果"}, ensure_ascii=False),
+        },
+        {"role": "user", "content": "真正的新消息"},
+    ]
+
+    assert known_prefix_length(window, known) == 2
+
+
+async def test_known_prefix_after_rebuild_does_not_resend_tool_turn(store):
+    """一次工具轮之后重建窗口：结果包装不同也不能把工具调用/回执当新消息重发。"""
+    provider = _Provider([_tool_call_response("call-tool-1", "probe_tool")])
+    session_id = session_id_for("group-tool-drift")
+    first = await run_agno_turn(
+        provider=provider,
+        messages=[{"role": "user", "content": "跑个工具"}],
+        bridge=AgnoToolBridge(_Executor(["probe_tool"])),
+        max_tool_turns=1,
+        session_id=session_id,
+        session_store=store,
+    )
+    produced = collect_new_messages(first)
+    assistant = next(message for message in produced if message["role"] == "assistant")
+    tool = next(message for message in produced if message["role"] == "tool")
+
+    window = [
+        {"role": "user", "content": "跑个工具"},
+        assistant,
+        {
+            "role": "tool",
+            "tool_call_id": tool["tool_call_id"],
+            "name": "probe_tool",
+            "content": json.dumps({"ok": True, "value": tool["content"]}, ensure_ascii=False),
+        },
+        {"role": "user", "content": "真正的新消息"},
+    ]
+    matched = await store.known_prefix(session_id, window)
+    assert matched == 3
+    assert [message["content"] for message in window[matched:]] == ["真正的新消息"]
+
+    # 只发水位线之后的新消息：会话里不会再多出一份 call-tool-1。
+    await run_agno_turn(
+        provider=_Provider([]),
+        messages=window[matched:],
+        bridge=AgnoToolBridge(_Executor(["probe_tool"])),
+        max_tool_turns=1,
+        session_id=session_id,
+        session_store=store,
+    )
+    signatures = await store.history_signatures(session_id)
+    call_ids = [call_id for _role, _content, calls, _tid in signatures for call_id in calls]
+    assert call_ids.count("call-tool-1") == 1
 
 
 def test_known_prefix_length_tolerates_trimmed_head_messages():

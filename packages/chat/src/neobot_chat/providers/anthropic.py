@@ -8,6 +8,7 @@ from neobot_chat.providers.base import (
     BaseHTTPProvider,
     apply_reasoning_effort,
     normalize_anthropic_stop_reason,
+    sanitize_tool_history,
     set_finish_reason,
     tool_arguments_object,
     tool_arguments_text,
@@ -72,6 +73,19 @@ class AnthropicProvider(BaseHTTPProvider):
     def _convert_messages(
         self, messages: list[Message]
     ) -> tuple[str | None, list[dict]]:
+        # 出站兜底：重复 / 孤立的 tool_call_id 在 Anthropic 同样非法（tool_use id 必须
+        # 唯一且每个 tool_result 对应一个 tool_use），先在入口清理干净再转换。
+        messages, dropped = sanitize_tool_history(list(messages))
+        if dropped:
+            try:
+                self._logger.warning(
+                    "模型请求历史含重复或孤立的工具调用，已在出口清理",
+                    dropped=dropped,
+                    message_count=len(messages),
+                    model=self.model,
+                )
+            except Exception:
+                pass
         system_parts: list[str] = []
         converted: list[dict] = []
         for msg in messages:
