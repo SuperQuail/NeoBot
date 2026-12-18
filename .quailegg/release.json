@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a5",
-  "created_at": "2026-12-16T14:33:50.838521113Z",
+  "version": "3.0.0-a6",
+  "created_at": "2026-12-18T00:37:45.35863612Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:dd332881cad3a3532607b7c493695f1ca9c2ee17030c80763c1e8a12ed854842",
+  "fingerprint": "sha256:d46703b1ed4c31b92a3bbacf08dfb0c71d1ff5a26c53eec4889e66fbdf706b7b",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-16T14:33:50.838521824Z"
+    "at": "2026-12-18T00:37:45.358636958Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a4",
-      "next": "3.0.0-a5",
+      "current": "3.0.0-a5",
+      "next": "3.0.0-a6",
       "bump": "major",
-      "tag": "v3.0.0a5",
+      "tag": "v3.0.0a6",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a5",
-      "tag": "v3.0.0a5",
-      "previous_tag": "v3.0.0a4",
+      "version": "3.0.0-a6",
+      "tag": "v3.0.0a6",
+      "previous_tag": "v3.0.0a5",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -246,6 +246,22 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/tool-history-hygiene.md",
+      "type": "fix",
+      "scope": "chat",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-chat"
+      ],
+      "body": "修复 agent 模式回复的重复 `tool_call_id` 400：\n\n- `known_prefix` 的消息指纹对工具消息与带 `tool_calls` 的 assistant 按调用 id 对齐，忽略队列渲染与 Agno 原文之间的正文差异，管线重建不再把已入库的一段当增量重发（根因）；\n- 新增 `sanitize_tool_history`，OpenAI 兼容 / DeepSeek / Anthropic 出站前清理历史里已存在的重复或孤立工具调用，已污染会话无需改库即可恢复请求合法；\n- 非 2xx 响应把截断后的响应体与消息/重复 id 统计写进 warning 日志并附到异常文本，4xx 根因不再只能靠网关日志反推。",
+      "commit": "14e7b63cbe331fe2fed7c6821b5d948d605614b4",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/14e7b63cbe331fe2fed7c6821b5d948d605614b4",
+      "pull_number": 401,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/401",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/user-context-sync.md",
       "type": "feat",
       "scope": "memory",
@@ -265,6 +281,7 @@
   ],
   "previous_changes": [
     ".changes/agno-magpie.md",
+    ".changes/cache-prefix-stability.md",
     ".changes/magpie-assign-reload.md",
     ".changes/magpie-callers.md",
     ".changes/magpie-http-performance.md",
