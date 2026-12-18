@@ -5,8 +5,8 @@ covers:
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/agents/
   - app/src/neobot_app/agent_tools/invocation.py
-verified_against: a46bb0f2
-verified_hash: bc372e4bea93
+verified_against: 705a71b1
+verified_hash: 07cbfbd5a5e5
 ---
 
 # 04 Agent 循环：工具迭代 / 轮次上限 / 失败语义 / 自修复
@@ -180,6 +180,9 @@ flowchart TD
 阈值来自 `agents/self_heal.py:101 SelfHealAgentConfig`（traceback_threshold=3、
 rate_threshold=10、rate_window_seconds=60、min_interval_seconds=300、daily_limit=5）。
 `trigger_now`（`:349`）是手动入口，注释写明**暂未接入技能** —— 想手工触发要自己接线。
+修复任务结束时，结果通知会在「触发原因」后附加「异常发生时间」相对时间行：
+由 `manager_heal._relative_error_time_line()` 在发送时按 `error_snapshot` 中最早/最近
+一次异常的 `timestamp` 计算，无有效时间戳时省略。
 </details>
 
 <details>
