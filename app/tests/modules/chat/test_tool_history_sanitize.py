@@ -276,3 +276,28 @@ async def test_openai_4xx_error_body_is_truncated_in_log_and_message():
     assert len(fields["response_body"]) <= 500 + len("…（已截断）")
     assert "已截断" in str(exc_info.value)
     assert len(str(exc_info.value)) < 1000
+
+
+@pytest.mark.asyncio
+async def test_openai_stream_4xx_error_message_and_log_include_response_body():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "stream duplicate call_id"}})
+
+    provider = OpenAIProvider(api_key="k", model="m")
+    logger = _RecordingLogger()
+    provider._logger = logger
+    provider._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://example.com"
+    )
+    try:
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            async for _chunk in provider.stream([{"role": "user", "content": "hi"}]):
+                pass
+    finally:
+        await provider.close()
+
+    assert "stream duplicate call_id" in str(exc_info.value)
+    assert logger.warnings
+    _message, fields = logger.warnings[-1]
+    assert fields["status_code"] == 400
+    assert "stream duplicate call_id" in fields["response_body"]

@@ -88,7 +88,8 @@ def _raise_status_error_with_body(
 
     以前只 ``resp.raise_for_status()``，日志里只剩「400 Bad Request」，上游具体
     报错（如 ``Duplicate 'call_id'`` / 参数非法）只能靠外部网关日志反推。异常类型
-    与 ``status_code`` 语义保持不变，只附加可读的诊断信息。
+    与原 ``raise_for_status()`` 一致（仍是 ``httpx.HTTPStatusError``），只附加可读的
+    诊断信息。
     """
     try:
         response.raise_for_status()
@@ -104,6 +105,39 @@ def _raise_status_error_with_body(
                 **_request_message_stats(request_kwargs),
             )
         except Exception:  # 日志失败不能掩盖原始状态错误
+            pass
+        message = f"{exc} | response_body={body}" if body else str(exc)
+        raise httpx.HTTPStatusError(
+            message, request=exc.request, response=exc.response
+        ) from None
+
+
+async def _raise_stream_status_error_with_body(
+    response: httpx.Response,
+    *,
+    logger: Logger,
+    request_kwargs: dict[str, Any],
+) -> None:
+    """流式响应的状态错误：读出错响应体后与 ``_raise_status_error_with_body`` 同样处理。"""
+    try:
+        response.raise_for_status()
+        return
+    except httpx.HTTPStatusError as exc:
+        try:
+            await response.aread()
+        except Exception:
+            pass
+        body = _response_body_snippet(response)
+        url = str(response.request.url) if response.request is not None else ""
+        try:
+            logger.warning(
+                "模型接口返回错误响应",
+                status_code=response.status_code,
+                url=url,
+                response_body=body,
+                **_request_message_stats(request_kwargs),
+            )
+        except Exception:
             pass
         message = f"{exc} | response_body={body}" if body else str(exc)
         raise httpx.HTTPStatusError(
@@ -551,7 +585,9 @@ class BaseHTTPProvider:
                     if check_status is not None:
                         await check_status(resp)
                     else:
-                        resp.raise_for_status()
+                        await _raise_stream_status_error_with_body(
+                            resp, logger=self._logger, request_kwargs=kwargs
+                        )
                     async for line in resp.aiter_lines():
                         started = True
                         yield line
