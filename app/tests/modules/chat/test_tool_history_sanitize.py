@@ -110,6 +110,52 @@ def test_sanitize_dedupes_within_one_assistant_message():
     assert len(cleaned) == 3
 
 
+def test_sanitize_prunes_unanswered_tool_calls_when_tool_messages_exist():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_call("call-answered"), _call("call-lost")],
+        },
+        {"role": "tool", "tool_call_id": "call-answered", "content": "ok"},
+        {"role": "user", "content": "继续"},
+    ]
+
+    cleaned, dropped = sanitize_tool_history(history)
+
+    assert dropped == 1
+    assert [call["id"] for call in cleaned[0]["tool_calls"]] == ["call-answered"]
+    assert [message["role"] for message in cleaned] == ["assistant", "tool", "user"]
+
+
+def test_sanitize_keeps_standalone_assistant_tool_call_without_tool_fragment():
+    """不含任何 tool 消息的片段（端到端转换单元测试的合成输入）保持原样。"""
+    history = [{"role": "assistant", "content": None, "tool_calls": [_call("call-1")]}]
+
+    cleaned, dropped = sanitize_tool_history(history)
+
+    assert dropped == 0
+    assert cleaned == history
+
+
+def test_sanitize_drops_blank_tool_call_ids():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_call(""), _call("call-good")],
+        },
+        {"role": "tool", "tool_call_id": "call-good", "content": "ok"},
+        {"role": "tool", "tool_call_id": "", "content": "missing id"},
+    ]
+
+    cleaned, dropped = sanitize_tool_history(history)
+
+    assert dropped == 2
+    assert [call["id"] for call in cleaned[0]["tool_calls"]] == ["call-good"]
+    assert [message["role"] for message in cleaned] == ["assistant", "tool"]
+
+
 def test_sanitize_clean_history_is_unchanged():
     history = [
         {"role": "user", "content": "hi"},

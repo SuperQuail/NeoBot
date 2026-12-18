@@ -221,46 +221,89 @@ def normalized_tool_calls(tool_calls: list[ToolCall]) -> list[ToolCall]:
 
 
 def sanitize_tool_history(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """清理出站历史里的重复 / 孤立工具调用，返回 ``(清理后的消息, 丢弃条数)``。
+    """清理出站历史里的重复 / 孤立 / 未完成工具调用，返回 ``(清理后的消息, 丢弃条数)``。
 
     历史里一旦出现同一个 ``tool_call_id`` 被多条 assistant ``tool_calls`` / 多条
-    ``tool`` 结果重复使用，严格的上游（d1api / 2oneapi 等 OpenAI 兼容端点）会直接
-    400（``Duplicate 'call_id'`` / ``tool calls and tool results do not match``）。
-    这类脏数据可能已经写进在线会话库，不能只靠新代码不再写脏来救——请求出口必须
-    兜底，保证发出去的每条请求都合法：
+    ``tool`` 结果重复使用，或者调用与回执不成对，严格的上游（d1api / 2oneapi 等
+    OpenAI 兼容端点、Anthropic）会直接 400（``Duplicate 'call_id'`` /
+    ``tool calls and tool results do not match``）。这类脏数据可能已经写进在线
+    会话库，不能只靠新代码不再写脏来救——请求出口必须兜底，保证发出去的请求合法：
 
+    * 空 ``id`` 的 ``tool_calls`` 条目与空 ``tool_call_id`` 的 ``tool`` 消息丢弃；
     * 重复的 ``tool_calls[].id`` 只保留**首次出现**，后来的助手声明丢弃（因此变成
       空壳的 assistant 消息一并丢弃）；
     * 重复的 ``tool`` 结果（同一 id 已经配对过）或找不到对应调用的孤立 ``tool``
-      结果丢弃。
+      结果丢弃（整段历史里一条调用都没有的合成片段保持原样，避免替调用方改历史）；
+    * 整段历史里已有工具消息时，一直没有结果的 ``tool_call`` 从 assistant 消息里
+      摘掉（没有正文且没有剩余调用的 assistant 消息整条丢弃）——否则上游仍会判定
+      「tool calls and tool results do not match」。
 
-    没有重复 / 孤立时返回原列表的浅拷贝，不改动任何消息；有改动时只复制被改的
-    消息 dict，绝不改写调用方持有的历史对象。
+    没有可清理项时返回原列表的浅拷贝，不改动任何消息；有改动时只复制被改的消息
+    dict，绝不改写调用方持有的历史对象。
     """
+    has_tool_messages = any(
+        isinstance(message, dict) and str(message.get("role") or "") == "tool"
+        for message in messages
+    )
     seen: set[str] = set()
-    pending: set[str] = set()
+    pending: dict[str, int] = {}
     out: list[dict[str, Any] | None] = []
     dropped = 0
+
+    def prune_unanswered() -> None:
+        nonlocal dropped
+        if not pending:
+            return
+        unanswered = set(pending)
+        for index in set(pending.values()):
+            message = out[index]
+            if not isinstance(message, dict):
+                continue
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            kept = [
+                call
+                for call in calls
+                if not (
+                    isinstance(call, dict)
+                    and str(call.get("id") or "") in unanswered
+                )
+            ]
+            removed = len(calls) - len(kept)
+            if not removed:
+                continue
+            dropped += removed
+            if kept:
+                out[index] = {**message, "tool_calls": kept}
+            elif str(message.get("content") or "").strip():
+                out[index] = {key: value for key, value in message.items() if key != "tool_calls"}
+            else:
+                out[index] = None
+                dropped += 1
+        pending.clear()
 
     for message in messages:
         if not isinstance(message, dict):
             out.append(message)  # type: ignore[arg-type]
             continue
         role = str(message.get("role") or "")
+        if role != "tool" and has_tool_messages:
+            # 非 tool 消息意味着上一批工具回执已经结束：还没拿到结果的调用是未完成项。
+            prune_unanswered()
         if role == "assistant" and isinstance(message.get("tool_calls"), list):
             calls = message["tool_calls"]
             if not calls:
                 out.append(message)
                 continue
+            index = len(out)
             kept_calls: list[Any] = []
             for call in calls:
                 call_id = str(call.get("id") or "") if isinstance(call, dict) else ""
-                if call_id and call_id in seen:
+                if not call_id or call_id in seen:
                     dropped += 1
                     continue
-                if call_id:
-                    seen.add(call_id)
-                    pending.add(call_id)
+                seen.add(call_id)
                 kept_calls.append(call)
             if kept_calls:
                 out.append(
@@ -268,6 +311,9 @@ def sanitize_tool_history(messages: list[dict[str, Any]]) -> tuple[list[dict[str
                     if len(kept_calls) == len(calls)
                     else {**message, "tool_calls": kept_calls}
                 )
+                for call in kept_calls:
+                    if isinstance(call, dict):
+                        pending[str(call.get("id") or "")] = index
             elif str(message.get("content") or "").strip():
                 out.append({key: value for key, value in message.items() if key != "tool_calls"})
             else:
@@ -276,19 +322,22 @@ def sanitize_tool_history(messages: list[dict[str, Any]]) -> tuple[list[dict[str
             continue
         if role == "tool":
             call_id = str(message.get("tool_call_id") or "")
-            if call_id:
-                if call_id in pending:
-                    pending.discard(call_id)
-                elif seen:
-                    # 重复回执（已配对过）或历史里已有调用却找不到对应 tool_call 的
-                    # 孤立回执：丢弃。一条调用都没见过的片段（端到端转换单元测试的
-                    # 合成输入）保持原样，不在这里替调用方改历史。
-                    dropped += 1
-                    continue
+            if not call_id:
+                dropped += 1
+                continue
+            if call_id in pending:
+                pending.pop(call_id, None)
+            elif seen and has_tool_messages:
+                # 重复回执（已配对过）或历史里已有调用却找不到对应 tool_call 的
+                # 孤立回执：丢弃。
+                dropped += 1
+                continue
             out.append(message)
             continue
         out.append(message)
 
+    if has_tool_messages:
+        prune_unanswered()
     if dropped == 0:
         return list(messages), 0
     return [message for message in out if isinstance(message, dict)], dropped
