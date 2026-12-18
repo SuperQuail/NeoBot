@@ -103,16 +103,31 @@ def message_signature(
 
     「会话是否已经见过这条消息」只依赖这一个指纹：字符串是渲染层逐字节稳定的产物
     （缓存安全护栏保证），工具调用/回执靠 id 对齐，不需要猜内容。
+
+    工具调用/回执**只按 id 对齐、不比正文**：同一条工具结果在两条写入路径上的
+    渲染不同——Agno session 存工具返回的原始文本，队列重建时则渲染成
+    ``{"ok": true, ...}`` 包装回执（见 ``_agno_result_to_dict`` 与
+    ``role_messages._render_tool_call_history``）。若把正文纳入指纹，
+    管线重建时 ``known_prefix_length`` 会在第一条工具结果处提前 ``break``，
+    把后面已经入库的一整段重新当增量发进 session，写出重复的 ``tool_call_id``
+    → 上游严格校验直接 400（且每轮自我强化）。id 由调用本身决定，跨渲染稳定；
+    带 tool_calls 的 assistant 消息同理按调用 id 对齐。
     """
+    role_text = str(role or "")
     calls: list[str] = []
     for call in tool_calls or ():
         if isinstance(call, Mapping):
             calls.append(str(call.get("id") or ""))
+    call_id_text = str(tool_call_id or "")
+    if role_text == "tool" and call_id_text:
+        return (role_text, "", (), call_id_text)
+    if role_text == "assistant" and any(calls):
+        return (role_text, "", tuple(calls), "")
     return (
-        str(role or ""),
+        role_text,
         _plain_text(content),
         tuple(calls),
-        str(tool_call_id or ""),
+        call_id_text,
     )
 
 

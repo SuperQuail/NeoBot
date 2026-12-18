@@ -39,6 +39,112 @@ def _is_transport_error(exc: BaseException) -> bool:
     return isinstance(exc, (httpx.TimeoutException, httpx.TransportError))
 
 
+#: 4xx/5xx 响应体写进日志与异常文本时的截断长度（够看清上游报错原因，又不刷屏）。
+_STATUS_ERROR_BODY_LIMIT = 500
+
+
+def _response_body_snippet(response: httpx.Response, limit: int = _STATUS_ERROR_BODY_LIMIT) -> str:
+    """错误响应体的单行摘要；读不出时返回空串（可观测性补强绝不能掩盖原始状态错误）。"""
+    try:
+        text = response.text
+    except Exception:
+        text = ""
+    text = " ".join(str(text or "").split())
+    if len(text) > limit:
+        return text[:limit] + "…（已截断）"
+    return text
+
+
+def _request_message_stats(request_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """从请求体里提取消息条数与重复 tool_call_id 数量（只用于错误日志定位）。"""
+    payload = request_kwargs.get("json")
+    if not isinstance(payload, dict):
+        return {}
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return {}
+    counts: dict[str, int] = {}
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or ():
+            if isinstance(call, dict):
+                call_id = str(call.get("id") or "")
+                if call_id:
+                    counts[call_id] = counts.get(call_id, 0) + 1
+    return {
+        "message_count": len(messages),
+        "duplicate_tool_call_ids": sum(1 for count in counts.values() if count > 1),
+    }
+
+
+def _raise_status_error_with_body(
+    response: httpx.Response,
+    *,
+    logger: Logger,
+    request_kwargs: dict[str, Any],
+) -> None:
+    """非 2xx 响应：把响应体（截断）与消息统计写进日志和异常文本，再抛 HTTPStatusError。
+
+    以前只 ``resp.raise_for_status()``，日志里只剩「400 Bad Request」，上游具体
+    报错（如 ``Duplicate 'call_id'`` / 参数非法）只能靠外部网关日志反推。异常类型
+    与原 ``raise_for_status()`` 一致（仍是 ``httpx.HTTPStatusError``），只附加可读的
+    诊断信息。
+    """
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        body = _response_body_snippet(response)
+        url = str(response.request.url) if response.request is not None else ""
+        try:
+            logger.warning(
+                "模型接口返回错误响应",
+                status_code=response.status_code,
+                url=url,
+                response_body=body,
+                **_request_message_stats(request_kwargs),
+            )
+        except Exception:  # 日志失败不能掩盖原始状态错误
+            pass
+        message = f"{exc} | response_body={body}" if body else str(exc)
+        raise httpx.HTTPStatusError(
+            message, request=exc.request, response=exc.response
+        ) from None
+
+
+async def _raise_stream_status_error_with_body(
+    response: httpx.Response,
+    *,
+    logger: Logger,
+    request_kwargs: dict[str, Any],
+) -> None:
+    """流式响应的状态错误：读出错响应体后与 ``_raise_status_error_with_body`` 同样处理。"""
+    try:
+        response.raise_for_status()
+        return
+    except httpx.HTTPStatusError as exc:
+        try:
+            await response.aread()
+        except Exception:
+            pass
+        body = _response_body_snippet(response)
+        url = str(response.request.url) if response.request is not None else ""
+        try:
+            logger.warning(
+                "模型接口返回错误响应",
+                status_code=response.status_code,
+                url=url,
+                response_body=body,
+                **_request_message_stats(request_kwargs),
+            )
+        except Exception:
+            pass
+        message = f"{exc} | response_body={body}" if body else str(exc)
+        raise httpx.HTTPStatusError(
+            message, request=exc.request, response=exc.response
+        ) from None
+
+
 def set_finish_reason(message: Message, finish_reason: object) -> None:
     """把 provider 的结束原因写进 extensions["finish_reason"]。
 
@@ -146,6 +252,129 @@ def normalized_tool_calls(tool_calls: list[ToolCall]) -> list[ToolCall]:
             copied = list(tool_calls)
         copied[index] = cast(ToolCall, {**call, "function": {**function, "arguments": text}})
     return copied if copied is not None else tool_calls
+
+
+def sanitize_tool_history(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """清理出站历史里的重复 / 孤立 / 未完成工具调用，返回 ``(清理后的消息, 丢弃条数)``。
+
+    历史里一旦出现同一个 ``tool_call_id`` 被多条 assistant ``tool_calls`` / 多条
+    ``tool`` 结果重复使用，或者调用与回执不成对，严格的上游（d1api / 2oneapi 等
+    OpenAI 兼容端点、Anthropic）会直接 400（``Duplicate 'call_id'`` /
+    ``tool calls and tool results do not match``）。这类脏数据可能已经写进在线
+    会话库，不能只靠新代码不再写脏来救——请求出口必须兜底，保证发出去的请求合法：
+
+    * 空 ``id`` 的 ``tool_calls`` 条目与空 ``tool_call_id`` 的 ``tool`` 消息丢弃；
+    * 重复的 ``tool_calls[].id`` 只保留**首次出现**，后来的助手声明丢弃（因此变成
+      空壳的 assistant 消息一并丢弃）；
+    * 重复的 ``tool`` 结果（同一 id 已经配对过）或找不到对应调用的孤立 ``tool``
+      结果丢弃（整段历史里一条调用都没有的合成片段保持原样，避免替调用方改历史）；
+    * 整段历史里已有工具消息时，一直没有结果的 ``tool_call`` 从 assistant 消息里
+      摘掉（没有正文且没有剩余调用的 assistant 消息整条丢弃）——否则上游仍会判定
+      「tool calls and tool results do not match」。
+
+    没有可清理项时返回原列表的浅拷贝，不改动任何消息；有改动时只复制被改的消息
+    dict，绝不改写调用方持有的历史对象。
+    """
+    has_tool_messages = any(
+        isinstance(message, dict) and str(message.get("role") or "") == "tool"
+        for message in messages
+    )
+    seen: set[str] = set()
+    pending: dict[str, int] = {}
+    out: list[dict[str, Any] | None] = []
+    dropped = 0
+
+    def prune_unanswered() -> None:
+        nonlocal dropped
+        if not pending:
+            return
+        unanswered = set(pending)
+        for index in set(pending.values()):
+            message = out[index]
+            if not isinstance(message, dict):
+                continue
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            kept = [
+                call
+                for call in calls
+                if not (
+                    isinstance(call, dict)
+                    and str(call.get("id") or "") in unanswered
+                )
+            ]
+            removed = len(calls) - len(kept)
+            if not removed:
+                continue
+            dropped += removed
+            if kept:
+                out[index] = {**message, "tool_calls": kept}
+            elif str(message.get("content") or "").strip():
+                out[index] = {key: value for key, value in message.items() if key != "tool_calls"}
+            else:
+                out[index] = None
+                dropped += 1
+        pending.clear()
+
+    for message in messages:
+        if not isinstance(message, dict):
+            out.append(message)  # type: ignore[arg-type]
+            continue
+        role = str(message.get("role") or "")
+        if role != "tool" and has_tool_messages:
+            # 非 tool 消息意味着上一批工具回执已经结束：还没拿到结果的调用是未完成项。
+            prune_unanswered()
+        if role == "assistant" and isinstance(message.get("tool_calls"), list):
+            calls = message["tool_calls"]
+            if not calls:
+                out.append(message)
+                continue
+            index = len(out)
+            kept_calls: list[Any] = []
+            for call in calls:
+                call_id = str(call.get("id") or "") if isinstance(call, dict) else ""
+                if not call_id or call_id in seen:
+                    dropped += 1
+                    continue
+                seen.add(call_id)
+                kept_calls.append(call)
+            if kept_calls:
+                out.append(
+                    message
+                    if len(kept_calls) == len(calls)
+                    else {**message, "tool_calls": kept_calls}
+                )
+                for call in kept_calls:
+                    if isinstance(call, dict):
+                        pending[str(call.get("id") or "")] = index
+            elif str(message.get("content") or "").strip():
+                out.append({key: value for key, value in message.items() if key != "tool_calls"})
+            else:
+                out.append(None)
+                dropped += 1
+            continue
+        if role == "tool":
+            call_id = str(message.get("tool_call_id") or "")
+            if not call_id:
+                dropped += 1
+                continue
+            if call_id in pending:
+                pending.pop(call_id, None)
+            elif seen and has_tool_messages:
+                # 重复回执（已配对过）或历史里已有调用却找不到对应 tool_call 的
+                # 孤立回执：丢弃。
+                dropped += 1
+                continue
+            out.append(message)
+            continue
+        out.append(message)
+
+    if has_tool_messages:
+        prune_unanswered()
+    if dropped == 0:
+        return list(messages), 0
+    return [message for message in out if isinstance(message, dict)], dropped
 
 
 def apply_reasoning_effort(
@@ -316,7 +545,9 @@ class BaseHTTPProvider:
             if check_status is not None:
                 await check_status(resp)
             else:
-                resp.raise_for_status()
+                _raise_status_error_with_body(
+                    resp, logger=self._logger, request_kwargs=kwargs
+                )
             data = resp.json()
             if retry_empty_choices and isinstance(data, dict) and data.get("choices") == []:
                 if attempt >= max_retries:
@@ -354,7 +585,9 @@ class BaseHTTPProvider:
                     if check_status is not None:
                         await check_status(resp)
                     else:
-                        resp.raise_for_status()
+                        await _raise_stream_status_error_with_body(
+                            resp, logger=self._logger, request_kwargs=kwargs
+                        )
                     async for line in resp.aiter_lines():
                         started = True
                         yield line

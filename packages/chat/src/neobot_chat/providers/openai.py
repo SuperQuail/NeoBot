@@ -8,6 +8,7 @@ from neobot_chat.providers.base import (
     BaseHTTPProvider,
     apply_reasoning_effort,
     normalized_tool_calls,
+    sanitize_tool_history,
     set_finish_reason,
 )
 from neobot_chat.providers.usage import openai_usage_fields
@@ -133,6 +134,20 @@ class OpenAIProvider(BaseHTTPProvider):
             if isinstance(tool_calls, list):
                 item["tool_calls"] = normalized_tool_calls(tool_calls)
             serialized.append(item)
+
+        # 历史可能带着旧版本写出来的重复 / 孤立 tool_call_id（上游会直接 400）：
+        # 请求出口兜底清理，保证每条出站请求都满足「id 唯一 + 调用与回执配对」。
+        serialized, dropped = sanitize_tool_history(serialized)
+        if dropped:
+            try:
+                self._logger.warning(
+                    "模型请求历史含重复或孤立的工具调用，已在出口清理",
+                    dropped=dropped,
+                    message_count=len(serialized),
+                    model=self.model,
+                )
+            except Exception:
+                pass
 
         payload: dict[str, Any] = {
             "model": self.model,

@@ -7,8 +7,8 @@ covers:
   - packages/chat/src/neobot_chat/schema/exceptions.py
   - app/src/neobot_app/bootstrap/_providers.py
 
-verified_against: 6f61e6a6
-verified_hash: bf511b205457
+verified_against: 9ef68312
+verified_hash: b59f9ee33a0a
 ---
 
 # 05b Provider 实现与原生视觉降级：注册表 · 三种供应商 · 异常契约 · 包装器
