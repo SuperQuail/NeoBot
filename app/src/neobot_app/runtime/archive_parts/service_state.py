@@ -12,7 +12,6 @@ from .constants import (
     COUNTER_TABLE,
     DEFAULT_MAX_TOOL_ROUNDS,
     DEFAULT_PROMPT_SNIPPET_CHARS,
-    DEFAULT_SUMMARY_BUDGET_SECONDS,
     ITEM_ARCHIVE_TABLE,
 )
 from .helpers import _cooldown_seconds_or_default, _positive_int_or_zero
@@ -68,13 +67,6 @@ class ServiceStateMixin:
             self._max_tool_rounds: int = max(1, int(rounds))
         except (TypeError, ValueError):
             self._max_tool_rounds = DEFAULT_MAX_TOOL_ROUNDS
-        budget = getattr(
-            trigger_cfg, "max_summary_seconds", DEFAULT_SUMMARY_BUDGET_SECONDS
-        )
-        try:
-            self._summary_budget_seconds: float = max(1.0, float(budget))
-        except (TypeError, ValueError):
-            self._summary_budget_seconds = DEFAULT_SUMMARY_BUDGET_SECONDS
         call_timeout = getattr(trigger_cfg, "model_call_timeout_seconds", 0.0)
         try:
             # 0 = 自动（跟随 provider 自身的请求超时）

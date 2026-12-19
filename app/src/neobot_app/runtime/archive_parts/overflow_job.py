@@ -26,7 +26,7 @@ class OverflowJobMixin:
         """档案超限触发入口：由 ArchiveMemoryService 在写路径同步调用。
 
         只做「要不要调度」的判定并立刻返回；真正的压缩在后台任务里跑。这是「先写后
-        压缩」的关键：写入工具不会被一次完整的模型调用拖住（max_summary_seconds 量级）。
+        压缩」的关键：写入工具不会被一次完整的模型调用拖住（单次模型请求超时量级）。
         单飞复用总结的 _active_summaries 占位（同一 (table_name, key) 同时只跑一个）。
         """
         if self._overflow_max_total_chars <= 0:
@@ -155,8 +155,8 @@ class OverflowJobMixin:
 
         ``target_chars`` 是**本次压缩**的目标，不再直接读全局字段（spec(4) §4.10.3）：
         自动路径传 min(max_total_chars, 10000)（source="auto"），手动路径传
-        面板输入（source="manual"）。复用总结的预算与保护：max_tool_rounds /
-        max_summary_seconds / 单次调用超时 / 用量统计 / 工具连续失败熔断 / 失败指数退避。
+        面板输入（source="manual"）。复用总结的保护：max_tool_rounds /
+        单次调用超时（跟随模型自身请求超时）/ 用量统计 / 工具连续失败熔断 / 失败指数退避。
 
         可选的 ``state`` 是调用方的出参字典，回填 chars_before / chars_after /
         snapshot_id / error，供面板状态表使用（保持本方法返回 bool）。

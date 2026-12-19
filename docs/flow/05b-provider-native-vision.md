@@ -8,7 +8,7 @@ covers:
   - app/src/neobot_app/bootstrap/_providers.py
 
 verified_against: 9ef68312
-verified_hash: b59f9ee33a0a
+verified_hash: a98552091b66
 ---
 
 # 05b Provider 实现与原生视觉降级：注册表 · 三种供应商 · 异常契约 · 包装器

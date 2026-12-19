@@ -23,11 +23,6 @@ RETRY_BACKOFF_BASE_SECONDS = 60.0
 RETRY_BACKOFF_MAX_SECONDS = 900.0
 # 退避翻倍的最大次数(1→2→4→8→16 倍)。
 RETRY_BACKOFF_MAX_DOUBLINGS = 4
-# 单次总结的总时长预算(秒)：超过即中止本轮并进入冷却，
-# 避免多轮工具调用把一次总结拖成数十分钟。
-# 取值要能装下至少两轮完整调用（第一轮工具调用 + 第二轮收尾）：单次调用超时
-# 默认跟随模型的请求超时(常见 120 秒)再留余量，180 秒会让第二轮必然被腰斩。
-DEFAULT_SUMMARY_BUDGET_SECONDS = 300.0
 # 单次总结内层模型调用的超时(秒)，同时也是单轮上限。
 # 仅作为兜底：配置 agent.memory.trigger.model_call_timeout_seconds 为 0（默认）时
 # 跟随总结模型自身的请求超时，provider 不暴露超时时才用它。
@@ -35,6 +30,12 @@ DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS = 60.0
 #: 自动模式(配置为 0)下给 provider 自身超时留的余量：让 httpx 先超时并返回可读错误，
 #: 而不是被外层 wait_for 在模型仍在正常推理时掐断。
 PROVIDER_TIMEOUT_MARGIN_SECONDS = 15.0
+#: 同时进行的总结模型调用上限。
+#: 关闭收尾的 flush_all 会把所有未达阈值的会话一起唤起（上限 50），而 provider 的
+#: httpx 连接池只有 10 条连接；不节流时后面的调用排队等连接也要耗掉 wait_for 的
+#: 超时预算，第二轮调用会在正常推理中被稳定掐断（model_call_timeout）。
+#: 留 2 条余量给共享同一 provider 的其它调用。
+MAX_CONCURRENT_SUMMARY_CALLS = 8
 # 单条工具返回写入上下文的最大字符数。read_pending_messages 会返回 500 条消息全文，
 # list_archive 会返回整条档案 value，原样追加会让之后每一轮都把这几百 KB 重发一遍。
 MAX_TOOL_RESULT_CHARS = 4000

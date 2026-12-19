@@ -86,6 +86,11 @@ def _old_config() -> dict[str, Any]:
             },
             "vision_detect": {"default_conf": 0.35, "default_iou": 0.45},
             "memory": {
+                "trigger": {
+                    "group_interval": 500,
+                    "max_tool_rounds": 20,
+                    "max_summary_seconds": 180.0,
+                },
                 "archive": {"auto_compact_chars": 200, "max_total_chars": 15000},
                 "favorability": {
                     "max_change_per_summary": 5,
@@ -178,6 +183,8 @@ def test_migration_removes_retired_keys_and_sections() -> None:
     assert "max_retries" not in agent["creator"]["drawing"]
     assert "default_conf" not in agent["vision_detect"]
     assert "auto_compact_chars" not in agent["memory"]["archive"]
+    assert "max_summary_seconds" not in agent["memory"]["trigger"]
+    assert agent["memory"]["trigger"]["max_tool_rounds"] == 20
     assert "min_value" not in agent["memory"]["favorability"]
     assert agent["memory"]["favorability"]["max_change_per_summary"] == 5
 
@@ -214,3 +221,15 @@ def test_migration_writes_snapshot_and_is_idempotent(_backup_dir) -> None:
 
 def test_clean_retired_config_returns_false_when_clean() -> None:
     assert clean_retired_config_v118({"version": "0.11.8", "chat": {"reply_mode": "agent"}}) is False
+
+
+def test_clean_retired_config_removes_summary_budget_from_current_config() -> None:
+    data = {
+        "version": "0.11.8",
+        "agent": {"memory": {"trigger": {"max_summary_seconds": 180.0, "max_tool_rounds": 20}}},
+    }
+
+    assert clean_retired_config_v118(data) is True
+    trigger = data["agent"]["memory"]["trigger"]
+    assert "max_summary_seconds" not in trigger
+    assert trigger["max_tool_rounds"] == 20

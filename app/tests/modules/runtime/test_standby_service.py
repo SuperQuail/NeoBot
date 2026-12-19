@@ -54,20 +54,19 @@ def test_start_in_standby() -> None:
     assert service.status()["reason"] == "启动即待机"
 
 
-def test_shutdown_window_covers_the_summary_budget_by_default() -> None:
+def test_shutdown_window_defaults_cover_slow_cleanup() -> None:
     """默认窗口必须装得下优雅关闭的真实收尾，否则「慢」会被误判成「卡住」。
 
-    关闭要跑 `flush_all`，单次记忆总结预算默认 300 秒；窗口小于它就会在关闭仍在
-    正常推进时报超时（这正是一开始把软重启判死的成因）。
+    关闭要跑 `flush_all`（每个会话逐轮调用模型，单轮跟随模型自身请求超时）；
+    窗口到点只记日志继续等，窗口默认值仍需留出余量。
     """
-    from neobot_app.runtime.archive_memory_summary import DEFAULT_SUMMARY_BUDGET_SECONDS
     from neobot_app.runtime.standby_service import (
         DEFAULT_ENTER_TIMEOUT_SECONDS,
         DEFAULT_RESUME_TIMEOUT_SECONDS,
         DEFAULT_SHUTDOWN_TIMEOUT_SECONDS,
     )
 
-    assert DEFAULT_SHUTDOWN_TIMEOUT_SECONDS >= DEFAULT_SUMMARY_BUDGET_SECONDS
+    assert DEFAULT_SHUTDOWN_TIMEOUT_SECONDS >= 300.0
     assert DEFAULT_ENTER_TIMEOUT_SECONDS == DEFAULT_SHUTDOWN_TIMEOUT_SECONDS
     assert DEFAULT_RESUME_TIMEOUT_SECONDS > DEFAULT_SHUTDOWN_TIMEOUT_SECONDS
 
