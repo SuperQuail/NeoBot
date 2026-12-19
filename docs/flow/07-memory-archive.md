@@ -14,7 +14,7 @@ covers:
   - packages/storage/src/neobot_storage/repositories/archive.py
   - packages/storage/src/neobot_storage/repositories/archive_snapshot.py
 verified_against: a46bb0f2
-verified_hash: 7e63d0750739
+verified_hash: 8950e1363d25
 ---
 
 # 07 档案记忆：自动总结触发 · 三种写入结果 · 溢出压缩与快照
@@ -48,7 +48,7 @@ verified_hash: 7e63d0750739
 2. `max_chars`（500）与 `group_profile_max_chars`（1500）是**渲染／摘要长度上限**，不是存储上限；
    存储上限只有 `max_total_chars`（15000，自动压缩目标固定 10000）。三者互不相干，见细节 4 与细节 9。
 3. 自动总结的工具循环是**手写循环**（直接调 `provider.chat`），不走 `neobot_chat` 的 Agent 类；
-   轮次、预算、单次调用超时都是这个服务自己的常量（细节见 07b 待补）。
+   轮次与单次调用超时都是这个服务自己的常量（细节见 07b 待补）。
 
 ## 流程
 
@@ -66,9 +66,9 @@ flowchart TD
     G -- 否 --> H{"_retry_ready：now 大于等于 retry_after ?｜:290-298"}
     H -- 否 --> Z1
     H -- 是 --> I["_summarize_and_reset｜:312<br/>_begin_summary 单飞占位, finally 必释放"]
-    I --> J["_run_summary 手写工具循环｜:387<br/>20 轮 / 300s 预算 / 单调用超时（细节见 07b 待补）"]
+    I --> J["_run_summary 手写工具循环｜:387<br/>20 轮 / 单调用超时跟随模型自身超时（细节见 07b 待补）"]
     J -- 成功或部分成功 --> K["_commit_success｜:747<br/>按 count 差值清账, 保留总结期间新到的消息"]
-    J -- 失败·预算耗尽·无任何工具成功 --> L["_defer_after_failure｜:766<br/>count 与 messages 原样保留, 写 failures/retry_after"]
+    J -- 失败·无任何工具成功 --> L["_defer_after_failure｜:766<br/>count 与 messages 原样保留, 写 failures/retry_after"]
     J --> M["工具写档案：archive_crud 转调 set_with_outcome｜archive_service.py:277"]
     M --> N{"超限判定｜:285-289<br/>表不在豁免名单 且 limit 大于 0 且 chars 大于 limit"}
     N -- 未超限 --> N1["ArchiveWriteOutcome：item 已落库, over_limit=False, action=none"]
@@ -205,7 +205,7 @@ flowchart TD
     J --> K["retry_after = epoch_seconds 加 backoff, 与 count/messages 一起落盘"]
     K --> L["下一条越过 interval 的消息由 _retry_ready 放行"]
     H --> M["退避写入自身异常被吞掉, 返回 0：冷却写不进去, 但绝不向上抛"]
-    A3["无任何工具成功 / 预算耗尽 / 模型超时且没写入｜:427-448, :528-538"] --> H
+    A3["无任何工具成功 / 模型超时且没写入｜:528-538"] --> H
     A4["已写入过内容才中止｜_commit_partial_success :358"] --> N["按部分成功清账并 WARNING：档案是增量 append, 重跑会重复写事实"]
 ```
 
@@ -425,7 +425,7 @@ flowchart TD
 * **`flush_all` 不看冷却**（`:791-849`）：关闭收尾时对所有 `0 < count < interval` 的会话
   立即总结，处在失败退避中的会话也会被强行尝试一次；`record_message` 才会判 `_retry_ready`。
   关闭顺序是 `flush_pending_summaries` 先于 `archive_summary_service.close`（`application.py:471, :476`），
-  所以刷新时 provider 还活着 —— 但可能拖慢关机（每条最多 300 秒预算）。
+  所以刷新时 provider 还活着 —— 但可能拖慢关机（每个会话按 `max_tool_rounds` 轮 × 单次模型请求超时）。
 * **`_run_summary` 的异常分支没有显式 `return False`**（`:561-569`，函数注解是 `bool`）：
   走到这里会落下返回 `None`。调用方按 falsy 处理，行为正确，但别依赖「返回布尔」这一契约。
 * **压缩未达标 = 失败并回滚**，不是「尽力而为」：回滚走 `set_if_version`（面板路径）因此

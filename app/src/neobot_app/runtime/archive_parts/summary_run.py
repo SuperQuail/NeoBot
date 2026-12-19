@@ -1,4 +1,4 @@
-"""单次自动总结的执行：模型工具循环、预算/超时控制、部分成功清账与用量统计。"""
+"""单次自动总结的执行：模型工具循环、超时控制、部分成功清账与用量统计。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import asyncio
 import json
 from typing import Any
 
-from neobot_app.time_context import monotonic_seconds
-
 from .constants import (
     DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS,
+    MAX_CONCURRENT_SUMMARY_CALLS,
     MAX_TOOL_FAILURES,
     PROVIDER_TIMEOUT_MARGIN_SECONDS,
 )
@@ -53,8 +52,18 @@ class SummaryRunMixin:
         finally:
             self._end_summary(counter_key)
 
-    def _next_call_timeout(self, remaining: float) -> float:
-        """算出本轮模型调用的超时，并保证不超出总预算。
+    def _summary_call_semaphore(self) -> asyncio.Semaphore:
+        """总结模型调用的并发闸门（进程内共享，按事件循环懒创建）。"""
+        loop = asyncio.get_running_loop()
+        if getattr(self, "_summary_call_semaphore_loop", None) is not loop:
+            self._summary_call_semaphore_instance = asyncio.Semaphore(
+                MAX_CONCURRENT_SUMMARY_CALLS
+            )
+            self._summary_call_semaphore_loop = loop
+        return self._summary_call_semaphore_instance
+
+    def _next_call_timeout(self) -> float:
+        """算出本轮模型调用的超时（只吃模型自身的请求超时）。
 
         默认跟随总结模型自身的请求超时（再留一点余量让 httpx 先超时并返回可读错误，
         而不是被外层 wait_for 在模型仍正常推理时掐断）。开启思考、推理强度拉满的模型
@@ -68,7 +77,7 @@ class SummaryRunMixin:
                 limit = float(provider_timeout) + PROVIDER_TIMEOUT_MARGIN_SECONDS
             except (TypeError, ValueError):
                 limit = DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS
-        return max(1.0, min(limit, remaining))
+        return max(1.0, limit)
 
     async def _commit_partial_success(
         self,
@@ -134,69 +143,49 @@ class SummaryRunMixin:
             tools = self._tool_definitions if self._tool_definitions else None
             tool_failures = 0
             tool_successes = 0
-            # 单次总结的总时长预算：工具轮次再多也不能把一次总结拖成数十分钟。
-            deadline = monotonic_seconds() + self._summary_budget_seconds
 
+            call_slots = self._summary_call_semaphore()
             for _iteration in range(self._max_tool_rounds):
-                remaining = deadline - monotonic_seconds()
-                if remaining <= 1.0:
-                    if tool_successes:
-                        # 预算耗尽但已经写过档案：同上，清账优于重跑。
-                        await self._commit_partial_success(
-                            counter_key,
-                            conversation_kind=conversation_kind,
-                            conversation_id=conversation_id,
-                            snapshot_count=snapshot_count,
-                            message_count=len(messages),
-                            tool_successes=tool_successes,
-                            round_index=_iteration + 1,
-                            reason="budget_exhausted",
-                        )
-                        return True
-                    self._logger.warning(
-                        "档案自动总结超出单次时长预算，已中止并进入冷却",
-                        conversation_kind=conversation_kind,
-                        conversation_id=conversation_id,
-                        budget_seconds=int(self._summary_budget_seconds),
-                    )
-                    await self._defer_after_failure(counter_key)
-                    return False
-                call_timeout = self._next_call_timeout(remaining)
+                await call_slots.acquire()
                 try:
-                    from neobot_chat.magpie_callers import magpie_caller
+                    call_timeout = self._next_call_timeout()
+                    try:
+                        from neobot_chat.magpie_callers import magpie_caller
 
-                    with magpie_caller("archive"):
-                        response = await asyncio.wait_for(
-                            self._provider.chat(chat_messages, tools=tools),
-                            timeout=call_timeout,
-                        )
-                except asyncio.TimeoutError:
-                    # 超时请求不会返回 usage：这次调用在本地用量统计里完全不存在，
-                    # 但服务端已经按实际生成计费。必须留下可排查的痕迹，
-                    # 否则账单与「费用统计」的差额永远找不到来源。
-                    self._logger.warning(
-                        "档案自动总结模型调用超时，本次调用不会计入用量统计",
-                        conversation_kind=conversation_kind,
-                        conversation_id=conversation_id,
-                        timeout_seconds=int(call_timeout),
-                        request_chars=_request_chars(chat_messages),
-                        messages_count=len(chat_messages),
-                        round=_iteration + 1,
-                        tool_calls_succeeded=tool_successes,
-                    )
-                    if tool_successes:
-                        await self._commit_partial_success(
-                            counter_key,
+                        with magpie_caller("archive"):
+                            response = await asyncio.wait_for(
+                                self._provider.chat(chat_messages, tools=tools),
+                                timeout=call_timeout,
+                            )
+                    except asyncio.TimeoutError:
+                        # 超时请求不会返回 usage：这次调用在本地用量统计里完全不存在，
+                        # 但服务端已经按实际生成计费。必须留下可排查的痕迹，
+                        # 否则账单与「费用统计」的差额永远找不到来源。
+                        self._logger.warning(
+                            "档案自动总结模型调用超时，本次调用不会计入用量统计",
                             conversation_kind=conversation_kind,
                             conversation_id=conversation_id,
-                            snapshot_count=snapshot_count,
-                            message_count=len(messages),
-                            tool_successes=tool_successes,
-                            round_index=_iteration + 1,
-                            reason="model_call_timeout",
+                            timeout_seconds=int(call_timeout),
+                            request_chars=_request_chars(chat_messages),
+                            messages_count=len(chat_messages),
+                            round=_iteration + 1,
+                            tool_calls_succeeded=tool_successes,
                         )
-                        return True
-                    raise
+                        if tool_successes:
+                            await self._commit_partial_success(
+                                counter_key,
+                                conversation_kind=conversation_kind,
+                                conversation_id=conversation_id,
+                                snapshot_count=snapshot_count,
+                                message_count=len(messages),
+                                tool_successes=tool_successes,
+                                round_index=_iteration + 1,
+                                reason="model_call_timeout",
+                            )
+                            return True
+                        raise
+                finally:
+                    call_slots.release()
                 await self._record_usage(
                     response,
                     conversation_kind=conversation_kind,

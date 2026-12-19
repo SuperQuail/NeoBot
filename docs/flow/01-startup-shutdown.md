@@ -15,7 +15,7 @@ covers:
   - app/src/neobot_app/runtime/local_control.py
   - app/src/neobot_app/runtime/connection_readiness.py
 verified_against: a46bb0f2
-verified_hash: ca2c23e8140d
+verified_hash: 1ea40016aa85
 ---
 
 # 01 启动装配 / 停机 / 软重启 / 待机
@@ -514,8 +514,8 @@ flowchart TD
 | `NeoBotApplication._stop_adapter_with_timeout` | `_ADAPTER_STOP_TIMEOUT_SECONDS=12.0` | 记 ERROR，然后 `shield` 等同一个 task；`_adapter_stop_task` 复用，避免重复 stop |
 | `ArchiveMemoryAutoSummaryService.flush_all` | `CLOSE_FLUSH_TIMEOUT_SECONDS=600.0` | 停止继续启动新的总结并记 warning，不取消在途收尾；未总结的消息留在计数器里给下次 |
 
-> **停机窗口为何不「先报错」**：优雅关闭要跑记忆总结（`flush_all`，单次总结预算默认
-> 300s），窗口必然先到。若此时上报，调用方会在动作其实成功时把状态判成失败 ——
+> **停机窗口为何不「先报错」**：优雅关闭要跑记忆总结（`flush_all`，单次模型调用
+> 跟随模型自身请求超时），窗口可能先到。若此时上报，调用方会在动作其实成功时把状态判成失败 ——
 > 软重启回报 pending、服务停在待机，而代际其实已经重建（曾经的「/reboot 只停不重启」）。
 > 有界性由调用方自己的外层窗口（`[standby].resume_timeout_seconds`）负责。
 

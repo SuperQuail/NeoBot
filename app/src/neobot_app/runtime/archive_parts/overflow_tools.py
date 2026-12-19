@@ -6,7 +6,7 @@ import asyncio
 import json
 from typing import Any
 
-from neobot_app.time_context import get_current_time_and_lunar_date, monotonic_seconds
+from neobot_app.time_context import get_current_time_and_lunar_date
 
 from .constants import (
     AUTO_COMPRESSION_USAGE_KIND,
@@ -111,37 +111,32 @@ class OverflowToolMixin:
         tools = self._tool_definitions if self._tool_definitions else None
         tool_failures = 0
         tool_successes = 0
-        deadline = monotonic_seconds() + self._summary_budget_seconds
 
+        call_slots = self._summary_call_semaphore()
         for iteration in range(self._max_tool_rounds):
-            remaining = deadline - monotonic_seconds()
-            if remaining <= 1.0:
-                self._logger.warning(
-                    "档案超限压缩超出单次时长预算，已中止",
-                    table_name=table_name,
-                    key=key,
-                    budget_seconds=int(self._summary_budget_seconds),
-                )
-                break
-            call_timeout = self._next_call_timeout(remaining)
+            await call_slots.acquire()
             try:
-                from neobot_chat.magpie_callers import magpie_caller
+                call_timeout = self._next_call_timeout()
+                try:
+                    from neobot_chat.magpie_callers import magpie_caller
 
-                with magpie_caller("archive"):
-                    response = await asyncio.wait_for(
-                        self._provider.chat(chat_messages, tools=tools),
-                        timeout=call_timeout,
+                    with magpie_caller("archive"):
+                        response = await asyncio.wait_for(
+                            self._provider.chat(chat_messages, tools=tools),
+                            timeout=call_timeout,
+                        )
+                except asyncio.TimeoutError:
+                    self._logger.warning(
+                        "档案超限压缩模型调用超时，本次调用不会计入用量统计",
+                        table_name=table_name,
+                        key=key,
+                        timeout_seconds=int(call_timeout),
+                        request_chars=_request_chars(chat_messages),
+                        round=iteration + 1,
                     )
-            except asyncio.TimeoutError:
-                self._logger.warning(
-                    "档案超限压缩模型调用超时，本次调用不会计入用量统计",
-                    table_name=table_name,
-                    key=key,
-                    timeout_seconds=int(call_timeout),
-                    request_chars=_request_chars(chat_messages),
-                    round=iteration + 1,
-                )
-                break
+                    break
+            finally:
+                call_slots.release()
             await self._record_usage(
                 response,
                 # 手动（archive_manual）与自动（archive_overflow）单列，

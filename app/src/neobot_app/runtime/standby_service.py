@@ -36,9 +36,8 @@ OneBotAction = Callable[[bool], Awaitable[tuple[bool, str]]]
 
 #: set_hooks 的「未传入」哨兵：与显式传入 None（清除钩子）区分开
 _UNSET: Any = object()
-#: 优雅关闭的观察窗口：关闭要跑记忆总结这类收尾，单次总结预算默认 300 秒
-#: （agent.memory.trigger.max_summary_seconds），窗口必须能装下它。窗口到点只是
-#: 「比预期慢」的日志，不会中断关闭；调大它不会让关闭变慢，只是放宽判定。
+#: 优雅关闭的观察窗口：关闭要跑记忆总结这类收尾（每轮工具调用跟模型自身请求超时），
+#: 窗口到点只是「比预期慢」的日志，不会中断关闭；调大它不会让关闭变慢，只是放宽判定。
 DEFAULT_SHUTDOWN_TIMEOUT_SECONDS = 300.0
 #: 软重启运行的总窗口：关闭（300）+ 按当前配置重建运行时（启动窗口 120）再留余量。
 DEFAULT_RESUME_TIMEOUT_SECONDS = 600.0

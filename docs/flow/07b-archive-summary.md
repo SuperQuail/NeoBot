@@ -4,7 +4,7 @@ covers:
   - app/src/neobot_app/runtime/archive_memory_summary.py
   - packages/memory/src/neobot_memory/archive_service.py
 verified_against: a46bb0f2
-verified_hash: 52afd3c6dd8e
+verified_hash: 70ec0941c2d2
 ---
 
 # 07b 档案自动总结与压缩：计数触发 · 手写工具循环 · 溢出压缩 · 面板手动/批量入口
@@ -16,7 +16,7 @@ verified_hash: 52afd3c6dd8e
 
 * 计数：`record_message` 的读-改-写、30 秒解析缓存、`interval` 截断、单飞与失败退避；
 * 总结：`_summarize_and_reset` -> `_run_summary` 的**手写工具轮次循环**（提示词装配、20 轮、
-  300s 预算、单次调用超时、工具失败熔断、终止条件）；
+  单次调用超时跟随模型请求超时、工具失败熔断、终止条件）；
 * 收尾：`_commit_success` / `_defer_after_failure` 两条清账路径与指数退避；
 * 溢出压缩：写路径判定、reject/summarize 两种动作、两层冷却与两层退避、压缩循环与回滚；
 * 快照：`save_snapshot` 时机与保留策略、`set_if_version` 回滚为何不再触发容量治理；
@@ -35,7 +35,7 @@ verified_hash: 52afd3c6dd8e
 
 1. `agent.memory.archive.auto_compact_chars`（默认 200）是**死配置**：全仓只有定义处
    （`config/schemas/bot.py:1171`），容量治理只认 `max_total_chars` + `overflow_action`（W4）。
-2. 自动总结**不走 `neobot_chat` 的 Agent 类**：本文件手写 `provider.chat` 轮次循环，轮次/预算/超时
+2. 自动总结**不走 `neobot_chat` 的 Agent 类**：本文件手写 `provider.chat` 轮次循环，轮次/超时
    全是自己的常量与 `agent.memory.trigger.*` 配置（`:425`）。
 3. `flush_all` 与 `record_message` 的判据不一致：关闭收尾不看待机、不看 provider、不看失败退避
    （W17；本图细节 9 补了「不看 provider」这一条）。
@@ -55,7 +55,7 @@ flowchart TD
     E -- 是 --> G{"已在 _active_summaries 或 冷却未过？｜:282-298<br/>触发路径会绕过缓存重读库内最新｜:263"}
     G -- 是 --> Z1
     G -- 否 --> H["_summarize_and_reset｜:312 单飞占位 finally 必释放"]
-    H --> I["_run_summary 手写工具轮次循环｜:387 轮次 20 · 预算 300s · 单调用超时见 :341"]
+    H --> I["_run_summary 手写工具轮次循环｜:387 轮次 20 · 单调用超时见 :341"]
     I -- 没有任何待总结消息 --> J["统一清账收口｜:540 _commit_success<br/>有部分失败补 WARNING；正常则 INFO 档案已更新"]
     I -- 至少写入过一次就中止 --> J
     I -- 一次都没写进去 / 异常 --> K["_defer_after_failure｜:766 保留 count 与 messages 并写冷却"]
@@ -164,7 +164,7 @@ flowchart TD
 </details>
 
 <details>
-### _run_summary 手写循环：20 轮、300s 预算、三种 break 与三种收尾
+### _run_summary 手写循环：20 轮、模型调用超时、三种 break 与三种收尾
 
 ```mermaid
 flowchart TD
@@ -173,11 +173,8 @@ flowchart TD
     C -- 是 --> C1["_commit_success 后 return True｜:397（没有 INFO 日志）"]
     C -- 否 --> D["_build_summary_prompt｜:400 / :1921 与 system 指令：增量 patch，不整条重写｜:407-415"]
     D --> E["tools = archive_crud + favorability 的定义｜:419 装配处 _services.py:371"]
-    E --> F["deadline = monotonic + max_summary_seconds 默认 300s｜:423 轮次上限 20｜:425"]
-    F --> G{"remaining 小于等于 1.0？｜:426"}
-    G -- 是且已写入过 --> G1["_commit_partial_success(reason=budget_exhausted) return True｜:430"]
-    G -- 是且没写过 --> O1
-    G -- 否 --> H["call_timeout = min(显式配置 或 provider.timeout+15 或 60, remaining)｜:341-356"]
+    E --> F["轮次上限 max_tool_rounds 默认 20｜:425"]
+    F --> H["call_timeout = 显式配置 或 provider.timeout+15 或 60（只吃模型自身超时，无总预算）｜:341-356"]
     H --> I["wait_for(provider.chat(chat_messages, tools), call_timeout)｜:451<br/>返回后 _record_usage 记用量，异常只 WARNING｜:482"]
     I -- TimeoutError 且已写入过 --> I1["_commit_partial_success(reason=model_call_timeout) return True｜:470"]
     I -- TimeoutError 且没写过 --> I2["raise：交给外层 except 记失败退避｜:481"]
@@ -190,14 +187,14 @@ flowchart TD
     N -- 否 --> F
     J1 --> O{"tool_failures 大于 0 且 tool_successes 等于 0？｜:528"}
     N1 --> O
-    O -- 是 --> O1["_defer_after_failure + WARNING return False｜:441-448 预算耗尽 / :530 工具全失败"]
+    O -- 是 --> O1["_defer_after_failure + WARNING return False｜:530 工具全失败"]
     O -- 否 --> P["_commit_success；有部分失败补 WARNING；INFO 档案已更新 return True｜:540-559"]
     I2 -.-> Q["except Exception：_defer_after_failure + WARNING｜:561-569"]
     Q -.-> Q1["此处没有 return：注解是 bool，实际返回 None（W16），调用方按 falsy 处理"]
 ```
 
 循环的三种正常出口都落到清账：**模型不再调工具**（break）、**轮次用满**（for 走完）、**工具熔断**（break）。
-只有「一次工具都没成功 + 有失败」「预算耗尽且没写过」「抛异常」三种情况才走退避。
+只有「一次工具都没成功 + 有失败」「抛异常」两种情况才走退避（总时长不再设预算，单次调用只吃模型自身超时）。
 `asyncio.wait_for` 的超时不返回 `usage`，服务端却已经计费 —— 所以超时分支专门打一条 WARNING 说明
 「本次调用不会计入用量统计」（`:459-468`）。
 `_next_call_timeout` 的余量设计（`PROVIDER_TIMEOUT_MARGIN_SECONDS=15`）是让 httpx 先超时并返回可读错误，
@@ -225,7 +222,7 @@ flowchart TD
     O --> P["60 × 2^doublings，上限 900s｜:743-745"]
     P --> Q["序列：60 · 120 · 240 · 480 · 900 · 900 且 failures 从 1 起"]
     R["部分成功 _commit_partial_success｜:358"] --> S["先清账再 WARNING，不重跑整批｜:376-385"]
-    S --> T["三个触发点：预算耗尽 · 模型调用超时 · 工具失败但至少成功过一次"]
+    S --> T["两个触发点：模型调用超时 · 工具失败但至少成功过一次"]
     U["成功但有过工具失败｜:541"] --> V["照常清账 + WARNING 已按部分成功清账｜:545"]
 ```
 
@@ -273,7 +270,7 @@ flowchart TD
 </details>
 
 <details>
-### 压缩循环：target 三种 no-op、与总结同源的预算与熔断、未达标必须回滚
+### 压缩循环：target 三种 no-op、与总结同源的超时与熔断、未达标必须回滚
 
 ```mermaid
 flowchart TD
@@ -284,7 +281,7 @@ flowchart TD
     D -- 是 --> D1["return True：已被别的路径压过，不跑模型也不留快照"]
     D -- 否 --> E["_save_compression_snapshot：写失败只 WARNING，不阻断本次压缩｜:1030 / :1121"]
     E --> F["_build_overflow_compression_prompt：manual 才加硬性目标说明｜:1041 / :1748"]
-    F --> G["_run_overflow_tool_loop｜:1650 与总结同一套轮次 20 / 预算 300s / 单次调用超时"]
+    F --> G["_run_overflow_tool_loop｜:1650 与总结同一套轮次 20 / 单次调用超时"]
     G --> H{"循环抛异常？｜:1056"}
     H -- 是 --> H1["先回滚原文；还原成功才删快照；再原样 raise｜:1057-1063"]
     H -- 否 --> I["回读档案，remaining = 当前长度｜:1065"]
@@ -298,12 +295,12 @@ flowchart TD
     O -- 否 --> O2["保留快照当唯一副本，state.snapshot_id 保留"]
     O1 --> P["WARNING 未压到上限内，return False｜:1092"]
     O2 --> P
-    R["循环内部判据｜:1679-1745"] --> S["预算耗尽 / 模型超时 / 无 tool_calls 都 break；工具失败累计 3 次也 break；返回 (成功数, 失败数)"]
+    R["循环内部判据｜:1679-1745"] --> S["模型超时 / 无 tool_calls 都 break；工具失败累计 3 次也 break；返回 (成功数, 失败数)"]
 ```
 
 判定只看两个量：**至少成功写过一次** 且 **最终长度不超过 target**。因此「模型把档案改写短了但丢了事实」
 不会被拦（没有事实保真校验）；反过来「模型只写了一部分、长度已达标」会被当成功保留。
-与总结循环的差别：这里预算耗尽 / 超时**不写失败退避**（不算异常），由外层按「未达标」统一收口，
+与总结循环的差别：这里模型超时**不写失败退避**（不算异常），由外层按「未达标」统一收口，
 所以不会重复记两次失败。
 自动路径的 target 恒为 `min(max_total_chars, 10000)`（上限 15000 时压到 10000，留出余量），手动路径是面板传入并经 `normalize_manual_target` 校验的值。
 </details>
@@ -545,7 +542,7 @@ flowchart TD
 * **清账会顺带清掉失败计数**：`_commit_success` 写回的字典只有 `count` / `messages`（`:762`），
   所以一次成功就把 `failures` / `retry_after` 抹掉 —— 这是冷却复位的实现方式，不是 bug；
   但也意味着「连续失败 3 次后成功一次」无法从计数器行看出历史。
-* **预算耗尽/超时都优先「部分成功清账」**：只要成功写过一次就清账、不重试；只有一次都没写进才退避。
+* **模型调用超时优先「部分成功清账」**：只要成功写过一次就清账、不重试；只有一次都没写进才退避。
   代价是「档案只更新了一半」完全静默，只有一条 WARNING（`:377`）。
 * **工具失败是子串匹配**：`_is_tool_failure` 用 `未知工具` / `工具执行失败` / `Tool error` 三个标记
   在**返回值文本**里搜索（`:2122-2125`）。工具正常返回的正文一旦包含这些词就会被计成失败，

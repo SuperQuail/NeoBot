@@ -419,6 +419,34 @@ def test_wrapper_max_tokens_is_none_when_route_has_no_budget():
     assert provider.max_tokens is None
 
 
+def test_wrapper_proxies_effective_timeout():
+    """包装器要如实上报当前路由的请求超时：档案自动总结按它推导单次调用超时。
+
+    不代理时 getattr(provider, "timeout") 拿到 None，总结会退回 60 秒常量；
+    开启 max 推理的模型第二轮会被稳定掐断（model_call_timeout）。
+    """
+    primary = TextProvider()
+    primary.timeout = 120.0
+    fallback = TextProvider()
+    fallback.timeout = 45.0
+
+    healthy = NativeVisionFallbackProvider(primary, fallback, logger=Mock())
+    assert healthy.timeout == 120.0
+
+    degraded = NativeVisionFallbackProvider(
+        primary, fallback, logger=Mock(),
+        startup_reason="启动期不可用", strip_images=False,
+    )
+    assert degraded.timeout == 45.0
+
+    # 底层不暴露超时 / 值不是数字时返回 None，让调用方自己回落常量
+    bare = NativeVisionFallbackProvider(TextProvider(), TextProvider(), logger=Mock())
+    assert bare.timeout is None
+    bad = TextProvider()
+    bad.timeout = "oops"
+    assert NativeVisionFallbackProvider(bad, TextProvider(), logger=Mock()).timeout is None
+
+
 async def test_unrelated_array_schema_error_does_not_degrade():
     primary = with_transport(OpenAIProvider, lambda request: httpx.Response(400, text="Invalid type for tools: expected a string, but got an array instead"))
     fallback = TextProvider()

@@ -75,6 +75,23 @@ class NativeVisionFallbackProvider:
         return getattr(self._fallback if self._degradation else self._primary, "model", "")
 
     @property
+    def timeout(self) -> float | None:
+        """当前生效路由的请求超时（秒）。
+
+        调用方（档案自动总结）按 ``provider.timeout`` 推导单次模型调用的超时上限；
+        包装器不代理这个属性时会退回 60 秒常量，开启 max 推理的模型第二轮会被稳定
+        掐断（model_call_timeout）。和 ``model`` / ``max_tokens`` 同一条原则：包装器
+        必须如实反映真正发请求的那个 provider。
+        """
+        active = self._fallback if self._degradation else self._primary
+        value = getattr(active, "timeout", None)
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        return None
+
+    @property
     def reasoning_replay_policy(self) -> str:
         """当前生效路由的「思考回放能力」（与 ``model`` / ``max_tokens`` 同一条原则：
         包装器必须如实反映真正发请求的那个 provider，否则回放方会按错误的规则拼请求体）。"""

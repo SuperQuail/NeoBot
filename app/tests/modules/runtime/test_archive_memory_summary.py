@@ -18,6 +18,7 @@ from neobot_contracts.ports.logging import NullLogger
 
 from neobot_app.runtime.archive_memory_summary import (
     DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS,
+    MAX_CONCURRENT_SUMMARY_CALLS,
     MAX_STORED_MESSAGE_CHARS,
     MAX_TOOL_FAILURES,
     MAX_TOOL_RESULT_CHARS,
@@ -449,6 +450,52 @@ async def test_flush_all_skips_counters_without_pending_messages():
 
     assert len(provider.calls) == 0
     assert json.loads(archive.raw("memory_counter", "group:222")["value"])["count"] == 3
+
+
+@pytest.mark.asyncio
+async def test_flush_all_bounds_concurrent_summary_model_calls():
+    """关闭冲刷同时唤起所有会话时，模型调用并发必须有上限。
+
+    没有并发闸门时 50 个总结会同时打向只有 10 条连接的 provider 连接池，
+    排队时间被算进 wait_for 超时预算，第二轮调用会稳定超时（model_call_timeout）。
+    """
+
+    class _SlowProvider:
+        def __init__(self) -> None:
+            self.active = 0
+            self.peak = 0
+
+        async def chat(self, messages, tools=None):
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            try:
+                await asyncio.sleep(0.02)
+            finally:
+                self.active -= 1
+            return {"role": "assistant", "content": "ok", "tool_calls": None}
+
+        async def close(self) -> None:
+            pass
+
+    archive = _FakeArchive()
+    provider = _SlowProvider()
+    service = _make_service(archive=archive, provider=provider, group_interval=50)
+    total = MAX_CONCURRENT_SUMMARY_CALLS * 3
+    for index in range(total):
+        await archive.set(
+            "memory_counter",
+            f"group:{index}",
+            json.dumps({"count": 1, "messages": [{"text": f"m{index}"}]}),
+            ["auto_summary_counter"],
+        )
+
+    await service.flush_all(timeout=10.0)
+
+    assert provider.peak <= MAX_CONCURRENT_SUMMARY_CALLS
+    assert provider.peak >= 2, "仍应并发执行，不能退化成完全串行"
+    for index in range(total):
+        state = json.loads(archive.raw("memory_counter", f"group:{index}")["value"])
+        assert state["count"] == 0
 
 
 @pytest.mark.asyncio
@@ -939,30 +986,6 @@ async def test_summary_concurrency_guard_skips_overlapping_runs():
     assert state["count"] == 1
 
 
-@pytest.mark.asyncio
-async def test_summary_stops_at_total_time_budget():
-    """工具循环必须在总时长预算内收口，不能无限轮次耗尽 token。"""
-    archive = _FakeArchive()
-    provider = _ToolCallProvider()
-    service = _make_service_with_loop_config(
-        archive=archive,
-        provider=provider,
-        executor=AsyncMock(return_value='{"ok": true}'),
-        group_interval=1,
-        max_tool_rounds=20,
-    )
-    service._summary_budget_seconds = 0.05
-
-    await service.record_message(
-        conversation_kind="group", conversation_id="992", message_text="一"
-    )
-
-    assert len(provider.calls) < 20
-    state = json.loads(archive.raw("memory_counter", "group:992")["value"])
-    assert state["count"] == 1
-    assert state["retry_after"] > epoch_seconds()
-
-
 # ── 工具返回与上下文体积极限 ─────────────────────────────────────
 
 
@@ -1059,9 +1082,14 @@ async def test_timed_out_model_call_is_logged_with_request_size():
 
     archive = _FakeArchive()
     logger = Mock(spec=NullLogger)
-    service = _make_service(archive=archive, provider=_HangingProvider(), group_interval=1)
+    service = _make_service_with_loop_config(
+        archive=archive,
+        provider=_HangingProvider(),
+        executor=AsyncMock(),
+        group_interval=1,
+        model_call_timeout_seconds=2.0,
+    )
     service._logger = logger
-    service._summary_budget_seconds = 2.0
 
     await service.record_message(
         conversation_kind="group", conversation_id="994", message_text="一"
@@ -1215,16 +1243,16 @@ async def test_call_timeout_follows_provider_timeout_by_default():
     超时后整批消息重试，每次都要重发完整上下文：既慢又费 token。
     """
     service = _make_service(provider=_TimedOutProvider(timeout=120.0))
-    assert service._next_call_timeout(600.0) == 120.0 + PROVIDER_TIMEOUT_MARGIN_SECONDS
+    assert service._next_call_timeout() == 120.0 + PROVIDER_TIMEOUT_MARGIN_SECONDS
 
     # provider 不暴露 timeout 时回落到常量，而不是干脆放弃超时保护
     fallback = _make_service(provider=_TimedOutProvider(timeout=None))
-    assert fallback._next_call_timeout(600.0) == DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS
+    assert fallback._next_call_timeout() == DEFAULT_SUMMARY_CALL_TIMEOUT_SECONDS
 
 
 @pytest.mark.asyncio
-async def test_call_timeout_prefers_explicit_config_and_respects_budget():
-    """显式配置优先于 provider 超时，但任何情况下都不得超过剩余预算。"""
+async def test_call_timeout_prefers_explicit_config():
+    """显式配置优先于 provider 超时；没有总时长预算可截断它。"""
     service = _make_service_with_loop_config(
         archive=_FakeArchive(),
         provider=_TimedOutProvider(timeout=120.0),
@@ -1232,8 +1260,7 @@ async def test_call_timeout_prefers_explicit_config_and_respects_budget():
         group_interval=1,
         model_call_timeout_seconds=45.0,
     )
-    assert service._next_call_timeout(600.0) == 45.0
-    assert service._next_call_timeout(4.0) == 4.0, "不得超过单次总结的总时长预算"
+    assert service._next_call_timeout() == 45.0
 
 
 @pytest.mark.asyncio
@@ -1272,10 +1299,12 @@ async def test_timeout_after_tool_success_commits_instead_of_retrying():
     provider = _OneCallThenHangProvider()
     logger = Mock(spec=NullLogger)
     service = _make_service_with_loop_config(
-        archive=archive, provider=provider, executor=AsyncMock(return_value="已写入档案")
+        archive=archive,
+        provider=provider,
+        executor=AsyncMock(return_value="已写入档案"),
+        model_call_timeout_seconds=2.0,
     )
     service._logger = logger
-    service._summary_budget_seconds = 2.0
 
     await service.record_message(
         conversation_kind="group", conversation_id="1500", message_text="一"
@@ -1303,59 +1332,6 @@ async def test_timeout_after_tool_success_commits_instead_of_retrying():
 
 
 @pytest.mark.asyncio
-async def test_budget_exhausted_after_tool_success_commits_instead_of_retrying():
-    """预算耗尽时同理：已经写过内容就清账，不能因为"没时间了"把已写入的事实再跑一遍。"""
-
-    class _ToolCallProvider:
-        def __init__(self) -> None:
-            self.calls = 0
-
-        async def chat(self, messages, tools=None):
-            self.calls += 1
-            # 第一轮先花掉绝大部分预算并成功写入，第二轮开头即判定预算耗尽
-            await asyncio.sleep(1.2)
-            return {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": f"call-{self.calls}",
-                        "type": "function",
-                        "function": {"name": "archive_crud__save_archive", "arguments": "{}"},
-                    }
-                ],
-            }
-
-        async def close(self) -> None:
-            pass
-
-    archive = _FakeArchive()
-    provider = _ToolCallProvider()
-    logger = Mock(spec=NullLogger)
-    service = _make_service_with_loop_config(
-        archive=archive, provider=provider, executor=AsyncMock(return_value="已写入档案")
-    )
-    service._logger = logger
-    service._summary_budget_seconds = 2.0
-
-    await service.record_message(
-        conversation_kind="group", conversation_id="1502", message_text="一"
-    )
-
-    assert provider.calls == 1, "预算耗尽后不应再发起第二轮调用"
-    state = json.loads(archive.raw("memory_counter", "group:1502")["value"])
-    assert state["count"] == 0
-    assert "retry_after" not in state
-    partial_kwargs = next(
-        call.kwargs
-        for call in logger.warning.call_args_list
-        if call.args and call.args[0] == "档案自动总结在写入部分内容后中止，按部分成功清账不再重试"
-    )
-    assert partial_kwargs["reason"] == "budget_exhausted"
-    assert partial_kwargs["round"] == 2
-
-
-@pytest.mark.asyncio
 async def test_timeout_without_any_tool_success_still_defers():
     """一次工具都没成功 = 什么都没写进去，必须保留计数器进入冷却重试。"""
 
@@ -1370,10 +1346,12 @@ async def test_timeout_without_any_tool_success_still_defers():
     archive = _FakeArchive()
     logger = Mock(spec=NullLogger)
     service = _make_service_with_loop_config(
-        archive=archive, provider=_HangingProvider(), executor=AsyncMock()
+        archive=archive,
+        provider=_HangingProvider(),
+        executor=AsyncMock(),
+        model_call_timeout_seconds=2.0,
     )
     service._logger = logger
-    service._summary_budget_seconds = 2.0
 
     await service.record_message(
         conversation_kind="group", conversation_id="1501", message_text="一"

@@ -888,6 +888,7 @@ _RETIRED_KEYS_V118: dict[tuple[str, ...], tuple[str, ...]] = {
     ("agent", "creator", "emoji"): ("page_size",),
     ("agent", "creator", "gallery"): ("page_size",),
     ("agent", "vision_detect"): ("default_conf", "default_iou", "imgsz"),
+    ("agent", "memory", "trigger"): ("max_summary_seconds",),
     ("agent", "memory", "archive"): ("auto_compact_chars",),
     ("agent", "memory", "favorability"): ("min_value", "max_value"),
     ("agent_model",): ("creator", "memory", "chat_interaction", "willingness", "scheduled_task"),
