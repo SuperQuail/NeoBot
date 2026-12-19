@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a6",
-  "created_at": "2026-12-18T00:37:45.35863612Z",
+  "version": "3.0.0-a7",
+  "created_at": "2026-12-19T12:04:18.30931272Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:d46703b1ed4c31b92a3bbacf08dfb0c71d1ff5a26c53eec4889e66fbdf706b7b",
+  "fingerprint": "sha256:d562c1e190ce66578972a7bd3cad0425c6d4477ebabfd65ee649c02482e91cf3",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-18T00:37:45.358636958Z"
+    "at": "2026-12-19T12:04:18.30931307Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a5",
-      "next": "3.0.0-a6",
+      "current": "3.0.0-a6",
+      "next": "3.0.0-a7",
       "bump": "major",
-      "tag": "v3.0.0a6",
+      "tag": "v3.0.0a7",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a6",
-      "tag": "v3.0.0a6",
-      "previous_tag": "v3.0.0a5",
+      "version": "3.0.0-a7",
+      "tag": "v3.0.0a7",
+      "previous_tag": "v3.0.0a6",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -246,6 +246,21 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/session-400-recovery.md",
+      "type": "fix",
+      "scope": "cache",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "修复 agent 会话历史被上游判 `400 invalid_request` 后无法自愈的问题：\n\n- `known_prefix_length` 匹配中断后按尾部锚点重新对齐：非工具消息渲染差异不再把水位线截在窗口中间，同时要求重新对齐能消化会话尾部，避免新管线独立窗口把真正的新消息误判成已见；\n- 上游返回 400（`invalid_request` / `Duplicate call_id`）时自动清掉该 Agno 会话并重置水位线，下一轮从干净上下文恢复，不再带着脏历史重复失败并继续写长历史。",
+      "commit": "8e23f36e3ff296de54bdc76ac335e5191f83d95e",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/8e23f36e3ff296de54bdc76ac335e5191f83d95e",
+      "pull_number": 405,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/405",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/tool-history-hygiene.md",
       "type": "fix",
       "scope": "chat",
@@ -288,6 +303,7 @@
     ".changes/magpie-memory.md",
     ".changes/magpie-remote-proxy.md",
     ".changes/schema-backup.md",
+    ".changes/tool-history-hygiene.md",
     ".changes/user-context-sync.md"
   ],
   "qegg": {
