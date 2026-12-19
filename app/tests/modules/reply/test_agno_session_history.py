@@ -622,6 +622,25 @@ def test_known_prefix_length_rejects_resync_that_does_not_reach_known_tail():
     assert [m["content"] for m in window[1:3]] == ["跨轮新提醒", "固定提醒"]
 
 
+def test_known_prefix_length_rejects_resync_across_a_new_message_between_repeated_blocks():
+    """重复样板块之间夹了真正的新消息：不能在重复块上重新对齐把新消息吞掉。"""
+    known = [
+        dict_signature({"role": "user", "content": "a"}),
+        dict_signature({"role": "user", "content": "b"}),
+        dict_signature({"role": "user", "content": "b"}),
+    ]
+    window = [
+        {"role": "user", "content": "a"},
+        {"role": "user", "content": "b"},
+        {"role": "user", "content": "NEW"},  # 真正的新消息（例如本轮提醒）
+        {"role": "user", "content": "b"},  # 重复样板块，恰好撞上 known 尾部
+    ]
+
+    # 窗口跳过了 1 条（NEW），known 跳过了 0 条 → 不是同一条消息的渲染差异，退回严格判据
+    assert known_prefix_length(window, known) == 2
+    assert [m["content"] for m in window[2:]] == ["NEW", "b"]
+
+
 def test_invalid_request_error_detection():
     import httpx
 

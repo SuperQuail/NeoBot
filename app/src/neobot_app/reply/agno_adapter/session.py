@@ -197,8 +197,15 @@ def known_prefix_length(
     但「继续往后匹配」不能无条件接受：新管线重建时窗口是**独立的新消息列表**（历史
     由 Agno 回放），里面可能恰好含与会话前文相同的样板块（时间块 / 固定提醒），
     盲目重新对齐会把真正的新消息（例如上一轮提醒）误判成已见而漏发。因此重新对齐
-    只有把 ``known`` 的尾部也全部消化掉（``pointer == len(known)``）时才成立 ——
-    那才说明窗口是同一时间线的延续；否则退回严格判据。
+    还要同时满足两个条件：
+
+    * 两段匹配之间的**跳过条数相等**（窗口里失配的条数 == known 里被越过的条数）——
+      这只在「同一批消息、只是渲染形态不同」时成立；夹了一条全新消息再对齐到重复块
+      会被拒绝；
+    * 并且把 ``known`` 的尾部也全部消化掉（``pointer == len(known)``）—— 那才说明
+      窗口是同一时间线的延续。
+
+    任一条件不满足就退回严格判据。
     """
     if not window or not known:
         return 0
@@ -208,23 +215,36 @@ def known_prefix_length(
     matched_through = 0
     started = False
     had_mismatch = False
+    aligned = True
+    prev_position: int | None = None
+    prev_index: int | None = None
     for position, message in enumerate(window):
         signature = dict_signature(message)
-        found = False
+        found_index: int | None = None
         for index in range(pointer, len(known)):
             if known[index] == signature:
-                pointer = index + 1
-                matched_through = position + 1
-                found = True
+                found_index = index
                 break
-        if found:
-            started = True
-        elif started:
-            had_mismatch = True
+        if found_index is None:
+            if started:
+                had_mismatch = True
+            continue
+        if prev_position is not None and prev_index is not None:
+            skipped_window = position - prev_position - 1
+            skipped_known = found_index - (prev_index + 1)
+            if skipped_window != skipped_known:
+                # 跳过的条数对不上：不是渲染差异，后面还有真正的新消息/重复样板块。
+                aligned = False
+                break
+        pointer = found_index + 1
+        matched_through = position + 1
+        prev_position = position
+        prev_index = found_index
+        started = True
 
     if not had_mismatch:
         return strict
-    if pointer == len(known) and matched_through > strict:
+    if aligned and pointer == len(known) and matched_through > strict:
         return matched_through
     return strict
 
