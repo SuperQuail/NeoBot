@@ -151,26 +151,10 @@ def agno_signature(message: Any) -> tuple[str, str, tuple[str, ...], str]:
     )
 
 
-def known_prefix_length(
+def _strict_prefix_length(
     window: Sequence[Mapping[str, Any]], known: Sequence[tuple[str, str, tuple[str, ...], str]]
 ) -> int:
-    """窗口里有多少条消息 Agno 会话已经见过（按顺序做子序列匹配）。
-
-    返回值是**窗口坐标**：最后一个命中的窗口消息的位置 + 1（即窗口里视为「已见」的
-    条数，调用方直接拿它当 ``sent_through = skip + 返回值`` 切增量）。注意不能返回
-    会话里的位置：会话与窗口中间可能隔着尾部上下文块、工具回执等窗口里没有的消息，
-    也可能因为裁剪少了头部消息，两套坐标并不一致。
-
-    **头部未命中要容忍**：会话被 trim 过（见 :meth:`AgnoSessionStore.trim_history`）之后，
-    窗口头部会残留几条已经不在会话里的老消息。此时如果照旧「找不到就停」，就会返回 0 →
-    整段窗口重发一次并写进会话，前缀缓存全灭。所以从头扫描时，还没匹配到任何一条的
-    「未命中」直接跳过（continue），只把它当作被裁掉的老消息。
-
-    一旦匹配到过至少一条，再遇到未命中就 ``break``（保持「新消息之后视作全新」的原语义）：
-    匹配顺序前进，既不会因为消息重复而错配，也不会漏发。
-    """
-    if not window or not known:
-        return 0
+    """严格判据：头部未命中跳过，一旦匹配到过再未命中就停。"""
     pointer = 0
     matched_through = 0
     started = False
@@ -188,6 +172,61 @@ def known_prefix_length(
             # 头部残留的「已被裁剪掉的老消息」：跳过，继续往后匹配。
             continue
     return matched_through
+
+
+def known_prefix_length(
+    window: Sequence[Mapping[str, Any]], known: Sequence[tuple[str, str, tuple[str, ...], str]]
+) -> int:
+    """窗口里有多少条消息 Agno 会话已经见过（按顺序做子序列匹配）。
+
+    返回值是**窗口坐标**：最后一个命中的窗口消息的位置 + 1（即窗口里视为「已见」的
+    条数，调用方直接拿它当 ``sent_through = skip + 返回值`` 切增量）。注意不能返回
+    会话里的位置：会话与窗口中间可能隔着尾部上下文块、工具回执等窗口里没有的消息，
+    也可能因为裁剪少了头部消息，两套坐标并不一致。
+
+    **头部未命中要容忍**：会话被 trim 过（见 :meth:`AgnoSessionStore.trim_history`）之后，
+    窗口头部会残留几条已经不在会话里的老消息。此时如果照旧「找不到就停」，就会返回 0 →
+    整段窗口重发一次并写进会话，前缀缓存全灭。所以从头扫描时，还没匹配到任何一条的
+    「未命中」直接跳过（continue），只把它当作被裁掉的老消息。
+
+    **匹配中断后的重新对齐（尾部锚定）**：同一个消息在会话与窗口里可能是两种渲染形态
+    （非工具消息的正文也可能被压缩改写），指纹对不上但后面的消息仍然在会话里。老实现
+    一遇到未命中就停，水位线落在窗口中间 → ``_turn_delta`` 把已经入库的后半段当增量
+    重发 → 同一个 ``tool_call_id`` 重复 → 严格上游 400，而且失败还会继续写脏。
+
+    但「继续往后匹配」不能无条件接受：新管线重建时窗口是**独立的新消息列表**（历史
+    由 Agno 回放），里面可能恰好含与会话前文相同的样板块（时间块 / 固定提醒），
+    盲目重新对齐会把真正的新消息（例如上一轮提醒）误判成已见而漏发。因此重新对齐
+    只有把 ``known`` 的尾部也全部消化掉（``pointer == len(known)``）时才成立 ——
+    那才说明窗口是同一时间线的延续；否则退回严格判据。
+    """
+    if not window or not known:
+        return 0
+    strict = _strict_prefix_length(window, known)
+
+    pointer = 0
+    matched_through = 0
+    started = False
+    had_mismatch = False
+    for position, message in enumerate(window):
+        signature = dict_signature(message)
+        found = False
+        for index in range(pointer, len(known)):
+            if known[index] == signature:
+                pointer = index + 1
+                matched_through = position + 1
+                found = True
+                break
+        if found:
+            started = True
+        elif started:
+            had_mismatch = True
+
+    if not had_mismatch:
+        return strict
+    if pointer == len(known) and matched_through > strict:
+        return matched_through
+    return strict
 
 
 class AgnoSessionStore:
