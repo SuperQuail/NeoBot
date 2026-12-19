@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a7",
-  "created_at": "2026-12-19T12:04:18.30931272Z",
+  "version": "3.0.0-a8",
+  "created_at": "2026-12-19T13:32:11.49025193Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:d562c1e190ce66578972a7bd3cad0425c6d4477ebabfd65ee649c02482e91cf3",
+  "fingerprint": "sha256:9e63e4a9fb1f144cdbeab2f692ddbc7a3e50e7f9120843629beee76bfdb09fdc",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-19T12:04:18.30931307Z"
+    "at": "2026-12-19T13:32:11.490252736Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a6",
-      "next": "3.0.0-a7",
+      "current": "3.0.0-a7",
+      "next": "3.0.0-a8",
       "bump": "major",
-      "tag": "v3.0.0a7",
+      "tag": "v3.0.0a8",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a7",
-      "tag": "v3.0.0a7",
-      "previous_tag": "v3.0.0a6",
+      "version": "3.0.0-a8",
+      "tag": "v3.0.0a8",
+      "previous_tag": "v3.0.0a7",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -134,6 +134,22 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/a36d88bb4ac287c90861f9e550efb61b46ab7ab8",
       "pull_number": 388,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/388",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/archive-shutdown-timeout.md",
+      "type": "fix",
+      "scope": "memory",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app",
+        "python@neobot-chat"
+      ],
+      "body": "修复关闭 Bot 时档案自动总结稳定报 `model_call_timeout`：\n\n- 关闭收尾 `flush_all` 会把所有未达阈值的会话同时唤起，总结模型调用缺少并发上限，超过 provider 连接池（10 条）的排队会拖垮后续调用；新增进程内并发闸门（8）；\n- 取消 `agent.memory.trigger.max_summary_seconds` 配置项与总时长预算：总结/压缩的手写工具循环只吃模型自身的请求超时（或显式 `model_call_timeout_seconds`），不再因剩余预算在正常推理中被 `wait_for` 腰斩；旧配置项由迁移清理；\n- `NativeVisionFallbackProvider` 补齐当前生效路由的 `timeout` 代理，回退到主模型时总结不再退回 60 秒固定超时被推理中的模型掐断。",
+      "commit": "c0fe43607ba32575986a62f1804a27ea2d3c3385",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/c0fe43607ba32575986a62f1804a27ea2d3c3385",
+      "pull_number": 408,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/408",
       "author": "Tang-Tian-dev"
     },
     {
@@ -303,6 +319,7 @@
     ".changes/magpie-memory.md",
     ".changes/magpie-remote-proxy.md",
     ".changes/schema-backup.md",
+    ".changes/session-400-recovery.md",
     ".changes/tool-history-hygiene.md",
     ".changes/user-context-sync.md"
   ],
