@@ -570,3 +570,93 @@ async def test_known_prefix_after_trim_skips_the_deleted_head(store):
     assert matched != 0
     # 水位线之后的窗口切片里只剩真正的新消息：没有把老消息又发一遍，也不会漏发/重发保留部分
     assert [m["content"] for m in window[matched:]] == ["全新的消息"]
+
+
+# ── 匹配中断后的尾部锚定重新对齐 ────────────────────────────────────
+
+
+def test_known_prefix_length_resyncs_when_known_tail_is_consumed():
+    """非 tool 消息渲染不一致时：后面的消息能重新对齐并吃到 known 尾部，水位线必须推进。"""
+    known = [
+        dict_signature({"role": "user", "content": "问题"}),
+        dict_signature({"role": "assistant", "content": "旧渲染的回答"}),
+        dict_signature({"role": "user", "content": "补充说明"}),
+        dict_signature({"role": "assistant", "content": "最终回答"}),
+    ]
+    window = [
+        {"role": "user", "content": "问题"},
+        {"role": "assistant", "content": "压缩改写后的回答"},  # 指纹对不上
+        {"role": "user", "content": "补充说明"},
+        {"role": "assistant", "content": "最终回答"},
+        {"role": "user", "content": "新的问题"},
+    ]
+
+    assert known_prefix_length(window, known) == 4
+    assert [m["content"] for m in window[4:]] == ["新的问题"]
+
+
+def test_known_prefix_length_rejects_resync_that_does_not_reach_known_tail():
+    """新管线的独立窗口含相同样板块时不能盲目重新对齐（否则会吞掉真正的新消息）。
+
+    窗口是一份全新的消息列表（历史由 Agno 回放），里面恰好复用了会话前文的固定提醒块；
+    真正的新消息夹在中间。此时 known 尾部（旧激活的 assistant 输出）在窗口里找不到，
+    说明这不是同一条时间线的延续 → 退回严格判据，新消息必须留在增量里。
+    """
+    known = [
+        dict_signature({"role": "user", "content": "历史消息"}),
+        dict_signature({"role": "user", "content": "固定提醒"}),
+        dict_signature({"role": "user", "content": "时间块"}),
+        dict_signature({"role": "assistant", "content": "上一轮回答"}),
+        dict_signature({"role": "user", "content": "上一轮时间块"}),
+        dict_signature({"role": "assistant", "content": "再上一轮回答"}),
+    ]
+    window = [
+        {"role": "user", "content": "历史消息"},
+        {"role": "user", "content": "跨轮新提醒"},  # 真正的新消息
+        {"role": "user", "content": "固定提醒"},  # 与 known 前文相同的样板块
+        {"role": "user", "content": "时间块"},
+    ]
+
+    # known 尾部没有在窗口里被消化 → 只认头部那一条，新提醒不能被吞掉
+    assert known_prefix_length(window, known) == 1
+    assert [m["content"] for m in window[1:3]] == ["跨轮新提醒", "固定提醒"]
+
+
+def test_known_prefix_length_rejects_resync_across_a_new_message_between_repeated_blocks():
+    """重复样板块之间夹了真正的新消息：不能在重复块上重新对齐把新消息吞掉。"""
+    known = [
+        dict_signature({"role": "user", "content": "a"}),
+        dict_signature({"role": "user", "content": "b"}),
+        dict_signature({"role": "user", "content": "b"}),
+    ]
+    window = [
+        {"role": "user", "content": "a"},
+        {"role": "user", "content": "b"},
+        {"role": "user", "content": "NEW"},  # 真正的新消息（例如本轮提醒）
+        {"role": "user", "content": "b"},  # 重复样板块，恰好撞上 known 尾部
+    ]
+
+    # 窗口跳过了 1 条（NEW），known 跳过了 0 条 → 不是同一条消息的渲染差异，退回严格判据
+    assert known_prefix_length(window, known) == 2
+    assert [m["content"] for m in window[2:]] == ["NEW", "b"]
+
+
+def test_invalid_request_error_detection():
+    import httpx
+
+    from neobot_app.reply.orchestrator_parts.agent_agno_turn import _is_invalid_request_error
+    from neobot_chat.schema.exceptions import ProviderError
+
+    request = httpx.Request("POST", "http://127.0.0.1:9983/v1/chat/completions")
+    bad_request = httpx.Response(400, request=request, text="孜然中转站: Invalid request.")
+    exc_400 = httpx.HTTPStatusError("400 Bad Request", request=request, response=bad_request)
+    assert _is_invalid_request_error(exc_400)
+    # ProviderError 包装过的 400 也要认出来
+    wrapped = ProviderError("调用失败: invalid_request", original=exc_400)
+    assert _is_invalid_request_error(wrapped)
+
+    assert not _is_invalid_request_error(RuntimeError("boom"))
+    server_error = httpx.HTTPStatusError(
+        "502 Bad Gateway", request=request, response=httpx.Response(502, request=request)
+    )
+    assert not _is_invalid_request_error(server_error)

@@ -75,6 +75,34 @@ def _turn_delta(
 
 #: magpie 本地网关的判据统一由 :mod:`neobot_app.magpie.entry` 提供；
 #: 命中即表示「计费与缓存都归网关」，NeoBot 不再自己记账。
+def _is_invalid_request_error(exc: BaseException) -> bool:
+    """上游 400 invalid_request / Duplicate call_id：请求体结构非法。
+
+    这类失败通常意味着会话历史里已有重复的 ``tool_call_id``（或孤儿 tool 回执），
+    换一个宽容的上游或许能过，但下一次还会再犯；把它识别出来是为了自动重置该会话。
+    """
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        response = getattr(current, "response", None)
+        status = getattr(response, "status_code", None) or getattr(current, "status_code", None)
+        if status == 400:
+            return True
+        text = str(current).casefold()
+        if ("400" in text or "invalid_request" in text) and any(
+            marker in text
+            for marker in ("invalid request", "invalid_request", "bad request", "duplicate")
+        ):
+            return True
+        current = (
+            getattr(current, "original", None)
+            or getattr(current, "__cause__", None)
+            or getattr(current, "__context__", None)
+        )
+    return False
+
+
 def is_magpie_provider(provider: Any) -> bool:
     """provider（含原生视觉回退包装层）是否指向 Magpie 本地网关。"""
     from neobot_app.magpie.entry import is_magpie_provider as _entry_is_magpie_provider
@@ -250,6 +278,29 @@ class AgentAgnoTurnMixin:
                 timeout_seconds=self._get_model_response_timeout_seconds(event),
             )
             return "silenced", native_vision_active, [], {}
+        except Exception as exc:
+            # 上游判 400 invalid_request：会话历史大概率已经脏了（重复 tool_call_id /
+            # 孤儿 tool 回执）。不清理的话下一轮还会带着同一份脏历史重跑，失败还会
+            # 继续把历史写长，自我强化。这里清掉该会话并重置水位线，下一轮从干净
+            # 上下文重建；当前这次异常照常上抛，由外层按失败收尾。
+            if store.enabled and _is_invalid_request_error(exc):
+                cleared = False
+                try:
+                    cleared = await store.clear_session(session_id)
+                except Exception:  # noqa: BLE001 - 清理失败不遮蔽原始异常
+                    cleared = False
+                setattr(state, _SENT_THROUGH_ATTR, None)
+                self._logger.warning(
+                    "上游判定请求体非法，已重置会话历史以便下一轮恢复",
+                    event="agent.session.invalid_request_reset",
+                    event_id=event.event_id,
+                    queue_key=queue_key,
+                    session_id=session_id,
+                    cleared=cleared,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            raise
         reset_silent_deadline()
 
         # ── 调试 / 计费：与内建循环写入同一批记录 ──
