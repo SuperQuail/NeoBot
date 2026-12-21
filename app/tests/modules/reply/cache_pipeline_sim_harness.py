@@ -8,23 +8,26 @@
 把仓库**真实**的回复管线跑起来——提示词装配 → Agno session 历史回放 → provider 请求——
 逐轮记录真正发给模型的请求（工具定义 + system + 消息序列），对相邻两次请求算最长公共前缀
 （LCP）：``hit_i = LCP / len(prompt_i)``。序列化顺序与真实请求一致（工具表在最前），
-所以工具表一变，后面的 system 与全部历史都要重算——这正是「工具表变化的代价」要量化的东西。
+所以工具表一变，后面的 system 与全部历史都要重算。
 
-一条旁证（已修复，见 fix(29)）
-------------------------------
-重建点上，队列渲染出来的自身发言历史（tool 结果文本是「你通过 send_reply（群 X）发送了：…」
-这样的注记）与 Agno 会话里存的那条工具结果（``{"ok": true, "sent_count": …, "parts": …}``）
-正文不同。修复前 ``known_prefix`` 会从第一条自身发言起失配 → 之后的窗口会被再发一次
-（不打断前缀缓存但请求逐轮变胖，10 个事件从 9.2K 涨到 41.6K 字符，还会把重复的
-tool_call_id 写进会话触发上游 400）；现在工具消息/带 tool_calls 的 assistant 按
-调用 id 对齐指纹，不再受正文渲染差异影响。
+脚本化假 provider
+-----------------
+同一个 provider 会承接三类调用（与真实部署一致）：
+
+* 主对话请求：按触发消息里的 ``TRIGGER::KIND::id`` 标记走逐步骤脚本，真实调用
+  发送 / 技能加载 / 模拟技能工具 / wait / 管理工具等；
+* 自动审查请求（system 是 tool reviewer）：返回模拟的 JSON 审查结论（放行）；
+* 压缩总结请求（system 是压缩指令）：返回模拟的历史摘要正文（每次内容都不同）。
+
+只有主对话请求计入前缀命中率（真实部署里辅助调用走不同的 Magpie caller 分组）。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Iterable, Sequence
+import re
+from typing import Any, Sequence
 
 from neobot_app.message.queue import MessageQueue
 from neobot_app.reply.orchestrator import ReplyOrchestrator
@@ -33,10 +36,10 @@ from .cache_pipeline_sim_support import (
     QUEUE_KEY,
     _group_message,
     _make_decision,
-    _make_orchestrator,
-    _make_queue,
     _speaker_id,
 )
+
+_TRIGGER_PATTERN = re.compile(r"TRIGGER::(CHAT|TOOLS|CANCEL)::(\d+)")
 
 
 # ── 观测：请求序列 → 前缀命中率 ────────────────────────────────────
@@ -116,42 +119,105 @@ def _tool_call(call_id: str, name: str, args: dict) -> dict:
     }
 
 
-def _last_assistant_replied(messages: Sequence[dict]) -> bool:
-    """模型最近一条 assistant 消息是不是「发言工具调用」（本轮已经发过言）。
-
-    只看**最后一条** assistant：会话里更早的发言属于之前的轮次，拿它当「本轮已回复」
-    会让模型从第二轮起再也不说话（真实的模型也只看自己刚做了什么）。
-    """
+def _last_tool_content(messages: Sequence[dict]) -> str:
     for message in reversed(messages):
-        if message.get("role") != "assistant":
-            continue
-        names = [
-            str(((call or {}).get("function") or {}).get("name") or "")
-            for call in (message.get("tool_calls") or [])
-        ]
-        return any(name in {"send_reply", "speak", "send_long_reply"} for name in names)
-    return False
+        if message.get("role") == "tool":
+            return str(message.get("content") or "")
+    return ""
 
 
-class _SimProvider:
-    """记录请求、按「本轮是否已发言」作答的假 provider。
-
-    - 本轮还没发言 → 调用 ``send_reply``（真实群聊里模型唯一合法的发言路径）；
-    - 本轮已发言 → 返回纯文本收束（不调用工具），外层循环随之结束本次事件；
-    - ``load_skills_at`` 指定的请求序号改为调用 ``skills__load_tools``（按需加载技能）。
-    """
+class _ScriptedProvider:
+    """记录请求并按脚本作答的假 provider（主对话 + 审查 + 压缩）。"""
 
     model = "sim-model"
     registered_key = ""
     max_tokens = 10000
 
-    def __init__(self, *, load_skills_at: Iterable[int] = ()) -> None:
-        self._load_skills_at = set(load_skills_at)
-        #: 每次 ``chat`` 的请求快照：{"prompt", "messages", "tools"}
+    def __init__(self, *, queue: MessageQueue | None = None) -> None:
+        self.queue = queue
+        #: 模型上下文窗口：默认极大（不触发阈值），用例可 ``arm_context_rewrite`` 临时压小
+        self.context_window = 1_000_000
+        #: 主对话请求快照：{"index", "prompt", "messages", "tools"}
         self.requests: list[dict[str, Any]] = []
+        #: 辅助模型调用（审查 / 压缩）记录
+        self.aux_calls: list[dict[str, Any]] = []
+        self.review_calls = 0
+        self.compact_calls = 0
+        self._steps: dict[str, int] = {}
+        self._armed_context_rewrite = False
+        self._wait_message_id = 900000
+        #: 让「历史滚动压缩」失败一段时间：淘汰条目未被总结覆盖，重建时会被补回渲染
+        #: （模拟真实部署里压缩超时/失败后队列继续堆积的窗口）
+        self.fail_history_compaction = False
+
+    # ── 用例控制 ──
+
+    def arm_context_rewrite(self) -> None:
+        """把上下文窗口临时压到下阈值附近：下一次模型调用前触发自动压缩链。"""
+        self.context_window = 900
+        self._armed_context_rewrite = True
+
+    @property
+    def prompts(self) -> list[str]:
+        return [request["prompt"] for request in self.requests]
+
+    def rounds(self) -> list[dict[str, Any]]:
+        return _lcp_report(self.prompts)
+
+    def tool_contents(self) -> list[str]:
+        """所有主对话请求里出现过的 tool 回执正文（用于断言模拟工具真的执行过）。"""
+        texts: list[str] = []
+        for request in self.requests:
+            for message in request["messages"]:
+                if message.get("role") == "tool":
+                    texts.append(str(message.get("content") or ""))
+        return texts
+
+    # ── 模型调用入口 ──
 
     async def chat(self, messages, tools=None):
         snapshot = list(messages)
+        system_text = str(snapshot[0].get("content") or "") if snapshot else ""
+
+        if system_text.startswith("你是 NEOBOT tool reviewer"):
+            self.review_calls += 1
+            self.aux_calls.append({"kind": "review", "messages": snapshot})
+            return {
+                "role": "assistant",
+                "content": json.dumps(
+                    {
+                        "decision": "allow",
+                        "reason": "模拟审查通过：没有明确风险",
+                        "risk": "high",
+                        "category": "other",
+                    },
+                    ensure_ascii=False,
+                ),
+            }
+
+        if system_text.startswith("You compact conversation history"):
+            self.compact_calls += 1
+            user_content = str(snapshot[-1].get("content") or "") if snapshot else ""
+            is_context_compaction = "Conversation to compact:" in user_content
+            if self.fail_history_compaction and not is_context_compaction:
+                self.aux_calls.append({"kind": "compact_failed", "messages": snapshot})
+                return {"role": "assistant", "content": ""}
+            self.aux_calls.append({"kind": "compact", "messages": snapshot})
+            if self._armed_context_rewrite:
+                # 只压一次：同一次自动压缩链里后续调用（如完整总结）继续正常应答
+                self.context_window = 1_000_000
+                self._armed_context_rewrite = False
+            number = self.compact_calls
+            return {
+                "role": "assistant",
+                "content": (
+                    "## Primary Request and Intent\n"
+                    f"- 模拟压缩摘要（第 {number} 版）：保留群聊、工具调用与前缀缓存要点。\n"
+                    "## Current Work\n"
+                    "- 正在仿真缓存命中率与自动压缩。"
+                ),
+            }
+
         index = len(self.requests)
         self.requests.append(
             {
@@ -161,45 +227,116 @@ class _SimProvider:
                 "tools": tools,
             }
         )
-        if index in self._load_skills_at:
-            return {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    _tool_call(
-                        f"sim-load-{index}", "skills__load_tools", {"skills": ["sim_deferred"]}
-                    )
-                ],
-            }
-        if _last_assistant_replied(snapshot):
-            return {"role": "assistant", "content": "（本轮已回复）"}
-        return {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [_tool_call(f"sim-reply-{index}", "send_reply", {"text": f"第{index}次回复"})],
-        }
+        return self._scripted_response(snapshot, index)
 
     async def close(self):
         pass
 
-    # ── 观测辅助 ──
-    @property
-    def prompts(self) -> list[str]:
-        return [request["prompt"] for request in self.requests]
+    # ── 脚本 ──
 
-    def rounds(self) -> list[dict[str, Any]]:
-        return _lcp_report(self.prompts)
+    @staticmethod
+    def _trigger(snapshot: Sequence[dict]) -> str:
+        for message in reversed(snapshot):
+            if message.get("role") != "user":
+                continue
+            match = _TRIGGER_PATTERN.search(str(message.get("content") or ""))
+            if match:
+                return f"{match.group(1)}:{match.group(2)}"
+        return "CHAT:0"
+
+    def _scripted_response(self, snapshot: list[dict], index: int) -> dict:
+        trigger = self._trigger(snapshot)
+        step = self._steps.get(trigger, 0)
+        self._steps[trigger] = step + 1
+        kind = trigger.split(":", 1)[0]
+
+        if kind == "CANCEL":
+            if step == 0:
+                return self._call(index, "cancel", {"reason": "仿真：这条不需要回复"})
+            return {"role": "assistant", "content": "（本轮已回复）"}
+
+        if kind == "TOOLS":
+            if step == 0:
+                return self._call(
+                    index,
+                    "skills__load_tools",
+                    {"skills": ["sim_deferred", "sim_search"]},
+                )
+            if step == 1:
+                return self._call(index, "sim_deferred__work", {"task": "整理群聊要点"})
+            if step == 2:
+                return self._call(index, "sim_search__query", {"query": "前缀缓存命中率"})
+            if step == 3:
+                asyncio.create_task(self._push_during_wait())
+                return self._call(index, "wait", {"seconds": 1})
+            if step == 4:
+                return self._call(index, "manage_willing_config", {"action": "get"})
+            if step == 5:
+                return self._call(index, "send_reply", {"text": "工具流程完成，结果已整理"})
+            if step == 6:
+                return self._call(
+                    index,
+                    "send_reply",
+                    {"segments": ["工具流程完成", "结果已经整理好"]},
+                )
+            return {"role": "assistant", "content": "（本轮已回复）"}
+
+        # 常规聊天：第一次 send_reply 会因 ai_reply_check 收到 review_required，
+        # 然后带 segments 复述确认（与真实模型收到的提示一致）。
+        if step == 0:
+            return self._call(index, "send_reply", {"text": f"收到群友消息（{trigger}）"})
+        if step == 1 and "review_required" in _last_tool_content(snapshot):
+            return self._call(
+                index,
+                "send_reply",
+                {"segments": [f"收到群友消息（{trigger}）"]},
+            )
+        if step == 1:
+            return {"role": "assistant", "content": "（本轮已回复）"}
+        return {"role": "assistant", "content": "（本轮已回复）"}
+
+    @staticmethod
+    def _call(index: int, name: str, args: dict) -> dict:
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [_tool_call(f"sim-{index}-{name}", name, args)],
+        }
+
+    async def _push_during_wait(self) -> None:
+        """wait 工具执行期间推一条新群消息进队列（真实等待期间别人发言）。"""
+        await asyncio.sleep(0.05)
+        if self.queue is None:
+            return
+        self._wait_message_id += 1
+        message_id = self._wait_message_id
+        self.queue.push(
+            QUEUE_KEY,
+            _group_message(
+                message_id,
+                f"等待期间新到达的消息 {message_id}",
+                user_id=_speaker_id(message_id),
+            ),
+            occurred_at=1_700_100_000 + message_id,
+        )
 
 
 # ── 驱动：一条事件 = 一条管线 ──────────────────────────────────────
 
 
-async def _run_event(orch: ReplyOrchestrator, queue: MessageQueue, message_id: int) -> None:
+async def _run_event(
+    orch: ReplyOrchestrator,
+    queue: MessageQueue,
+    message_id: int,
+    text: str | None = None,
+) -> None:
     """推一条群消息进队列并跑完一整次回复事件（一个事件 = 一条管线）。"""
     queue.push(
         QUEUE_KEY,
         _group_message(
-            message_id, f"msg#{message_id:04d}", user_id=_speaker_id(message_id)
+            message_id,
+            text if text is not None else f"msg#{message_id:04d}",
+            user_id=_speaker_id(message_id),
         ),
         occurred_at=1_700_000_000 + message_id,
     )
@@ -224,59 +361,18 @@ def _install_no_suspend(monkeypatch) -> None:
     monkeypatch.setattr(ReplyOrchestrator, "_suspend_group_chat", staticmethod(_no_suspend))
 
 
-async def _simulate(
-    monkeypatch,
-    *,
-    events: int,
-    warmup: int = 0,
-    provider: _SimProvider | None = None,
-    skill_manager: Any = None,
-    between_events=None,
-    history_cap: int | None = None,
-) -> tuple[_SimProvider, list[dict[str, Any]], dict[int, int], list[int]]:
-    """跑 N 个事件，返回 (provider, 每轮前缀比对, 裁剪记录, 每个事件的起始请求序号)。
+def _spy_trims(monkeypatch, provider: _ScriptedProvider) -> list[tuple[int, int]]:
+    """记录每次 ``trim_history`` 实际裁掉的条数（附带当时的请求序号）。"""
+    from neobot_app.reply.agno_adapter.session import AgnoSessionStore
 
-    ``warmup`` 条消息先压进队列（群里本来就在聊，Bot 只是被后来的一条消息触发）：
-    真实会话重建时队列窗口里已经有历史，请求的「底」不是空的。
-    """
-    if history_cap is not None:
-        monkeypatch.setenv("NEOBOT_AGNO_HISTORY_MESSAGES", str(history_cap))
-    _install_no_suspend(monkeypatch)
-    provider = provider or _SimProvider()
-    orch = _make_orchestrator(provider, skill_manager=skill_manager)
-    queue = _make_queue()
-    for index in range(warmup):
-        message_id = index + 1
-        queue.push(
-            QUEUE_KEY,
-            _group_message(
-                message_id, f"msg#{message_id:04d}", user_id=_speaker_id(message_id)
-            ),
-            occurred_at=1_700_000_000 + message_id,
-        )
+    trims: list[tuple[int, int]] = []
+    original = AgnoSessionStore.trim_history
 
-    trims: dict[int, int] = {}
-    if history_cap is not None:
-        from neobot_app.reply.agno_adapter.session import AgnoSessionStore
+    async def _spy(self, session_id, *, max_messages=None):
+        removed = await original(self, session_id, max_messages=max_messages)
+        if removed:
+            trims.append((len(provider.requests), removed))
+        return removed
 
-        original = AgnoSessionStore.trim_history
-
-        async def _spy(self, session_id, *, max_messages=None):
-            removed = await original(self, session_id, max_messages=max_messages)
-            if removed:
-                trims[len(provider.requests)] = removed
-            return removed
-
-        monkeypatch.setattr(AgnoSessionStore, "trim_history", _spy)
-
-    starts: list[int] = []
-    try:
-        for step in range(1, events + 1):
-            message_id = warmup + step
-            starts.append(len(provider.requests))
-            await _run_event(orch, queue, message_id)
-            if between_events is not None:
-                between_events(step, orch, queue)
-        return provider, provider.rounds(), trims, starts
-    finally:
-        await orch.shutdown()
+    monkeypatch.setattr(AgnoSessionStore, "trim_history", _spy)
+    return trims

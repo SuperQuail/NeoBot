@@ -722,11 +722,6 @@ class AgentPromptMixin(AgentHistoryMixin):
 
         # 1. 克隆消息队列
         queue_copy = queue.clone(queue_key)
-        # 编号映射只保留窗口内的消息：窗口外的消息已经不在聊天记录里了，裁掉可避免
-        # 长跑进程无限涨；``_next_number`` 不回退，窗口内消息的编号保持不变。
-        self._session_numbering().retain(
-            queue_key, window_message_ids(queue_copy, queue_key)
-        )
 
         # 1.5 历史总结（history compaction）：**重建点只读不压**。读出该会话当前
         #     生效的内存总结（压缩是上一次管线静默超时销毁时在后台压出来的），据此
@@ -738,6 +733,19 @@ class AgentPromptMixin(AgentHistoryMixin):
             event, queue, queue_key
         )
         render_queue = history_view if history_view is not None else queue_copy
+
+        # 1.6 编号映射只保留「本轮实际会渲染」的消息：窗口外的消息已经不在聊天
+        #     记录里了，裁掉可避免长跑进程无限涨；``_next_number`` 不回退，保留的
+        #     消息编号保持不变。
+        #     **必须按 render_queue 裁剪，而不是按 queue_copy**：历史压缩视图会把
+        #     「已淘汰但还没被总结覆盖」的条目（已不在 200 条队列窗口里）补回聊天
+        #     记录最前面；若仍用 queue_copy 裁剪，这些条目每轮都会被丢掉编号、按新
+        #     编号重排 —— 同一 message_id 的渲染文本与 Agno 会话里存的那份不再一致，
+        #     ``known_prefix`` 从第一行起失配 → 整段窗口重发进 session → 撞上 500 条
+        #     回放上限反复裁剪，群聊前缀缓存因此整轮作废。
+        self._session_numbering().retain(
+            queue_key, window_message_ids(render_queue, queue_key)
+        )
 
         # 2. 构建角色消息(聊天记录拆分为真实 user/assistant 消息,先于 system
         #    构建以填充消息编号映射)与 system 提示词(不含聊天记录)。

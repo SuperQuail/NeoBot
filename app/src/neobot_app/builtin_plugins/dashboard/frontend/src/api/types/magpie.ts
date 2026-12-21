@@ -32,6 +32,13 @@ export interface MagpieStatus {
   error: string;
 }
 
+/** 检查更新结果：上游最新版本与本机已安装版本 */
+export interface MagpieUpdateInfo {
+  current: string;
+  latest: string;
+  update_available: boolean;
+}
+
 export interface MagpieCatalogModel {
   /** 原样模型 id，作为模型库的 model_name 使用 */
   id: string;

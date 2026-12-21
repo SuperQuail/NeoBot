@@ -442,8 +442,18 @@ class DashboardServer:
         self._route(app, "POST", "/api/config", self.api.config_save)
         self._route(app, "POST", "/api/config/validate", self.api.config_validate)
         self._route(app, "POST", "/api/config/reload", self.api.config_reload)
-        for action in ("status", "catalog", "open", "install", "cancel", "start", "stop"):
-            method = "GET" if action in ("status", "catalog") else "POST"
+        for action in (
+            "status",
+            "catalog",
+            "check-update",
+            "open",
+            "install",
+            "upgrade",
+            "cancel",
+            "start",
+            "stop",
+        ):
+            method = "GET" if action in ("status", "catalog", "check-update") else "POST"
             self._route(app, method, f"/api/magpie/{action}", self.api.magpie_action)
         self._route(app, "GET", "/api/config/models", self.api.config_models)
         self._route(app, "POST", "/api/config/models/library", self.api.models_library_save)

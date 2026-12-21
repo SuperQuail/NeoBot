@@ -1,18 +1,18 @@
-"""管线层缓存命中率仿真的共享设施：替身、工厂、门槛常量。
+"""管线层缓存命中率仿真的共享设施：替身、工厂与模拟工具。
 
 这是 ``test_cache_hit_pipeline_simulation.py`` 的测试支持模块（不以 ``test_`` 开头，
-不会被 pytest 收集）。拆出来的理由是 PR 体积门禁：单个代码文件本次新增超过 800 行即阻断，
-所以「设施」与「用例」分开放——观测（请求序列 → 前缀命中率）、假 provider、事件驱动
+不会被 pytest 收集）。观测（请求序列 → 前缀命中率）、脚本化假 provider 与事件驱动
 见 ``cache_pipeline_sim_harness.py``，用例本体见 ``test_cache_hit_pipeline_simulation.py``。
 
 替身的选择都是有意的：
 
-* ``_StablePromptBuilder`` 的 system 用固定文本（真实管线里 system 逐字节稳定，每轮会变的
-  块走尾部上下文），但聊天记录走**真实**渲染——缓存命中取决于「重建出来的历史行是否与上一轮
-  逐字节相同」，用常量替身会把这条最关键的契约整个绕过去；
-* ``_FakeChat`` 除显式字段外一律返回 ``None``，触发源模块的默认分支；
-* ``_FakeSkillManager`` 只实现 ``SkillToolActivation`` / ``ReplyToolExecutor`` 真正用到的
-  那几个方法，够跑「模型按需加载技能 → 管线重建 → 工具表是否一致」这条路。
+* ``_StablePromptBuilder`` 的 system 用固定长文本（真实管线里 system 逐字节稳定），
+  但聊天记录走**真实**渲染、尾部上下文块由它注入且每次重建都变化（模拟群档案/群友信息
+  每轮重取快照）——「重建出来的历史行是否与上一轮逐字节相同」这条契约用真实现；
+* ``_FakeChat`` 除显式字段外一律返回 ``None``，触发源模块的默认分支；用例可以按需
+  覆盖字段（例如打开 ``ai_reply_check``）；
+* ``_FakeSkillManager`` 只实现 ``SkillToolActivation`` / ``ReplyToolExecutor`` 真正用到
+  的那几个方法，并提供两个「需要模型调用的工具」的模拟实现（按需加载后返回模拟内容）。
 """
 
 from __future__ import annotations
@@ -29,23 +29,26 @@ from neobot_app.willing.models import WillingDecision
 QUEUE_KEY = "888888"
 BOT_QQ = 10001
 
-#: 稳定的 system 提示词：真实管线里 system 是逐字节稳定的（每轮会变的块走尾部上下文），
-#: 这里用固定文本等价替代，好让命中率只反映「前缀是否纯追加」。
-SYSTEM_PROMPT = "你是群聊里的聊天机器人，回答简短自然。\n（稳定 system 提示词）"
+#: 稳定的 system 提示词：真实请求的 system 占最大头且跨轮逐字节稳定，所以这里用一个
+#: 足够长的固定文本（只用于让「前缀被打破」掉的命中比例接近真实，内容本身不重要）。
+SYSTEM_PROMPT = (
+    "你是群聊里的聊天机器人，回复简短自然，像群友一样说话。\n"
+    + "\n".join(
+        f"【规则 {index}】"
+        + "先想清楚再调用发送工具，不要输出草稿；不要复述别人的话；不要主动评价群友；"
+        + "需要工具时用对应工具，做完任务后简短收尾。"
+        for index in range(1, 13)
+    )
+)
 
-#: 稳态命中的门槛（见各用例断言）
-
+#: 稳态命中的门槛
 STEADY_HIT_FLOOR = 0.85
-
-#: 一次性往请求尾部追加一大段内容（注入总结检查点）的那一轮：请求边长，
-#: 单轮命中率按 ``len(上一轮) / len(本轮)`` 打折，门槛单独放宽
-INJECTED_BLOCK_HIT_FLOOR = 0.80
 
 #: 事件开跑之前群里已有的消息条数（Bot 是被后来那条消息触发的，历史不是空的）
 WARMUP_MESSAGES = 20
 
 
-# ── 替身：配置 / 适配器 / 提示词构建 ────────────────────────────────
+# ── 替身：配置 / 适配器 / 凭据 ────────────────────────────────────
 
 
 class _FakeChat:
@@ -57,13 +60,22 @@ class _FakeChat:
         return None
 
 
+def _make_chat(**overrides: Any) -> _FakeChat:
+    """带字段覆盖的假 Chat 配置（例如 ``ai_reply_check=True``）。"""
+    chat = _FakeChat()
+    for name, value in overrides.items():
+        setattr(chat, name, value)
+    return chat
+
+
 class _FakeBot:
     nick_name = "Bot"
 
 
 class _FakeConfig:
-    chat = _FakeChat()
-    bot = _FakeBot()
+    def __init__(self, chat: Any = None) -> None:
+        self.chat = chat if chat is not None else _FakeChat()
+        self.bot = _FakeBot()
 
 
 class _FakeAdapter:
@@ -74,17 +86,45 @@ class _FakeAdapter:
         return {"status": "ok"}
 
 
+class _FakeCredentialManager:
+    """假装「凭据服务在、但当前没有可用凭据」：驱动自动审查的模型调用路径。"""
+
+    def consume(self, **kwargs: Any) -> Any:
+        return None
+
+
 class _StablePromptBuilder:
     """system 稳定、聊天记录走**真实**渲染的角色消息构建器。
 
-    历史渲染必须是真的：缓存命中取决于「重建出来的历史行是否与上一轮逐字节相同」，
-    用常量替身会把这条最关键的契约整个绕过去。
+    群聊尾部上下文（模拟群档案/群友信息）在每次重建时取一份新快照并追加在聊天记录
+    之后：内容会变（带刷新编号），但位置在历史之后，因此不应打断前缀缓存。
     """
 
-    async def build_group_chat_prompt(self, **kwargs):
+    def __init__(self) -> None:
+        self.context_refreshes = 0
+
+    async def build_group_chat_prompt(self, *, context_blocks=None, **kwargs):
+        self.context_refreshes += 1
+        if context_blocks is not None:
+            context_blocks.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "<群聊档案>\n群名：缓存仿真群（活跃）\n"
+                        f"群记忆（第 {self.context_refreshes} 次刷新）：最近在聊前缀缓存、"
+                        "工具调用与自动压缩。\n</群聊档案>"
+                    ),
+                }
+            )
+            context_blocks.append(
+                {
+                    "role": "user",
+                    "content": "<群友信息>\n群友0：爱提问；群友1：爱刷屏；群友2：潜水。\n</群友信息>",
+                }
+            )
         return SYSTEM_PROMPT
 
-    async def build_friend_chat_prompt(self, **kwargs):
+    async def build_friend_chat_prompt(self, *, context_blocks=None, **kwargs):
         return SYSTEM_PROMPT
 
     async def build_group_chat_messages(
@@ -131,68 +171,110 @@ class _StablePromptBuilder:
 
 
 class _FakeSkillManager:
-    """最小技能管理器：一个常驻技能 + 一个按需加载技能（``skills__load_tools`` 可加载）。
+    """最小技能管理器 + 两个「需要模型调用」的模拟技能工具。
 
-    只实现 ``SkillToolActivation`` / ``ReplyToolExecutor`` 真正用到的那几个方法，够跑
-    「模型按需加载技能 → 管线重建 → 工具表是否一致」这条路。
+    只实现 ``SkillToolActivation`` / ``ReplyToolExecutor`` 真正用到的那几个方法；
+    ``execute`` 返回模拟内容（模型调用类工具的结果），并记录实际执行过的调用。
     """
 
     RESIDENT = "sim_base"
-    DEFERRED = "sim_deferred"
+    DEFERRED = ("sim_deferred", "sim_search")
 
-    #: 常驻技能工具 vs 按需技能工具
-    TOOLS = {RESIDENT: ["sim_base__ping"], DEFERRED: ["sim_deferred__work"]}
+    TOOLS = {
+        RESIDENT: ["sim_base__ping"],
+        "sim_deferred": ["sim_deferred__work"],
+        "sim_search": ["sim_search__query"],
+    }
+    TOOL_PARAMS = {
+        "sim_base__ping": {},
+        "sim_deferred__work": {"task": "string"},
+        "sim_search__query": {"query": "string"},
+    }
+
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, dict]] = []
 
     @property
     def skill_names(self) -> list[str]:
-        """与真实 ``SkillManager`` 一致：属性而不是方法（``SkillToolActivation.load`` 直接迭代它）。"""
-        return [self.RESIDENT, self.DEFERRED]
+        """与真实 ``SkillManager`` 一致：属性而不是方法。"""
+        return [self.RESIDENT, *self.DEFERRED]
 
     def is_tool_deferred(self, name: str) -> bool:
-        return name == self.DEFERRED
+        return name in self.DEFERRED
 
     @property
     def deferred_skill_names(self) -> list[str]:
-        return [self.DEFERRED]
+        return list(self.DEFERRED)
 
     def skill_tool_names(self, name: str) -> list[str]:
         return list(self.TOOLS.get(name, ()))
 
     def get_tools(self, activated: Iterable[str] | None = None, *, resident=None) -> list[dict]:
         names = list(self.TOOLS[self.RESIDENT])
-        if self.DEFERRED in set(activated or ()):
-            names.extend(self.TOOLS[self.DEFERRED])
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": name,
-                    "description": name,
-                    "parameters": {"type": "object", "properties": {}},
-                },
+        for skill in sorted(set(activated or ())):
+            if skill in self.DEFERRED:
+                names.extend(self.TOOLS[skill])
+        definitions = []
+        for name in names:
+            properties = {
+                key: {"type": "string"} for key in self.TOOL_PARAMS.get(name, {})
             }
-            for name in names
-        ]
+            definitions.append(
+                {
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "description": f"模拟工具 {name}",
+                        "parameters": {
+                            "type": "object",
+                            "properties": properties,
+                            "required": list(properties),
+                        },
+                    },
+                }
+            )
+        return definitions
 
     def get(self, name: str):
-        """``agent_tools`` 共享技能探测：本替身一个都没有。"""
         return None
 
+    def is_session_tool(self, name: str) -> bool:
+        return False
+
     def get_instructions(self, hidden=None) -> str:
-        """技能索引：内容不参与本用例的断言，留空以免干扰 system 提示词稳定性。"""
-        return ""
+        return "- sim_deferred：整理群聊要点\n- sim_search：模拟搜索资料"
 
     def get_skill_instructions(self, name: str) -> str:
-        return ""
+        return f"{name} 使用说明：直接调用模拟工具即可。"
+
+    async def execute(self, name: str, args: dict, token: Any = None) -> str:
+        """模型调用类工具的模拟实现：返回确定、可断言的模拟内容。"""
+        self.executed.append((name, dict(args or {})))
+        if name == "sim_base__ping":
+            return "pong（模拟常驻工具返回）"
+        if name == "sim_deferred__work":
+            return f"模拟技能结果：已整理要点（task={args.get('task', '')}）"
+        if name == "sim_search__query":
+            return f"模拟搜索结果：关于「{args.get('query', '')}」命中 2 条资料"
+        return f"模拟未知工具结果：{name}"
 
 
-def _make_orchestrator(provider: Any, *, skill_manager: Any = None) -> ReplyOrchestrator:
+def _make_orchestrator(
+    provider: Any,
+    *,
+    skill_manager: Any = None,
+    chat: Any = None,
+    credential_manager: Any = None,
+    willing_service: Any = None,
+) -> ReplyOrchestrator:
     return ReplyOrchestrator(
         adapter=_FakeAdapter(),
         prompt_builder=_StablePromptBuilder(),
         provider=provider,
-        config=_FakeConfig(),
+        config=_FakeConfig(chat=chat),
         skill_manager=skill_manager,
+        willing_service=willing_service,
+        credential_manager=credential_manager,
         logger=None,
     )
 
@@ -213,18 +295,13 @@ def _group_message(message_id: int, text: str, user_id: int) -> GroupMessage:
 
 
 def _speaker_id(message_id: int) -> int:
-    """发言的群友 QQ：三个活跃用户轮流出场，且**永远不等于 Bot 账号**。
-
-    撞上 ``BOT_QQ`` 会让这条用户消息被渲染成「我自己发的」，历史里多出一条
-    assistant + tool 的自身发言记录，整条仿真就失真了。
-    """
+    """发言的群友 QQ：三个活跃用户轮流出场，且**永远不等于 Bot 账号**。"""
     return 20000 + message_id % 3
 
 
 def _make_queue(*, max_size: int = 200) -> MessageQueue:
     return MessageQueue(
         max_size=max_size,
-        # 时间戳条目按间隔插入；写成一个不会触发的间隔，免得干扰消息编号
         timestamp_interval_seconds=100_000_000,
         bot_account=BOT_QQ,
     )

@@ -318,6 +318,63 @@ async def test_magpie_download_can_be_cancelled(panel, monkeypatch) -> None:
         assert control._download is None
 
 
+
+async def test_magpie_check_update_and_upgrade_flow(panel, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    server, _, base, _ = panel
+    token, csrf = await _login(base)
+    prefix = base + "/api/magpie/"
+    control = server.magpie
+    state = {
+        "running": True, "installed": True, "version": "0.1.6363", "busy": False,
+        "error": "", "mirrors": [{"id": "official", "label": "官方"}], "download": None,
+    }
+    release = SimpleNamespace(version="0.1.7000")
+    started = asyncio.Event()
+
+    async def upgrade_install(mirror, *, release=None):
+        started.set()
+        await asyncio.Event().wait()
+
+    manager = AsyncMock()
+    manager.status.return_value = state
+    manager.check_update.return_value = {
+        "current": "0.1.6363", "latest": "0.1.7000", "update_available": True,
+    }
+    manager.latest_release.return_value = release
+    manager.install.side_effect = upgrade_install
+    monkeypatch.setattr(control, "manager", manager)
+    async with httpx.AsyncClient() as client:
+        client.headers["X-Token"] = token
+        client.headers["X-CSRF-Token"] = csrf
+        checked = await client.get(prefix + "check-update")
+        assert checked.status_code == 200
+        assert checked.json()["update_available"] is True
+        assert checked.json()["latest"] == "0.1.7000"
+
+        running = await client.post(prefix + "upgrade", json={})
+        assert running.status_code == 409
+        assert "停止 Magpie" in running.json()["error"]
+
+        state["running"] = False
+        assert (await client.post(prefix + "upgrade", json={"mirror": "bad"})).status_code == 400
+
+        manager.latest_release.return_value = SimpleNamespace(version="0.1.6363")
+        latest = await client.post(prefix + "upgrade", json={})
+        assert latest.status_code == 409 and "已是最新" in latest.json()["error"]
+
+        manager.latest_release.return_value = release
+        response = await client.post(prefix + "upgrade", json={})
+        assert response.status_code == 200 and response.json()["busy"] is True
+        await asyncio.wait_for(started.wait(), timeout=2)
+        manager.install.assert_awaited_once_with("auto", release=release)
+        cancelled = await client.post(prefix + "cancel", json={})
+        assert cancelled.status_code == 200
+        assert control._download is None
+
 def _password_change_body(**overrides) -> dict:
     return {
         "current_password": PASSWORD,

@@ -16,7 +16,9 @@ vi.mock('../api/endpoints', () => ({
     modelsLibrarySave: vi.fn(),
     magpieStatus: vi.fn(),
     magpieCatalog: vi.fn(),
+    magpieCheckUpdate: vi.fn(),
     magpieInstall: vi.fn(),
+    magpieUpgrade: vi.fn(),
     magpieCancel: vi.fn(),
     magpieStart: vi.fn(),
     magpieStop: vi.fn(),
@@ -66,6 +68,9 @@ beforeEach(() => {
   vi.mocked(api.configModels).mockResolvedValue(ok(structuredClone(PAYLOAD)));
   vi.mocked(api.magpieStatus).mockResolvedValue(ok({ ...STATUS }));
   vi.mocked(api.magpieCatalog).mockResolvedValue(ok({ models: [], error: '' }));
+  vi.mocked(api.magpieCheckUpdate).mockResolvedValue(
+    ok({ current: '0.9.1', latest: '0.9.1', update_available: false }),
+  );
 });
 
 describe('Magpie 网关面板', () => {
@@ -236,6 +241,33 @@ describe('Magpie 网关面板', () => {
     } finally {
       open.mockRestore();
     }
+  });
+
+  it('已安装时可检查更新并在停止状态下升级到最新版本', async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({ ...STATUS, installed: true, version: '0.9.1' }),
+    );
+    vi.mocked(api.magpieCheckUpdate).mockResolvedValue(
+      ok({ current: '0.9.1', latest: '0.10.0', update_available: true }),
+    );
+    vi.mocked(api.magpieUpgrade).mockResolvedValue(
+      ok({ ...STATUS, installed: true, version: '0.9.1', busy: true }),
+    );
+
+    await openGateway();
+
+    expect(await screen.findByText('可升级到 0.10.0')).toBeInTheDocument();
+    await waitFor(() => expect(api.magpieCheckUpdate).toHaveBeenCalled());
+    const upgrade = await screen.findByRole('button', { name: /升级到 0\.10\.0/ });
+    expect(upgrade).toBeEnabled();
+    vi.mocked(api.magpieStatus).mockResolvedValue(
+      ok({ ...STATUS, installed: true, version: '0.9.1', busy: true }),
+    );
+    await user.click(upgrade);
+
+    await waitFor(() => expect(api.magpieUpgrade).toHaveBeenCalledWith('auto'));
+    expect(await screen.findByText(/正在后台下载并校验 Magpie 新版本/)).toBeInTheDocument();
   });
 
   it('只读会话禁用下载与启停入口', async () => {

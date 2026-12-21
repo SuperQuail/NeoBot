@@ -2,7 +2,7 @@
 // 状态与目录都走 query 层（共享 key、页面隐藏时暂停）；写操作复用 client 的会话/CSRF 处理。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/endpoints';
-import type { MagpieCatalog, MagpieStatus } from '../../api/types';
+import type { MagpieCatalog, MagpieStatus, MagpieUpdateInfo } from '../../api/types';
 import { POLL, QK } from '../../data/queryKeys';
 import { fetchQuery, invalidateQueries, setQueryData } from '../../data/queryCore';
 import { useQuery } from '../../data/useQuery';
@@ -13,6 +13,11 @@ export const MAGPIE_FALLBACK_PORT = 9982;
 export interface MagpieControl {
   status: MagpieStatus | null;
   catalog: MagpieCatalog | null;
+  /** 检查更新结果（null 表示尚未检查成功） */
+  updateInfo: MagpieUpdateInfo | null;
+  checkingUpdate: boolean;
+  /** 最近一次检查更新失败（原位展示） */
+  updateError: string;
   /** 首次读取失败（没有可用状态时展示原位错误） */
   readError: string;
   /** 已有状态但刷新失败 */
@@ -22,7 +27,9 @@ export interface MagpieControl {
   action: string;
   busy: boolean;
   refresh: () => Promise<void>;
+  checkUpdate: (manual?: boolean) => Promise<void>;
   install: (mirror: string) => Promise<void>;
+  upgrade: (mirror: string) => Promise<void>;
   cancel: () => Promise<void>;
   start: () => Promise<void>;
   stop: () => Promise<void>;
@@ -86,14 +93,66 @@ export function useMagpieControl(enabled = true): MagpieControl {
 
   const [action, setAction] = useState('');
   const [actionError, setActionError] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<MagpieUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState('');
   const actionLock = useRef(false);
+  const checkingUpdateRef = useRef(false);
+  const checkedVersionRef = useRef('');
+  const lastActionRef = useRef('');
 
-  // 下载结束的瞬间同步一次状态与目录：安装成功后目录才有内容。
+  const checkUpdate = useCallback(async (manual = false) => {
+    if (checkingUpdateRef.current) return;
+    checkingUpdateRef.current = true;
+    setCheckingUpdate(true);
+    if (manual) setUpdateError('');
+    try {
+      const result = await api.magpieCheckUpdate();
+      if (!result.ok || !result.data) {
+        if (manual) setUpdateError(result.error || '检查 Magpie 更新失败，请稍后重试');
+        return;
+      }
+      if (mounted.current) {
+        setUpdateInfo(result.data);
+        setUpdateError('');
+      }
+    } catch (error) {
+      if (manual && mounted.current) {
+        setUpdateError(error instanceof Error ? error.message : '检查 Magpie 更新失败，请稍后重试');
+      }
+    } finally {
+      checkingUpdateRef.current = false;
+      if (mounted.current) setCheckingUpdate(false);
+    }
+  }, []);
+
+  // 已安装版本变化时自动查一次更新（手动「检查更新」仍可随时重查；只读会话不触发）。
+  useEffect(() => {
+    if (!enabled) return;
+    const version = status?.installed ? status.version : '';
+    if (!version) {
+      checkedVersionRef.current = '';
+      setUpdateInfo(null);
+      setUpdateError('');
+      return;
+    }
+    if (checkedVersionRef.current === version) return;
+    checkedVersionRef.current = version;
+    setUpdateInfo(null);
+    setUpdateError('');
+    void checkUpdate(false);
+  }, [enabled, status?.installed, status?.version, checkUpdate]);
+
+  // 下载结束的瞬间同步一次状态与目录：安装/升级成功后目录与版本才会更新。
   const wasBusy = useRef(false);
   useEffect(() => {
     if (wasBusy.current && !isBusy && status) {
       if (status.running) invalidateQueries([QK.magpieCatalog]);
-      if (status.installed && !status.error) infoBar({ title: 'Magpie 安装完成，可直接启动', tone: 'ok' });
+      if (status.installed && !status.error) {
+        const upgraded = lastActionRef.current === 'upgrade';
+        infoBar({ title: upgraded ? 'Magpie 升级完成，可直接启动' : 'Magpie 安装完成，可直接启动', tone: 'ok' });
+        checkedVersionRef.current = '';
+      }
     }
     if (!isBusy && status?.error) setActionError(status.error);
     wasBusy.current = isBusy;
@@ -108,6 +167,7 @@ export function useMagpieControl(enabled = true): MagpieControl {
     ) => {
       if (actionLock.current) return;
       actionLock.current = true;
+      lastActionRef.current = name;
       setAction(name);
       setActionError('');
       try {
@@ -147,6 +207,20 @@ export function useMagpieControl(enabled = true): MagpieControl {
           next.installed
             ? { title: 'Magpie 安装完成，可直接启动', tone: 'ok' as const }
             : 'Magpie 下载已结束',
+        { waitForIdle: true },
+      ),
+    [run],
+  );
+
+  const upgrade = useCallback(
+    (mirror: string) =>
+      run(
+        'upgrade',
+        () => api.magpieUpgrade(mirror),
+        (next) =>
+          next.installed
+            ? { title: `Magpie 已升级到 ${next.version || '新版本'}，可直接启动`, tone: 'ok' as const }
+            : 'Magpie 升级已结束',
         { waitForIdle: true },
       ),
     [run],
@@ -219,13 +293,18 @@ export function useMagpieControl(enabled = true): MagpieControl {
   return {
     status,
     catalog: catalogQuery.data,
+    updateInfo,
+    checkingUpdate,
+    updateError,
     readError: status ? '' : statusQuery.error || '',
     staleError,
     actionError,
     action,
     busy: !!action,
     refresh,
+    checkUpdate,
     install,
+    upgrade,
     cancel,
     start,
     stop,

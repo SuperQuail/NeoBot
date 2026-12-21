@@ -88,6 +88,63 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+.magpie-update {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-control);
+  background: var(--panel-2);
+}
+.magpie-update-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.magpie-update-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.magpie-update-name {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.magpie-update-muted {
+  color: var(--muted);
+}
+.magpie-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.magpie-badge.is-update {
+  color: var(--warn);
+  background: var(--warning-soft);
+}
+.magpie-badge.is-current {
+  color: var(--ok);
+  background: var(--success-soft);
+}
+.magpie-upgrade {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.magpie-upgrade .magpie-hint {
+  flex: 1;
+  min-width: min(240px, 100%);
+}
 .magpie-progress {
   display: grid;
   gap: 8px;
@@ -217,7 +274,11 @@
     min-width: 0;
   }
   .magpie-install,
-  .magpie-run {
+  .magpie-run,
+  .magpie-upgrade {
+    width: 100%;
+  }
+  .magpie-upgrade .btn {
     width: 100%;
   }
   .magpie-panel .btn {

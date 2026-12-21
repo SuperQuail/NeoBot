@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
+from neobot_app.magpie import releases
+
 from ._common import _json_error, _json_ok
 
 
@@ -39,9 +41,16 @@ class MagpieControl:
             "mirrors": [{"id": m["id"], "label": m["label"]} for m in state["mirrors"]],
         }
 
-    async def _install(self, mirror: str) -> None:
+    async def check_update(self) -> dict[str, Any]:
+        """检查上游最新版本（只读查询，不改变本地文件）。"""
+        return await self.manager.check_update()
+
+    async def _install(self, mirror: str, *, release: Any = None) -> None:
         try:
-            await self.manager.install(mirror)
+            if release is None:
+                await self.manager.install(mirror)
+            else:
+                await self.manager.install(mirror, release=release)
         except asyncio.CancelledError:
             self._error = ""
             raise
@@ -74,6 +83,25 @@ class MagpieControl:
                     return _json_error("请先停止 Magpie 再安装", status=409)
                 self._download = asyncio.create_task(self._install(mirror), name="magpie-install")
                 return _json_ok({**state, "busy": True, "error": ""})
+            if operation == "upgrade":
+                if mirror != "auto" and not any(m["id"] == mirror for m in state["mirrors"]):
+                    return _json_error("请从内置镜像列表中选择下载源")
+                if not state["installed"]:
+                    return _json_error("请先安装 Magpie", status=409)
+                if state["running"]:
+                    return _json_error("请先停止 Magpie 再升级", status=409)
+                try:
+                    release = await self.manager.latest_release()
+                except (ValueError, RuntimeError) as exc:
+                    return _json_error(str(exc) or "检查 Magpie 更新失败", status=502)
+                except Exception:
+                    return _json_error("检查 Magpie 更新失败，请检查网络后重试", status=502)
+                if not releases.is_newer(release.version, str(state.get("version") or "")):
+                    return _json_error("Magpie 已是最新版本", status=409)
+                self._download = asyncio.create_task(
+                    self._install(mirror, release=release), name="magpie-upgrade"
+                )
+                return _json_ok({**state, "busy": True, "error": ""})
             if operation == "start":
                 if not state["installed"]:
                     return _json_error("请先安装 Magpie", status=409)
@@ -99,6 +127,14 @@ class MagpieMixin:
         try:
             if operation == "status":
                 return _json_ok(await control.status())
+            if operation == "check-update":
+                try:
+                    return _json_ok(await control.check_update())
+                except (ValueError, RuntimeError) as exc:
+                    return _json_error(str(exc) or "检查 Magpie 更新失败", status=502)
+                except Exception:
+                    self.logger.warning("检查 Magpie 更新失败", reason="unexpected")
+                    return _json_error("检查 Magpie 更新失败，请检查网络后重试", status=502)
             if operation in ("catalog", "open"):
                 if not (await control.status())["running"]:
                     return _json_error("Magpie 尚未启动", status=409)

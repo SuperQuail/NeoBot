@@ -6,9 +6,11 @@ import asyncio
 import hashlib
 import os
 import platform
+import re
 import tempfile
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +22,127 @@ VERSION = "0.1.6363"
 DOWNLOAD_PARALLELISM = 4
 _MIN_PART_BYTES = 1024 * 1024
 
+#: 上游最新发布元数据（GitHub Release API）和发布包地址前缀。
+RELEASES_LATEST_API = "https://api.github.com/repos/yetone/magpie-releases/releases/latest"
+_RELEASE_BASE = "https://github.com/yetone/magpie-releases/releases/download"
+_VERSION_PATTERN = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$")
+_SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
+
 
 class _RangeUnsupported(ValueError):
     """下载源不支持 Range 分段，让调用方回退单流下载。"""
 
 
-_RELEASE = f"https://github.com/yetone/magpie-releases/releases/download/v{VERSION}"
-# https://api.github.com/repos/yetone/magpie-releases/releases/tags/v0.1.6363
+@dataclass(frozen=True)
+class Release:
+    """一个可下载的 Magpie 版本：版本号 + 当前平台资产的大小与 SHA-256。"""
+
+    version: str
+    size: int
+    sha256: str
+
+    @property
+    def asset(self) -> tuple[int, str]:
+        return (self.size, self.sha256)
+
+
+def pinned_release(key: str | None = None) -> Release | None:
+    """内置锁定的发布条目；当前平台没有资产时返回 None。"""
+    asset_key = key or platform_key()
+    asset = _ASSETS.get(asset_key)
+    if asset is None:
+        return None
+    return Release(VERSION, int(asset[0]), str(asset[1]))
+
+
+def _validate_version(version: str) -> str:
+    text = str(version or "").strip()
+    if text[:1] in ("v", "V"):
+        text = text[1:]
+    if not _VERSION_PATTERN.match(text):
+        raise ValueError("Magpie 版本号格式无效")
+    return text
+
+
+def version_key(version: str) -> tuple[int, ...]:
+    """比较用的版本键：按数字段比较（0.1.10 > 0.1.9），非数字后缀忽略。"""
+    text = str(version or "").strip().lstrip("vV")
+    parts: list[int] = []
+    for segment in text.split("."):
+        digits = "".join(ch for ch in segment if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def is_newer(latest: str, current: str) -> bool:
+    """``latest`` 是否比 ``current`` 新；无法解析时视为不更新。"""
+    if not str(latest or "").strip():
+        return False
+    if not str(current or "").strip():
+        return True
+    latest_key, current_key = version_key(latest), version_key(current)
+    if not latest_key:
+        return False
+    if not current_key:
+        return True
+    length = max(len(latest_key), len(current_key))
+    return latest_key + (0,) * (length - len(latest_key)) > current_key + (0,) * (length - len(current_key))
+
+
+def parse_release(payload: Any, *, key: str | None = None) -> Release:
+    """解析 GitHub Release API 响应里当前平台资产的版本/大小/SHA-256。"""
+    if not isinstance(payload, dict):
+        raise RuntimeError("Magpie 发布信息格式异常，暂时无法升级")
+    version = _validate_version(str(payload.get("tag_name") or ""))
+    asset_name = f"magpie-cli-{key or platform_key()}"
+    assets = payload.get("assets")
+    if not isinstance(assets, list):
+        raise RuntimeError("Magpie 发布信息缺少资产列表，暂时无法升级")
+    asset: dict[str, Any] | None = None
+    for item in assets:
+        if isinstance(item, dict) and str(item.get("name") or "") == asset_name:
+            asset = item
+            break
+    if asset is None:
+        raise RuntimeError("最新 Magpie 版本暂不支持当前平台")
+    try:
+        size = int(asset.get("size"))
+    except (TypeError, ValueError):
+        size = 0
+    digest = str(asset.get("digest") or "").strip()
+    if digest.lower().startswith("sha256:"):
+        digest = digest.split(":", 1)[1].strip()
+    if size <= 0 or not _SHA256_PATTERN.match(digest):
+        raise RuntimeError("Magpie 发布信息缺少校验值，暂时无法升级")
+    return Release(version, size, digest.lower())
+
+
+async def fetch_latest_release() -> Release:
+    """查询上游最新 Magpie 版本（用于控制台内检查更新/升级）。"""
+    key = platform_key()
+    if key not in _ASSETS:
+        raise ValueError("仅支持 Windows、macOS、Linux 的 x64 和 ARM64 版本")
+    try:
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(15, connect=5),
+            follow_redirects=True,
+            max_redirects=4,
+            verify=shared_ssl_context(trust_env=True),
+            headers={
+                "User-Agent": "NeoBot-Magpie-Installer/1.0",
+                "Accept": "application/vnd.github+json",
+            },
+        ) as client:
+            response = await client.get(RELEASES_LATEST_API)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise RuntimeError("获取 Magpie 最新版本失败，请检查网络或代理后重试") from None
+    return parse_release(payload, key=key)
+
+
 _ASSETS = {
     "linux-amd64": (105025698, "c82522efcd904a65243eb0b09f07b4a8136d96376cb1bde3edcf28627bf7cadc"),
     "linux-arm64": (96534690, "cf4863c180423e550bfe8fa1497defef29eb4aefdbc8c32b199625ed574bfe91"),
@@ -56,8 +172,12 @@ def platform_key() -> str:
     return f"{system}-{arch}" + (".exe" if system == "windows" else "")
 
 
-def verified(path: Path) -> bool:
-    asset = _ASSETS.get(platform_key())
+def verified(path: Path, *, release: Release | None = None) -> bool:
+    if release is None:
+        pinned = pinned_release()
+        asset = pinned.asset if pinned is not None else None
+    else:
+        asset = release.asset
     if not asset or path.is_symlink() or not path.is_file() or path.stat().st_size != asset[0]:
         return False
     with path.open("rb") as file:
@@ -278,17 +398,27 @@ async def download(
     target: Path,
     mirror: str,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    *,
+    release: Release | None = None,
 ) -> None:
     key = platform_key()
     if key not in _ASSETS:
         raise ValueError("仅支持 Windows、macOS、Linux 的 x64 和 ARM64 版本")
     if mirror != "auto" and mirror not in MIRRORS:
         raise ValueError("下载源不存在")
+    if release is None:
+        pinned = pinned_release(key)
+        if pinned is None:
+            raise ValueError("仅支持 Windows、macOS、Linux 的 x64 和 ARM64 版本")
+        release = pinned
+    version = _validate_version(release.version)
+    asset = release.asset
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=target.parent, prefix="magpie-", suffix=".part")
     os.close(fd)
     part = Path(temp)
     sources = list(MIRRORS) if mirror == "auto" else [mirror]
+    release_base = f"{_RELEASE_BASE}/v{version}"
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(30, connect=8), follow_redirects=True, max_redirects=6,
@@ -300,32 +430,32 @@ async def download(
             },
         ) as client:
             for attempt, source in enumerate(sources, start=1):
-                url = f"{MIRRORS[source][1]}{_RELEASE}/magpie-cli-{key}"
+                url = f"{MIRRORS[source][1]}{release_base}/magpie-cli-{key}"
                 _emit(
                     on_progress,
                     _progress(
                         phase="connecting", source=source, attempt=attempt, attempts=len(sources),
-                        downloaded=0, total=_ASSETS[key][0],
+                        downloaded=0, total=asset[0],
                     ),
                 )
                 try:
                     async with asyncio.timeout(900):
-                        if _ASSETS[key][0] >= _MIN_PART_BYTES * 2:
+                        if asset[0] >= _MIN_PART_BYTES * 2:
                             try:
                                 await _download_parts(
-                                    client, url, part, _ASSETS[key],
+                                    client, url, part, asset,
                                     on_progress=on_progress, source=source,
                                     attempt=attempt, attempts=len(sources),
                                 )
                             except _RangeUnsupported:
                                 await _transfer(
-                                    client, url, part, _ASSETS[key],
+                                    client, url, part, asset,
                                     on_progress=on_progress, source=source,
                                     attempt=attempt, attempts=len(sources),
                                 )
                         else:
                             await _transfer(
-                                client, url, part, _ASSETS[key],
+                                client, url, part, asset,
                                 on_progress=on_progress, source=source,
                                 attempt=attempt, attempts=len(sources),
                             )

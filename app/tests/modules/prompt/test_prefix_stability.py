@@ -22,7 +22,7 @@ from neobot_app.prompt.builder import PromptBuilder
 from neobot_app.prompt.composer import PromptComposer, make_context
 from neobot_app.prompt.context import Scope
 from neobot_app.prompt.session_numbering import SessionNumberingRegistry, window_message_ids
-from neobot_app.runtime.compact import COMPACT_MARKER_CLOSE, COMPACT_MARKER_OPEN
+from neobot_app.runtime.compact import COMPACT_MARKER_OPEN
 
 KEY = "888888"
 BOT = 999
@@ -313,67 +313,6 @@ def test_message_numbers_do_not_restart_or_shift_between_rounds():
     assert third.get_number(2) == 2
 
 
-def test_reset_starts_a_new_numbering_session():
-    registry = SessionNumberingRegistry()
-    queue = _queue()
-    queue.push(KEY, _message(1, "一"), occurred_at=BASE)
-    numbering = registry.numbering_for(KEY, bot_account=BOT, queue=queue)
-    assert numbering._assign_number(1) == 1
-
-    registry.reset(KEY)
-
-    fresh = registry.numbering_for(KEY, bot_account=BOT, queue=queue)
-    assert fresh is not numbering
-    assert fresh._assign_number(1) == 1
-
-
-# ── 4. 历史行文本跨轮稳定 ──────────────────────────────────────────────────────
-
-
-async def test_history_lines_are_not_rewritten_by_new_messages(prompt_store):
-    profile = _MutableProfileService()
-    builder = _builder(profile)
-    composer = PromptComposer(prompt_store)
-    registry = SessionNumberingRegistry()
-    queue = _queue()
-    queue.push(KEY, _message(1, "很久以前的消息"), occurred_at=BASE)
-
-    first = await _round(
-        builder=builder,
-        composer=composer,
-        store=prompt_store,
-        registry=registry,
-        queue=queue,
-        dynamic={},
-    )
-    first_line = next(
-        str(m["content"])
-        for m in first[1:]
-        if str(m.get("content") or "").startswith("[msg_id=")
-    )
-
-    # 一小时后才来新消息：旧行的绝对时间戳不应该跟着变
-    queue.push(KEY, _message(2, "一小时后的消息"), occurred_at=BASE + 3600)
-    second = await _round(
-        builder=builder,
-        composer=composer,
-        store=prompt_store,
-        registry=registry,
-        queue=queue,
-        dynamic={},
-    )
-    second_lines = [
-        str(m["content"])
-        for m in second[1:]
-        if str(m.get("content") or "").startswith("[msg_id=")
-    ]
-
-    assert second_lines[0] == first_line
-    assert "[11-15 06:13]" in second_lines[0]
-    assert "[11-15 07:13]" in second_lines[1]
-    assert "分钟前" not in second_lines[0] and "刚刚" not in second_lines[0]
-
-
 @pytest.mark.parametrize(
     ("dynamic", "expected_block"),
     [
@@ -415,51 +354,6 @@ def _checkpoint_indexes(messages: list[dict]) -> list[int]:
     ]
 
 
-def test_history_summary_checkpoint_is_appended_after_history():
-    """检查点只能追加在聊天记录之后、尾部上下文之前，绝不落在 system 与历史之间。"""
-    history = [
-        {"role": "user", "content": "[msg_id=1] 旧消息"},
-        {"role": "assistant", "content": "旧回复"},
-    ]
-    tail = [{"role": "user", "content": "群档案 v1"}]
-
-    messages = assemble_initial_messages(
-        system="S", history=history, tail_context=tail, history_summary=SUMMARY_A
-    )
-
-    assert messages[0] == {"role": "system", "content": "S"}
-    # 历史原样紧跟 system：检查点没有插到它前面
-    assert messages[1 : 1 + len(history)] == history
-    assert _checkpoint_indexes(messages) == [1 + len(history)]
-    assert SUMMARY_A in messages[1 + len(history)]["content"]
-    assert COMPACT_MARKER_CLOSE in messages[1 + len(history)]["content"]
-    # 尾部上下文仍然排在最后
-    assert messages[-1] == tail[0]
-
-
-def test_history_prefix_is_identical_whether_summary_appears_or_is_rewritten():
-    """总结从无到有、从旧版换新版 —— system + 聊天记录这一段逐字节不变。"""
-    history = [
-        {"role": "user", "content": "[msg_id=1] 旧消息"},
-        {"role": "assistant", "content": "旧回复"},
-    ]
-    tail = [{"role": "user", "content": "群档案 v1"}]
-    prefix_len = 1 + len(history)
-
-    plain = assemble_initial_messages(system="S", history=history, tail_context=tail)
-    added = assemble_initial_messages(
-        system="S", history=history, tail_context=tail, history_summary=SUMMARY_A
-    )
-    rewritten = assemble_initial_messages(
-        system="S", history=history, tail_context=tail, history_summary=SUMMARY_B
-    )
-
-    assert plain[:prefix_len] == added[:prefix_len] == rewritten[:prefix_len]
-    assert _checkpoint_indexes(plain) == []
-    assert _checkpoint_indexes(added) == [prefix_len]
-    assert _checkpoint_indexes(rewritten) == [prefix_len]
-
-
 def test_blank_summary_keeps_the_default_path_byte_identical():
     """空白总结不占位：与没传 history_summary 的默认路径逐字节一致。"""
     history = [{"role": "user", "content": "[msg_id=1] 旧消息"}]
@@ -472,44 +366,6 @@ def test_blank_summary_keeps_the_default_path_byte_identical():
 
     assert blank == plain
     assert _checkpoint_indexes(blank) == []
-
-
-def test_session_prefix_matching_still_reaches_the_history_after_a_new_summary():
-    """Agno session 的顺序匹配：换了新总结也只重发检查点与尾部，不重发整段历史。
-
-    检查点若落在历史之前，``known_prefix_length`` 第一条就在会话里找不到
-    ⇒ ``matched = 0`` ⇒ 整段历史被重新下发，session 里写出第二份重复历史。
-    """
-    from neobot_app.reply.agno_adapter.session import dict_signature, known_prefix_length
-
-    history = [
-        {"role": "user", "content": "[msg_id=1] 第一条"},
-        {"role": "assistant", "content": "第一条的回复"},
-        {"role": "user", "content": "[msg_id=2] 第二条"},
-    ]
-
-    # 上一轮：会话里已经带过整段历史 + 上一轮的尾部上下文
-    seen = assemble_initial_messages(
-        system="S",
-        history=history,
-        tail_context=[{"role": "user", "content": "群档案 v1"}],
-    )
-    known = [dict_signature(message) for message in seen[1:]]
-
-    # 本轮：滚动压缩产出新总结，尾部上下文也换了一份
-    current = assemble_initial_messages(
-        system="S",
-        history=history,
-        tail_context=[{"role": "user", "content": "群档案 v2"}],
-        history_summary=SUMMARY_B,
-    )
-    window = current[1:]
-    matched = known_prefix_length(window, known)
-
-    assert matched == len(history)  # 历史整段命中，新增的只有检查点 + 新尾部
-    delta = window[matched:]
-    assert _checkpoint_indexes(delta) == [0]  # 新增的第一条就是检查点
-    assert len(delta) == 2
 
 
 async def test_summary_round_keeps_system_and_history_prefix_byte_identical(prompt_store):

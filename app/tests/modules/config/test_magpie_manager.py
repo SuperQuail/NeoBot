@@ -432,3 +432,65 @@ def test_manager_start_close_restore_and_stop(tmp_path, mock_http, mock_process_
 
     assert bind.call_args_list == [call(("127.0.0.1", web_port)), call(("127.0.0.1", 9983))] * 2
     assert requested == [_HELLO, web_base] * 2
+
+def test_latest_release_metadata_drives_upgrade_and_installed_version(tmp_path, mock_http):
+    """检查更新解析 GitHub Release 资产摘要；升级下载新版本并记录实际版本。"""
+    payload = b"magpie upgraded release fixture"
+    digest = hashlib.sha256(payload).hexdigest()
+    release_payload = {
+        "tag_name": "v0.1.7000",
+        "assets": [
+            {
+                "name": "magpie-cli-linux-amd64",
+                "size": len(payload),
+                "digest": f"sha256:{digest}",
+            }
+        ],
+    }
+    responses, _requested = mock_http
+    responses[releases.RELEASES_LATEST_API] = httpx.Response(200, json=release_payload)
+
+    latest = asyncio.run(releases.fetch_latest_release())
+    assert latest == releases.Release("0.1.7000", len(payload), digest)
+    assert releases.is_newer("0.1.7000", releases.VERSION) is True
+    assert releases.is_newer(releases.VERSION, "0.1.7000") is False
+
+    manager = MagpieManager(tmp_path)
+    upgrade_url = (
+        "https://ghfast.top/https://github.com/yetone/magpie-releases/releases/download/"
+        "v0.1.7000/magpie-cli-linux-amd64"
+    )
+    responses[upgrade_url] = httpx.Response(200, content=payload)
+    status = asyncio.run(manager.install("ghfast", release=latest))
+
+    assert status["installed"] is True
+    assert status["version"] == "0.1.7000"
+    assert status["error"] == ""
+    assert manager.installed_version() == "0.1.7000"
+    assert manager.binary.read_bytes() == payload
+    assert releases.verified(manager.binary, release=latest)
+    assert not releases.verified(manager.binary)  # 旧锁定版本校验不应再放行新程序
+
+    # 检查更新：本地 0.1.7000 vs 上游同版本 → 无更新；上游更高 → 可升级
+    manager_check = asyncio.run(manager.check_update())
+    assert manager_check == {
+        "current": "0.1.7000",
+        "latest": "0.1.7000",
+        "update_available": False,
+    }
+    newer_payload = {
+        "tag_name": "v0.1.7001",
+        "assets": [
+            {
+                "name": "magpie-cli-linux-amd64",
+                "size": len(payload),
+                "digest": f"sha256:{digest}",
+            }
+        ],
+    }
+    responses[releases.RELEASES_LATEST_API] = httpx.Response(200, json=newer_payload)
+    check = asyncio.run(manager.check_update())
+    assert check["current"] == "0.1.7000"
+    assert check["latest"] == "0.1.7001"
+    assert check["update_available"] is True
+
