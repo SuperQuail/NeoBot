@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a8",
-  "created_at": "2026-12-19T13:32:11.49025193Z",
+  "version": "3.0.0-a9",
+  "created_at": "2026-12-21T13:59:20.662846245Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:9e63e4a9fb1f144cdbeab2f692ddbc7a3e50e7f9120843629beee76bfdb09fdc",
+  "fingerprint": "sha256:76287347d9f9c7f7ba036a8eba94409323276da297283488836bb565a7074ecd",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-19T13:32:11.490252736Z"
+    "at": "2026-12-21T13:59:20.662846666Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a7",
-      "next": "3.0.0-a8",
+      "current": "3.0.0-a8",
+      "next": "3.0.0-a9",
       "bump": "major",
-      "tag": "v3.0.0a8",
+      "tag": "v3.0.0a9",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a8",
-      "tag": "v3.0.0a8",
-      "previous_tag": "v3.0.0a7",
+      "version": "3.0.0-a9",
+      "tag": "v3.0.0a9",
+      "previous_tag": "v3.0.0a8",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -166,6 +166,21 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/9089849f777fb2ddb4790e62c4b739f95fe32564",
       "pull_number": 396,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/396",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/group-cache-numbering.md",
+      "type": "fix",
+      "scope": "cache",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "修复活跃群聊前缀缓存命中率异常偏低：历史压缩视图补回未覆盖淘汰条目时，消息编号裁剪改为按实际渲染队列（含补回的淘汰条目）保留，避免同一 message_id 每轮重建被重新编号导致 known_prefix 失配、整段窗口重发并撞上 500 条回放上限反复裁剪。",
+      "commit": "2e8f93832bc54c0c70169efdc5cafe6de79b24c3",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/2e8f93832bc54c0c70169efdc5cafe6de79b24c3",
+      "pull_number": 411,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/411",
       "author": "Tang-Tian-dev"
     },
     {
@@ -246,6 +261,21 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/magpie-upgrade.md",
+      "type": "feat",
+      "scope": "magpie",
+      "bump": "minor",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "控制台支持在面板内检查并升级 Magpie：已安装时自动查询上游 GitHub Release 最新版本与资产 SHA-256，展示可升级徽标；停止 Magpie 后可用同一套镜像选择与进度条一键下载并校验替换程序，升级失败保留旧程序与安装记录。面板同时展示版本更新状态、升级前停止提示与「检查更新」重试入口。",
+      "commit": "2e8f93832bc54c0c70169efdc5cafe6de79b24c3",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/2e8f93832bc54c0c70169efdc5cafe6de79b24c3",
+      "pull_number": 411,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/411",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/schema-backup.md",
       "type": "perf",
       "scope": "storage",
@@ -312,6 +342,7 @@
   ],
   "previous_changes": [
     ".changes/agno-magpie.md",
+    ".changes/archive-shutdown-timeout.md",
     ".changes/cache-prefix-stability.md",
     ".changes/magpie-assign-reload.md",
     ".changes/magpie-callers.md",
