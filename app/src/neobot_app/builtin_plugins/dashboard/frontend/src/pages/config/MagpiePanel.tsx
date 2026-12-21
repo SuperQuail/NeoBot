@@ -1,7 +1,7 @@
 // pages/config/MagpiePanel.tsx —— Magpie 本地网关：下载、镜像、启停与独立页面入口
 // 只展示状态与下发动作；安装是后台下载，展示期间轮询到 busy=false 才报告最终结果。
 import { useEffect, useState } from 'react';
-import { ExternalLink, Loader2, Play, RefreshCw, Square, TriangleAlert, X } from 'lucide-react';
+import { ArrowUp, ExternalLink, Loader2, Play, RefreshCw, Square, TriangleAlert, X } from 'lucide-react';
 import Button from '../../components/ui/Button';
 import InlineAlert from '../../components/ui/InlineAlert';
 import SelectControl from '../../components/ui/SelectControl';
@@ -58,8 +58,13 @@ export default function MagpiePanel({
   const mirrors = status?.mirrors || [];
   const port = status?.web_port || MAGPIE_FALLBACK_PORT;
   const state = statusText(control);
-  const installing = control.action === 'install' || (!!status?.busy && !status.running);
+  const installing = control.action === 'install' || (!!status?.busy && !status?.installed && !status.running);
+  const upgrading = !!status?.installed && !!status?.busy && !status.running;
   const locked = readOnly || control.busy || !!status?.busy;
+  const update = control.updateInfo;
+  const updateAvailable = !!update?.update_available;
+  const latestVersion = update?.latest || '';
+  const upgradeLocked = readOnly || control.busy || !!status?.busy || !!status?.running;
   const download = status?.download || null;
   const progressPercent = download
     ? Math.min(100, Math.max(0, Number.isFinite(download.percent) ? download.percent : 0))
@@ -70,7 +75,9 @@ export default function MagpiePanel({
       ? `（镜像 ${download.attempt}/${download.attempts}）`
       : '';
   const downloadTitle = !download
-    ? '正在后台下载并校验 Magpie，完成后会自动更新状态，可停留在此页等待。'
+    ? upgrading
+      ? '正在后台下载并校验 Magpie 新版本，完成后会自动更新状态，可停留在此页等待。'
+      : '正在后台下载并校验 Magpie，完成后会自动更新状态，可停留在此页等待。'
     : download.phase === 'verifying'
       ? '下载完成，正在校验 SHA-256…'
       : download.phase === 'connecting'
@@ -157,7 +164,98 @@ export default function MagpiePanel({
           </div>
         </dl>
 
-        {installing && (
+        {status?.installed && (
+          <div className="magpie-update" aria-label="Magpie 版本更新">
+            <div className="magpie-update-head">
+              <div className="magpie-update-title">
+                <span className="magpie-update-name">版本更新</span>
+                {updateAvailable ? (
+                  <span className="magpie-badge is-update">可升级到 {latestVersion}</span>
+                ) : update && !control.updateError ? (
+                  <span className="magpie-badge is-current">已是最新版本</span>
+                ) : (
+                  <span className="magpie-update-muted">
+                    {control.checkingUpdate ? '正在检查更新…' : '检查是否有新版本可用'}
+                  </span>
+                )}
+              </div>
+              <Button
+                size="sm"
+                disabled={readOnly || control.busy || !!status?.busy || control.checkingUpdate}
+                onClick={() => void control.checkUpdate(true)}
+              >
+                <RefreshCw
+                  size={14}
+                  className={control.checkingUpdate ? 'magpie-spinner' : undefined}
+                  aria-hidden="true"
+                />
+                {control.checkingUpdate ? '检查中…' : '检查更新'}
+              </Button>
+            </div>
+            {updateAvailable && (
+              <div className="magpie-upgrade">
+                <div className="magpie-mirror">
+                  <SelectControl
+                    label="下载源"
+                    value={mirror}
+                    disabled={locked}
+                    onValueChange={setMirror}
+                    options={[
+                      { value: AUTO_MIRROR, label: '自动选择可用镜像' },
+                      ...mirrors.map((item) => ({ value: item.id, label: item.label, group: '指定镜像' })),
+                    ]}
+                  />
+                </div>
+                {upgrading ? (
+                  <Button
+                    variant="danger"
+                    disabled={readOnly || control.action === 'cancel' || !status?.busy}
+                    onClick={() => void cancel()}
+                  >
+                    <X size={16} aria-hidden="true" />
+                    {control.action === 'cancel' ? '正在取消…' : '取消升级'}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    disabled={upgradeLocked}
+                    title={
+                      status?.running
+                        ? '请先停止 Magpie 再升级'
+                        : readOnly
+                          ? '当前会话只读'
+                          : `下载并校验 Magpie ${latestVersion}`
+                    }
+                    onClick={() => void control.upgrade(mirror)}
+                  >
+                    <ArrowUp size={15} aria-hidden="true" />
+                    {`升级到 ${latestVersion}`}
+                  </Button>
+                )}
+                <span className="magpie-hint">
+                  {status?.running
+                    ? '升级前请先停止 Magpie（点击上方「停止」），升级完成后可重新启动。'
+                    : `升级会下载并校验 v${latestVersion} 后替换本机程序，完成后可重新启动。`}
+                </span>
+              </div>
+            )}
+            {control.updateError && (
+              <InlineAlert
+                tone="error"
+                title="检查 Magpie 更新失败"
+                actions={
+                  <Button size="sm" disabled={control.checkingUpdate} onClick={() => void control.checkUpdate(true)}>
+                    重试检查
+                  </Button>
+                }
+              >
+                {control.updateError}
+              </InlineAlert>
+            )}
+          </div>
+        )}
+
+        {(installing || upgrading) && (
           <div className="magpie-progress" role="status" aria-live="polite">
             <div className="magpie-progress-head">
               <Loader2 size={16} className="magpie-spinner" aria-hidden="true" />

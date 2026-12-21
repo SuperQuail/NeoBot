@@ -18,7 +18,9 @@ vi.mock('../api/endpoints', () => ({
     modelsLibrarySave: vi.fn(),
     magpieStatus: vi.fn(),
     magpieCatalog: vi.fn(),
+    magpieCheckUpdate: vi.fn(),
     magpieInstall: vi.fn(),
+    magpieUpgrade: vi.fn(),
     magpieCancel: vi.fn(),
     magpieStart: vi.fn(),
     magpieStop: vi.fn(),
@@ -166,6 +168,9 @@ beforeEach(() => {
   vi.mocked(confirmAction).mockResolvedValue(true);
   mockStatus();
   vi.mocked(api.magpieCatalog).mockResolvedValue(ok({ models: [], error: '' }) as never);
+  vi.mocked(api.magpieCheckUpdate).mockResolvedValue(
+    ok({ current: '', latest: '', update_available: false }) as never,
+  );
 });
 
 /** 左侧用途列表里的某个用途，以及它当前是否已展开在右侧详情。 */

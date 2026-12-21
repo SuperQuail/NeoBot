@@ -32,6 +32,7 @@ import type {
   MagpieCatalog,
   MagpieOpenResult,
   MagpieStatus,
+  MagpieUpdateInfo,
   ModelsPayload,
   Overview,
   PluginConflictSide,
@@ -375,8 +376,12 @@ export const api = {
 
   // Magpie 本地网关：安装/启停/模型目录，打开独立页面
   magpieStatus: () => getResult<MagpieStatus>('/api/magpie/status'),
+  /** 查询上游最新版本，与当前安装版本比较 */
+  magpieCheckUpdate: () => getResult<MagpieUpdateInfo>('/api/magpie/check-update'),
   /** 安装为后台下载：返回 busy=true，需轮询状态直到 busy=false */
   magpieInstall: (mirror: string) => postJSON<MagpieStatus>('/api/magpie/install', { mirror }),
+  /** 升级到上游最新版本：返回 busy=true，需轮询状态至 busy=false */
+  magpieUpgrade: (mirror: string) => postJSON<MagpieStatus>('/api/magpie/upgrade', { mirror }),
   magpieCancel: () => postJSON<MagpieStatus>('/api/magpie/cancel', {}),
   magpieStart: () => postJSON<MagpieStatus>('/api/magpie/start', {}),
   magpieStop: () => postJSON<MagpieStatus>('/api/magpie/stop', {}),

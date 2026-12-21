@@ -47,6 +47,7 @@ class MagpieManager:
         self._download_progress: dict[str, Any] | None = None
         self._job: KillOnCloseJob | None = None
         self._enabled = self.root / "autostart"
+        self._installed_meta = self.root / "installed.json"
 
     @property
     def running(self) -> bool:
@@ -137,6 +138,51 @@ class MagpieManager:
             raise RuntimeError("Magpie 未运行")
         return f"magpie_web_{self.web_port}", self._web_key
 
+    def _load_installed_release(self) -> releases.Release | None:
+        """读取上次成功安装/升级写下的版本与校验信息；没有或损坏返回 None。"""
+        try:
+            payload = json.loads(self._installed_meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        try:
+            version = releases._validate_version(str(payload.get("version") or ""))
+            size = int(payload.get("size"))
+            digest = str(payload.get("sha256") or "").strip().lower()
+        except (TypeError, ValueError):
+            return None
+        if size <= 0 or len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+            return None
+        return releases.Release(version, size, digest)
+
+    def _save_installed_release(self, release: releases.Release) -> None:
+        """原子更新安装记录（失败不影响已经成功替换的二进制）。"""
+        try:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            temp = self._installed_meta.with_suffix(".json.tmp")
+            temp.write_text(
+                json.dumps(
+                    {
+                        "version": release.version,
+                        "size": release.size,
+                        "sha256": release.sha256,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            os.replace(temp, self._installed_meta)
+        except OSError:
+            pass
+
+    def installed_version(self) -> str:
+        installed = self.binary.is_file() and not self.binary.is_symlink()
+        if not installed:
+            return ""
+        release = self._load_installed_release()
+        return release.version if release is not None else releases.VERSION
+
     async def status(self) -> dict[str, Any]:
         installed = self.binary.is_file() and not self.binary.is_symlink()
         error = self._error
@@ -145,7 +191,7 @@ class MagpieManager:
         return {
             "running": self.running,
             "installed": installed,
-            "version": releases.VERSION if installed else "",
+            "version": self.installed_version() if installed else "",
             "web_port": self.web_port,
             "mirrors": [{"id": k, "label": v[0]} for k, v in releases.MIRRORS.items()],
             "busy": self._lock.locked(),
@@ -153,19 +199,50 @@ class MagpieManager:
             "error": error,
         }
 
+    async def check_update(self) -> dict[str, Any]:
+        """查询上游最新版本并与本地已安装版本比较（不启动下载）。"""
+        current = self.installed_version()
+        latest = await releases.fetch_latest_release()
+        return {
+            "current": current,
+            "latest": latest.version,
+            "update_available": releases.is_newer(latest.version, current),
+        }
+
+    async def latest_release(self) -> releases.Release:
+        """取上游最新发布信息（检查更新/升级共用同一上游查询）。"""
+        return await releases.fetch_latest_release()
+
     def _set_download_progress(self, progress: dict[str, Any]) -> None:
         self._download_progress = dict(progress)
 
-    async def install(self, mirror: str = "auto") -> dict[str, Any]:
+    async def install(
+        self,
+        mirror: str = "auto",
+        *,
+        release: releases.Release | None = None,
+    ) -> dict[str, Any]:
         async with self._lock:
             if self.running:
                 raise RuntimeError("请先停止 Magpie")
             self._error = ""
             self._download_progress = None
+            target_release = release
             try:
-                await releases.download(
-                    self.binary, mirror, on_progress=self._set_download_progress
-                )
+                if release is None:
+                    await releases.download(
+                        self.binary, mirror, on_progress=self._set_download_progress
+                    )
+                    target_release = releases.pinned_release()
+                else:
+                    await releases.download(
+                        self.binary,
+                        mirror,
+                        on_progress=self._set_download_progress,
+                        release=release,
+                    )
+                if target_release is not None:
+                    self._save_installed_release(target_release)
             except (ValueError, RuntimeError) as exc:
                 self._error = str(exc)
             except OSError:
@@ -223,7 +300,14 @@ class MagpieManager:
             if self.running:
                 return await self.status()
             self._error = ""
-            if not await asyncio.to_thread(releases.verified, self.binary):
+            installed_release = self._load_installed_release()
+            if installed_release is None:
+                verified = await asyncio.to_thread(releases.verified, self.binary)
+            else:
+                verified = await asyncio.to_thread(
+                    releases.verified, self.binary, release=installed_release
+                )
+            if not verified:
                 self._error = "本地 Magpie 校验未通过，请重新安装"
             elif self.web_port == 9983:
                 self._error = "独立页面不能使用网关端口 9983"
