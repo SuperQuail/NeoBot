@@ -10,7 +10,7 @@ covers:
   - app/src/neobot_app/reply/vision_context.py
   - app/src/neobot_app/reply/flow_registry.py
 verified_against: 8bab1125
-verified_hash: 0e8dea0aca9b
+verified_hash: c2818d3df961
 ---
 
 # 03 回复管线：状态机 / 冷却 / 静默看门狗 / 发送与后处理
@@ -288,6 +288,9 @@ flowchart LR
 * **插件改写后必须重新清洗**：`reply.send.before` 之后还有一次 `_sanitize_outgoing`，
   去掉它会让插件注入的标注壳直接发给用户。
 * **状态机终态无出边**：想「失败后再发一条」要新建 ReplyEvent，不能把 FAILED 改回 SENDING。
+* **回复失败按异常来源分级**：模型上游异常（网络波动/超时/限流/欠费/上游 4xx·5xx/空输出）记
+  WARNING，不进自修复 ERROR 采集；本地缺陷（未配置 provider、内部状态异常等）仍记 ERROR
+  （`utils/ai_upstream.py`，`modes.py` 两个 `reply.failed` 出口）。
 * **自身发言必须入队且允许失败**：入队/落盘失败只 warning（`fix(2)` 的教训是「不入队会丢上下文」，
   但绝不能因为落盘失败把已发出的回复判为失败）。
 * **看门狗是闭包不是任务**：关机路径不会去 cancel 它，靠 deadline 自愈；改 `_run_agent_mode`

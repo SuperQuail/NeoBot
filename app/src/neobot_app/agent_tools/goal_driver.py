@@ -37,6 +37,7 @@ from typing import Any, Awaitable, Callable
 
 from .contracts import AgentToolError, ToolContext
 from .state import StateTools
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 
 
 _LOG = logging.getLogger(__name__)
@@ -192,8 +193,10 @@ class GoalDriver:
                 self._settle(run, "cancelled")
             elif task.exception() is not None:
                 self._settle(run, "error")
-                _LOG.error(
-                    "目标驱动器任务失败", extra={**self._log_scope(run), "error_type": type(task.exception()).__name__}
+                exc = task.exception()
+                log_failure = _LOG.warning if is_ai_upstream_error(exc) else _LOG.error
+                log_failure(
+                    "目标驱动器任务失败", extra={**self._log_scope(run), "error_type": type(exc).__name__}
                 )
         except Exception as exc:
             _LOG.error("目标驱动器清理失败", extra={**self._log_scope(run), "error_type": type(exc).__name__})

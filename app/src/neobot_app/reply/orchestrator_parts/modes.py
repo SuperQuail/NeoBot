@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from neobot_chat.runtime.agent import SILENT_HEARTBEAT
 from neobot_contracts.ports.speaking import SpeechBlocked
 from neobot_app.reply.event import ReplyEvent, ReplyState
+from neobot_app.utils.ai_upstream import is_ai_upstream_error, is_ai_upstream_error_text
 from ._runtime import asyncio, monotonic_seconds
 
 if TYPE_CHECKING:
@@ -93,7 +94,14 @@ class ModesMixin:
             if event.state == ReplyState.FAILED:
                 # 管线内部判定失败（例如模型空轮次）。必须走失败收尾：旧实现
                 # 一路记成 completed，日志里看不出「这条消息根本没回复」。
-                self._logger.error(
+                # 模型上游异常（超时 / 网络波动 / 欠费 / 空输出等）降级为 WARNING，
+                # 不进自修复的 ERROR 采集；其余失败仍按 ERROR 记录。
+                log_failure = (
+                    self._logger.warning
+                    if is_ai_upstream_error_text(event.error)
+                    else self._logger.error
+                )
+                log_failure(
                     "回复未完成",
                     event="reply.failed",
                     event_id=event.event_id,
@@ -208,7 +216,11 @@ class ModesMixin:
             except RuntimeError:
                 pass
             event.error = event.error or f"{type(exc).__name__}: {exc}"
-            self._logger.error(
+            # 模型上游异常（网络波动 / 超时 / 限流 / 欠费 / 上游 4xx·5xx）降级为
+            # WARNING：流程本身按失败收尾，但不再把外部依赖故障送进自修复。
+            upstream = is_ai_upstream_error(exc) or is_ai_upstream_error_text(event.error)
+            log_failure = self._logger.warning if upstream else self._logger.error
+            log_failure(
                 "回复事件失败",
                 event="reply.failed",
                 event_id=event.event_id,

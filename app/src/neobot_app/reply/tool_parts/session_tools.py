@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from neobot_app.time_context import monotonic_seconds
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 
 from neobot_app.reply.tool_parts.common import _SESSION_ERROR_KEYS, _SESSION_FAILURE_PREFIXES, _bounded_text
 
@@ -142,7 +143,12 @@ class _SessionToolsMixin:
             if not t.cancelled():
                 exc = t.exception()
                 if exc is not None:
-                    self._logger.error(
+                    log_failure = (
+                        self._logger.warning
+                        if is_ai_upstream_error(exc)
+                        else self._logger.error
+                    )
+                    log_failure(
                         "会话工具任务意外退出",
                         tool=name,
                         pipeline_key=info["pipeline_key"] if info else "",

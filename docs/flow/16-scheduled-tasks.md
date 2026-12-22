@@ -7,7 +7,7 @@ covers:
   - app/src/neobot_app/runtime/temp_cleaner.py
   - app/src/neobot_app/builtin_plugins/speaking_schedule/
 verified_against: a46bb0f2
-verified_hash: f10dc4879c9b
+verified_hash: fcc14cfb881c
 ---
 
 # 16 定时任务 · 睡眠 · 后台通知 · 临时清理

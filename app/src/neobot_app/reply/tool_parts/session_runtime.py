@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from neobot_app.time_context import monotonic_seconds
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 
 from neobot_app.reply.tool_parts.common import _bounded_text
 
@@ -101,14 +102,26 @@ class _SessionRuntimeMixin:
                 f"请告知用户操作失败。\n"
                 f"</会话工具结果>"
             )
-            self._logger.exception(
-                "会话工具执行失败",
-                tool=name,
-                pipeline_key=pipeline_key,
-                error_type=type(exc).__name__,
-                task_id=task_id,
-                error=str(exc),
-            )
+            if is_ai_upstream_error(exc):
+                # 工具内部调用 AI 上游时的可重试异常：降级为 WARNING。
+                self._logger.warning(
+                    "会话工具执行失败",
+                    tool=name,
+                    pipeline_key=pipeline_key,
+                    error_type=type(exc).__name__,
+                    task_id=task_id,
+                    error=str(exc),
+                    exc_info=True,
+                )
+            else:
+                self._logger.exception(
+                    "会话工具执行失败",
+                    tool=name,
+                    pipeline_key=pipeline_key,
+                    error_type=type(exc).__name__,
+                    task_id=task_id,
+                    error=str(exc),
+                )
         finally:
             elapsed = monotonic_seconds() - started_at
             self._record_session_completion(

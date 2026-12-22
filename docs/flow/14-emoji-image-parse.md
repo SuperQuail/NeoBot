@@ -6,7 +6,7 @@ covers:
   - app/src/neobot_app/vision_detect/
   - app/src/neobot_app/message/image_pipeline.py
 verified_against: a46bb0f2
-verified_hash: fb58f7296a01
+verified_hash: be30c4cf3186
 ---
 
 # 14 表情包与图像解析：入站图片解析 · 表情包库 · 本地 YOLO 检测
@@ -565,3 +565,4 @@ flowchart TD
 * **过期 ≠ 解析失败**：拉不到的图现在落 `[图片：已过期…]` 而不是 `[图片解析失败]`，两者语义不同 —— 前者说明这张图**已经取不到**（别重试），后者只是这一次没解析出来。
 * **`image_refs` 存的是摘要不是原文**：`ref_digest` 取 `sha1(引用键)` 前 32 位，临时 URL 里的令牌与 file id 都不落盘；不要为了「看起来可读」把原文塞回去。
 * **`image_parse` 的引用加载器按设计可读任意本地路径与 URL**（`fix(12)` P1-5 定为设计特性，只写文档不改代码）：写新的图片读取入口时不要照抄 `image_parse_skill._read_image_ref`，需要边界就用 `image/source.py` 的 `max_bytes` 受限读取。
+* **图片解析的外层异常按来源分级**：`parser.py` 的「图片解析失败」兜底在异常属于 AI 上游（网络/超时/欠费等）时记 WARNING，其余本地异常仍记 ERROR；模块前缀 `app.image_parse` 仍不进自修复采集。

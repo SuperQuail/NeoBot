@@ -8,7 +8,7 @@ covers:
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
 verified_against: 6f61e6a6
-verified_hash: 44bdc5600984
+verified_hash: 2e590b05f46c
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -640,3 +640,5 @@ CLI 侧（`cli.py:558`）有同构的一份循环，两条路径共用同一套 
   反过来只有 `force=True` 才跳过变更门，常规调用不会强跑。
 * **跨进程没有沙箱写锁**：`file_lock` 是进程内原语，多进程共享沙箱目录时只保证
   「文件不会写坏」（原子替换），不保证「互相不覆盖」。
+* **目标驱动器任务失败按异常来源分级**：AI 上游异常（网络/超时/欠费/限流等）记 WARNING，
+  其余异常仍记 ERROR（`agent_tools/goal_driver.py` + `utils/ai_upstream.py`）。

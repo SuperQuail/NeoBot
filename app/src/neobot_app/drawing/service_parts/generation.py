@@ -115,7 +115,8 @@ class GenerationMixin:
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            self._logger.error(
+            # 生图接口 4xx/5xx 属于 AI 上游异常：记 WARNING，不触发自修复。
+            self._logger.warning(
                 "生图接口返回错误状态码",
                 status=response.status_code,
                 body=response.text[:500],
@@ -129,7 +130,7 @@ class GenerationMixin:
         try:
             image_bytes = await self._extract_image_bytes(response.json())
         except ValueError as exc:
-            self._logger.error(
+            self._logger.warning(
                 "生图接口返回数据解析失败",
                 status=response.status_code,
                 body=response.text[:500],
