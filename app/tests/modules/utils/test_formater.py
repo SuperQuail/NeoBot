@@ -51,3 +51,26 @@ def test_safe_format_tolerates_malformed_template() -> None:
     result = safe_format("未闭合{占位符和{bot_name}", bot_name="弥音")
 
     assert result == "未闭合{占位符和弥音"
+
+
+def test_safe_format_keeps_json_literal_braces() -> None:
+    """JSON 示例里的单层花括号不是占位符，原样保留（不再触发畸形占位符告警）。"""
+    template = 'segments:[{"text":"...","raw":true}]'
+
+    result = safe_format(template)
+
+    assert result == template
+
+
+def test_safe_format_json_literal_with_placeholder_alongside() -> None:
+    template = '示例:{{"raw":true}}，群名是{group_name}'
+
+    result = safe_format(template, group_name="NeoBot 群")
+
+    assert result == '示例:{"raw":true}，群名是NeoBot 群'
+
+
+def test_safe_format_escaped_placeholder_is_not_replaced() -> None:
+    result = safe_format("字面量 {{{{name}}}} 与 {name}", name="弥音")
+
+    assert result == "字面量 {{name}} 与 弥音"

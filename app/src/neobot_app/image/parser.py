@@ -26,6 +26,7 @@ from neobot_app.image.unavailable import (
     is_expiry_failure,
     ref_digest,
 )
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 from neobot_app.utils.http import image_http_client
 from neobot_app.utils.image_bytes import IMAGE_MAGIC_PREFIXES, looks_like_image
 
@@ -163,7 +164,10 @@ class ImageParseService:
             except SpeechBlocked:
                 return  # Keep the original image; do not queue a later retry.
             except Exception as exc:
-                self._logger.error("图片解析失败", error=str(exc))
+                if is_ai_upstream_error(exc):
+                    self._logger.warning("图片解析失败", error=str(exc))
+                else:
+                    self._logger.error("图片解析失败", error=str(exc))
                 description = ""
             # 替换为解析后的文本段
             segments[index] = _make_text_segment(description)

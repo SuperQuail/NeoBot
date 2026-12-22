@@ -30,6 +30,7 @@ from neobot_app.bilibili._compat import (
 from neobot_app.bilibili.prompts import CommentContext, CommentNode
 from neobot_app.bilibili.send_retries import SendRetries
 from neobot_app.utils.atomic import atomic_write_text
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 from neobot_app.utils.logger import get_module_logger
 
 logger = get_module_logger("bilibili.comment_monitor")
@@ -259,7 +260,13 @@ class BilibiliCommentMonitor:
             except Exception as exc:
                 self._failures += 1
                 self._last_error = f"{type(exc).__name__}: {exc}"
-                logger.exception("B站评论轮询异常")
+                # 上游/网络类异常可重试，降级为 WARNING，不触发自修复。
+                log_failure = (
+                    logger.opt(exception=True).warning
+                    if is_ai_upstream_error(exc)
+                    else logger.exception
+                )
+                log_failure("B站评论轮询异常")
                 # 异常也要推进下一次轮询时间，否则循环会每秒重试、刷屏日志。
                 self._next_poll_at = time.monotonic() + self.next_poll_interval
             await asyncio.sleep(1.0)
@@ -352,7 +359,12 @@ class BilibiliCommentMonitor:
             except Exception as exc:
                 self._failures += 1
                 self._last_error = f"{type(exc).__name__}: {exc}"
-                logger.exception(
+                log_failure = (
+                    logger.opt(exception=True).warning
+                    if is_ai_upstream_error(exc)
+                    else logger.exception
+                )
+                log_failure(
                     f"B站评论回复异常（oid={event.oid} rpid={event.parent_id}），已回池重试：{self._last_error}"
                 )
                 self._pending[key] = event

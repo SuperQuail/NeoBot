@@ -141,16 +141,16 @@ flowchart TD
     A["render_template(template, values)"] --> B{"模板全空白?"}
     B -- 是 --> B1["返回空字符串"]
     B -- 否 --> C["template_placeholders 扫描真实占位符"]
-    C --> D["先把 {{ 与 }} 换成哨兵<br/>避免把字面量花括号当占位符"]
-    D --> E["safe_format(template, **values)"]
-    E --> F["strip_empty_tag_blocks 循环删除空区块"]
-    F --> G["压缩连续空行并 strip"]
+    C --> D["safe_format 单遍替换 {名字} 占位符<br/>{{ / }} 转义为字面量花括号"]
+    D --> E["strip_empty_tag_blocks 循环删除空区块"]
+    E --> F["压缩连续空行并 strip"]
 ```
 
 三条容易踩的规则（`prompt/render.py`，全仓唯一实现，绕开它就会出现行为分叉）：
 
 1. 占位符只认 `{name}` 形式，且名字必须是 `[A-Za-z_][A-Za-z0-9_]*`；
-2. 想写**字面量**花括号必须写成 `{{` / `}}`，否则会被当占位符；
+2. JSON / 代码示例里的其它花括号（如 `{"text":"...","raw":true}`）按字面保留；
+   要让 `{name}` 这种形态保持原样则写 `{{` / `}}`；
 3. 只含空白的 XML 风格区块（如 `<群友信息>` 与 `</群友信息>` 之间只有换行）**会被删掉**，
    所以可选区块可以放心写在模板里，不需要在 Python 侧拼字符串。
 </details>

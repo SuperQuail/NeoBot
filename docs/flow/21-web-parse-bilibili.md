@@ -6,7 +6,7 @@ covers:
   - app/src/neobot_app/analysis/
   - app/src/neobot_app/bilibili/
 verified_against: a46bb0f2
-verified_hash: 822bebd10283
+verified_hash: 19071e4a3448
 ---
 
 # 21 网页解析 · 音频 · 本地分析 · 视频抽帧
@@ -179,3 +179,4 @@ Windows 读句柄不允许删除共享时，整目录改名会失败；发布不
 * **本地分析不调模型**：面板「分析」页不计费、不受限速。
 * **同 BV 不共享发布路径**：第二次抽帧可能在第一次视觉 await 期间完成，不能替换第一份拼图。
 * **Task 取消不等于线程退出**：退出循环时仍需等待真实 writer 的清理，不能靠 asyncio Task.done 判断写入结束。
+* **B 站回复/轮询的上游异常降级为 WARNING**：评论/私信轮询与回复、动态日记里 AI 上游与网络类异常记 WARNING（不触发自修复），其余异常保留 ERROR/exception（`utils/ai_upstream.py`）。

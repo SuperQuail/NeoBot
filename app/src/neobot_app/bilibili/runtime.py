@@ -32,6 +32,7 @@ from neobot_app.skills.bilibili_tools import (
     BilibiliUserSkill,
     BilibiliVideoSkill,
 )
+from neobot_app.utils.ai_upstream import is_ai_upstream_error
 from neobot_contracts.ports.logging import Logger, NullLogger
 
 
@@ -336,9 +337,17 @@ class BilibiliRuntime:
                 result = await self.diary.run()
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 # 单次失败只记日志，主循环与后续调度继续。
-                self._logger.exception("B站动态日记执行失败")
+                if is_ai_upstream_error(exc):
+                    self._logger.warning(
+                        "B站动态日记执行失败",
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                        exc_info=True,
+                    )
+                else:
+                    self._logger.exception("B站动态日记执行失败")
                 continue
             if not result.get("ok"):
                 self._logger.warning(

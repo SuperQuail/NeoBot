@@ -3,7 +3,7 @@ flow: 15-drawing
 covers:
   - app/src/neobot_app/drawing/
 verified_against: a46bb0f2
-verified_hash: 1daae52057ce
+verified_hash: 6add682bcc92
 ---
 
 # 15 绘画子系统：提交判据 · 参考图接口分派 · 落盘清理 · 通知回执
@@ -477,3 +477,5 @@ flowchart TD
 14. **面板看不到后台绘图**：`dashboard/api.py:788` 用 `getattr(drawing_manager, "list_active")`
     探测，而 `BackgroundDrawingManager` 没有这个方法 → `payload["background"]` 静默为空
     （相邻图 09b 的范围，改动时记得同步）。
+15. **生图与图库解析的上游错误降级为 WARNING**：生图接口 4xx/5xx、响应体解析失败、图库图片
+    视觉解析失败都是 AI 上游异常，记 WARNING 不进自修复（`generation.py` / `sidecars.py`）。

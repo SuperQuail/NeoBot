@@ -19,6 +19,7 @@ from neobot_contracts.ports.logging import Logger, NullLogger
 
 from neobot_app.prompt.assets import raw_text
 from neobot_app.time_context import epoch_seconds, from_epoch_seconds, monotonic_seconds
+from neobot_app.utils.formater import safe_format
 
 # 睡眠剩余时间播报间隔(秒)
 SLEEP_TICKER_INTERVAL_SECONDS = 60
@@ -38,42 +39,6 @@ DEFAULT_SLEEP_CMD_PROMPT = raw_text("sleep_cmd")
 DEFAULT_AWAKE_CMD_PROMPT = raw_text("awake_cmd")
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*$", re.IGNORECASE)
-# 占位符只认「标识符形态」的花括号：未知占位符原样保留，畸形花括号不报错
-_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
-
-#: 双花括号（提示词系统的字面量转义约定）的临时哨兵。
-#: 哨兵本身不含花括号，因此不会被第二轮占位符替换命中。
-_NUL = chr(0)
-_ESCAPED_OPEN = _NUL + "O" + _NUL
-_ESCAPED_CLOSE = _NUL + "C" + _NUL
-
-
-def safe_format(template: str, **values: Any) -> str:
-    """安全地把模板里的占位符替换为给定值。
-
-    与提示词系统的约定一致：
-    - 未知占位符**原样保留**（便于发现拼错的占位符）；
-    - 模板里缺少某个占位符**不报错**；
-    - 畸形花括号（嵌套、落单）不报错，只替换能识别的部分；
-    - 双层花括号渲染成字面量单层花括号；
-    - 值里的花括号不会被二次替换。
-    """
-    text = "" if template is None else str(template)
-    text = (
-        text.replace(chr(123) * 2, _ESCAPED_OPEN)
-        .replace(chr(125) * 2, _ESCAPED_CLOSE)
-    )
-
-    def _replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in values:
-            return match.group(0)
-        value = values[key]
-        return "" if value is None else str(value)
-
-    text = _PLACEHOLDER_RE.sub(_replace, text)
-    return text.replace(_ESCAPED_OPEN, chr(123)).replace(_ESCAPED_CLOSE, chr(125))
-
 
 _UNIT_SECONDS = {"": 60, "s": 1, "m": 60, "h": 3600, "d": 86400}
 

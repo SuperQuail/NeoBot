@@ -158,7 +158,8 @@ class SidecarsMixin:
             text = content.strip() if isinstance(content, str) else str(content).strip()
             return text or "[解析失败]"
         except Exception as exc:
-            self._logger.error("图库图片解析失败", file=str(file_path), error=str(exc))
+            # 视觉模型上游异常：记 WARNING，不触发自修复。
+            self._logger.warning("图库图片解析失败", file=str(file_path), error=str(exc))
             return "[解析失败]"
 
     async def _get_existing(self, image_id: str) -> CreatorImageRecord | None:
