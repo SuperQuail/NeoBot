@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a9",
-  "created_at": "2026-12-21T13:59:20.662846245Z",
+  "version": "3.0.0-a10",
+  "created_at": "2026-12-22T02:58:06.762689618Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:76287347d9f9c7f7ba036a8eba94409323276da297283488836bb565a7074ecd",
+  "fingerprint": "sha256:2c2ff4fe05ff52d26205fb7a5e8d5fd0bee6f3e54c6c487536a774c8f357d923",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-21T13:59:20.662846666Z"
+    "at": "2026-12-22T02:58:06.762690109Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a8",
-      "next": "3.0.0-a9",
+      "current": "3.0.0-a9",
+      "next": "3.0.0-a10",
       "bump": "major",
-      "tag": "v3.0.0a9",
+      "tag": "v3.0.0a10",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a9",
-      "tag": "v3.0.0a9",
-      "previous_tag": "v3.0.0a8",
+      "version": "3.0.0-a10",
+      "tag": "v3.0.0a10",
+      "previous_tag": "v3.0.0a9",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -307,6 +307,21 @@
       "author": "Tang-Tian-dev"
     },
     {
+      "file": ".changes/structured-safe-format.md",
+      "type": "fix",
+      "scope": "prompt",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "提示词模板格式化改为单遍正则替换，模板中的 JSON / 代码示例花括号不再被 `str.format_map` 误判为畸形占位符，消除了 `复杂回复` 等提示词每次渲染都触发的 WARNING。\n\n- `utils/formater.safe_format` 与 `runtime/sleep_service.safe_format` 合并为同一份实现：只替换 `{名字}` 标识符占位符，`{{` / `}}` 转义、未知占位符原样保留、值内花括号不二次替换的约定保持不变；\n- 更新 `prompts.toml` 顶部说明与提示词系统文档。",
+      "commit": "5edce44a5f501120a94a551ba146af91dbf04d88",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/5edce44a5f501120a94a551ba146af91dbf04d88",
+      "pull_number": 415,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/415",
+      "author": "Tang-Tian-dev"
+    },
+    {
       "file": ".changes/tool-history-hygiene.md",
       "type": "fix",
       "scope": "chat",
@@ -320,6 +335,21 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/14e7b63cbe331fe2fed7c6821b5d948d605614b4",
       "pull_number": 401,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/401",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/upstream-log-level.md",
+      "type": "fix",
+      "scope": "logging",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "将 AI 上游异常（网络波动/超时/限流/欠费与余额不足/鉴权失败/上游 4xx·5xx/上游回包解析失败）的日志等级从 ERROR 降级为 WARNING，避免这类可重试的外部故障触发自修复；本地缺陷仍按 ERROR 记录。\n\n- 新增 `utils/ai_upstream.py`，沿异常的 `original` / `__cause__` / `__context__` / ExceptionGroup 链检查类型、HTTP 状态码与错误文本，统一判定 AI 上游异常；\n- 回复失败、生图与图库视觉解析、B 站评论/私信轮询与回复/动态日记、目标驱动器任务失败、会话工具失败、图片解析兜底按异常来源选择 WARNING/ERROR；\n- 同步流程图与日志文档。",
+      "commit": "5edce44a5f501120a94a551ba146af91dbf04d88",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/5edce44a5f501120a94a551ba146af91dbf04d88",
+      "pull_number": 415,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/415",
       "author": "Tang-Tian-dev"
     },
     {
@@ -344,11 +374,13 @@
     ".changes/agno-magpie.md",
     ".changes/archive-shutdown-timeout.md",
     ".changes/cache-prefix-stability.md",
+    ".changes/group-cache-numbering.md",
     ".changes/magpie-assign-reload.md",
     ".changes/magpie-callers.md",
     ".changes/magpie-http-performance.md",
     ".changes/magpie-memory.md",
     ".changes/magpie-remote-proxy.md",
+    ".changes/magpie-upgrade.md",
     ".changes/schema-backup.md",
     ".changes/session-400-recovery.md",
     ".changes/tool-history-hygiene.md",
