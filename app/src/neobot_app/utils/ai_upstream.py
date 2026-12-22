@@ -43,6 +43,9 @@ _TYPE_MARKERS = (
     "imagegenerationerror",
 )
 
+#: 通用包装器片段：ProviderError 也可能包住本地缺陷，有因果链时交给链上具体异常判定。
+_WRAPPER_TYPE_MARKERS = ("providererror",)
+
 #: 异常文本（或事件里保存的错误字符串）出现这些片段即视为上游异常。
 _TEXT_MARKERS = (
     "providererror",
@@ -154,14 +157,34 @@ def _exception_status(exc: BaseException) -> int | None:
     return None
 
 
+def _nested_exceptions(exc: BaseException) -> list[BaseException]:
+    nested: list[BaseException] = []
+    for attr in ("original", "__cause__", "__context__"):
+        child = getattr(exc, attr, None)
+        if isinstance(child, BaseException):
+            nested.append(child)
+    group = getattr(exc, "exceptions", None)
+    if isinstance(group, (list, tuple)):
+        nested.extend(item for item in group if isinstance(item, BaseException))
+    return nested
+
+
 def _type_looks_upstream(exc: BaseException) -> bool:
     if isinstance(exc, (TimeoutError, ConnectionError, httpx.HTTPError)):
         return True
-    for cls in type(exc).__mro__:
-        name = cls.__name__.casefold()
-        if any(marker in name for marker in _TYPE_MARKERS):
-            return True
-    return False
+    markers = {
+        marker
+        for cls in type(exc).__mro__
+        for marker in _TYPE_MARKERS
+        if marker in cls.__name__.casefold()
+    }
+    if not markers:
+        return False
+    # ProviderError / ModelProviderError 是通用包装器：带因果链时交给链上的
+    # 具体异常判定，避免把包在里面的本地 ValueError / KeyError 误判为上游。
+    if markers <= set(_WRAPPER_TYPE_MARKERS) and _nested_exceptions(exc):
+        return False
+    return True
 
 
 def _text_looks_upstream(text: str) -> bool:
@@ -182,13 +205,7 @@ def _iter_exception_chain(exc: BaseException) -> Iterator[BaseException]:
             continue
         seen.add(id(current))
         yield current
-        for attr in ("original", "__cause__", "__context__"):
-            nested = getattr(current, attr, None)
-            if isinstance(nested, BaseException):
-                stack.append(nested)
-        group = getattr(current, "exceptions", None)
-        if isinstance(group, (list, tuple)):
-            stack.extend(item for item in group if isinstance(item, BaseException))
+        stack.extend(_nested_exceptions(current))
 
 
 def is_ai_upstream_error_text(text: str | None) -> bool:

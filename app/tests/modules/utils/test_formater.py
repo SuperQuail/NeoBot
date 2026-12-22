@@ -37,6 +37,15 @@ def test_safe_format_formats_non_string_values() -> None:
     assert result == "年龄18，状态True"
 
 
+def test_safe_format_renders_none_as_empty_string() -> None:
+    assert safe_format("a{x}b", x=None) == "ab"
+
+
+def test_safe_format_leaves_format_spec_literal() -> None:
+    """只支持裸 {名字} 占位符；格式说明符不解析，按字面保留。"""
+    assert safe_format("{price:.2f}", price=1.5) == "{price:.2f}"
+
+
 def test_safe_format_tolerates_positional_placeholder() -> None:
     """Arrange: 位置式占位符 {0}(本函数只支持关键字);Act: safe_format;
     Assert: 不抛异常,无法替换的部分原样保留。"""

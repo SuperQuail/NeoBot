@@ -39,6 +39,31 @@ def test_wrapped_provider_error_is_upstream() -> None:
     assert is_ai_upstream_error(wrapped)
 
 
+def test_provider_error_without_cause_is_upstream() -> None:
+    assert is_ai_upstream_error(_ModelProviderError("upstream failed"))
+
+
+def test_provider_error_wrapping_local_defect_is_not_upstream() -> None:
+    class _ProviderError(Exception):
+        def __init__(self, message: str, original: BaseException | None = None) -> None:
+            super().__init__(message)
+            self.original = original
+
+    wrapped = _ProviderError("ValueError: prompt 不能为空", ValueError("prompt 不能为空"))
+
+    assert not is_ai_upstream_error(wrapped)
+
+
+def test_exception_group_matches_nested_evidence() -> None:
+    upstream = ExceptionGroup(
+        "calls failed", [ValueError("local"), httpx.ConnectError("connection refused")]
+    )
+    local = ExceptionGroup("calls failed", [ValueError("local"), KeyError("config")])
+
+    assert is_ai_upstream_error(upstream)
+    assert not is_ai_upstream_error(local)
+
+
 def test_error_with_upstream_status_attribute_is_upstream() -> None:
     class _ProviderResponseError(Exception):
         status_code = 402
