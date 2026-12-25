@@ -15,7 +15,7 @@ covers:
   - app/src/neobot_app/runtime/local_control.py
   - app/src/neobot_app/runtime/connection_readiness.py
 verified_against: a46bb0f2
-verified_hash: 1ea40016aa85
+verified_hash: 966df4f1b22c
 ---
 
 # 01 启动装配 / 停机 / 软重启 / 待机
