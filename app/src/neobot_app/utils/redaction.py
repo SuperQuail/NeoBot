@@ -16,7 +16,10 @@ _SECRET_VALUE_RE = re.compile(
 #: 没有键名的裸密钥形态（``sk-proj-...``）。
 _BARE_SECRET_KEY_RE = re.compile(r"sk-[A-Za-z0-9_-]{8,}")
 #: URL 内嵌凭据：``https://user:password@host``。
-_URL_USERINFO_RE = re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+#: scheme / 凭据段都限量词：无界 ``[a-z0-9+.-]*`` 在长串（如整条 SQL）上会灾难性回溯。
+_URL_USERINFO_RE = re.compile(
+    r"(?i)([a-z][a-z0-9+.-]{0,15}://)[^/\s:@]{1,256}:[^\s@]{1,256}@"
+)
 #: 内部委托上下文可能承载完整聊天内容，同样不能进入日志。
 _INTERNAL_CONTEXT_RE = re.compile(
     r"(?i)([\"']?_delegate_context[\"']?\s*[:=]\s*)"
