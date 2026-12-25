@@ -89,7 +89,7 @@ def safe_fields(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, dict):
         result = {}
         for key, item in islice(value.items(), 100):
-            key = redact_sensitive(_text(key))[:200]
+            key = _bounded_redact(_text(key), 200)
             result[key] = REDACTED if _SECRET_FIELD.search(key) else safe_fields(item, depth=depth + 1)
         if len(value) > 100:
             result["<truncated>"] = len(value) - 100
@@ -141,7 +141,7 @@ def normalize_record(record: dict[str, Any]) -> bool:
     source = extra.get("_neobot_source", {})
     exception = _safe_exception(record.get("exception"))
     rich_trace = safe_rich_trace(record.get("exception"), redact_sensitive)
-    module = redact_sensitive(_text(extra.get("module_name") or record.get("name") or "root"))
+    module = _bounded_redact(_text(extra.get("module_name") or record.get("name") or "root"), 200)
     extra.clear()
     extra.update(
         module_name=module,
