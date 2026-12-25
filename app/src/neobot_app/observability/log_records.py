@@ -13,10 +13,24 @@ from typing import Any
 from .log_exceptions import safe_rich_trace
 
 REDACTED = "***REDACTED***"
+#: 单条日志消息的字符上限。SQL 回显（aiosqlite 打印整条 INSERT 与参数）、内嵌 JSON 会把
+#: 一行放大到 MB 级；脱敏、序列化与落盘都在事件循环线程里同步执行，一条 20 万字符以上的
+#: 消息就能卡住循环数十秒。先截断到上限再脱敏，超长部分只留前缀与省略长度。
+MAX_MESSAGE_CHARS = 8000
+#: 字段单个字符串值的上限（一条日志可带多个字段，与消息分开计量）。
+MAX_FIELD_TEXT_CHARS = 4000
+#: 异常堆栈文本的上限：异常消息本身可能内嵌 MB 级响应体，格式化后再截断。
+MAX_TRACEBACK_CHARS = 32000
+_TRUNCATED_TEMPLATE = "…<truncated {count} chars>"
+#: 正则里的量词上限：无界字符类（如 ``[a-z0-9+.-]*``）在长串上会灾难性回溯。
+#: URL scheme 最长为 16 字符（如 chrome-extension）；凭据部分各留 256 字符余量。
+_SCHEME_MAX_TRAILING = 15
+_USERINFO_MAX_CHARS = 256
+
 _PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{8,}"),
     re.compile(
-        r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_]*"
+        r"(?i)(?<![A-Za-z0-9])[A-Za-z0-9_]{0,64}"
         r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|password|"
         r"passwd|pwd|secret|credential|authorization)"
         r"\s*[=:]\s*(?:(?:bearer|token)\s+)?[^\s,;\"']+"
@@ -26,7 +40,10 @@ _PATTERNS = (
         r"(?i)(?<![A-Za-z0-9])(?:password|passwd|pwd|secret|token|api[_-]?key)"
         r"(?:\s+is)?\s*[=:]?\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{6,}"
     ),
-    re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@"),
+    re.compile(
+        rf"(?i)([a-z][a-z0-9+.-]{{0,{_SCHEME_MAX_TRAILING}}}://)"
+        rf"[^/\s:@]{{1,{_USERINFO_MAX_CHARS}}}:[^\s@]{{1,{_USERINFO_MAX_CHARS}}}@"
+    ),
 )
 _SECRET_FIELD = re.compile(
     r"(?i)(?:api[_-]?key|apikey|token|password|passwd|pwd|secret|"
@@ -40,6 +57,18 @@ def redact_sensitive(text: str) -> str:
         replacement = rf"\1{REDACTED}@" if pattern is _PATTERNS[-1] else REDACTED
         text = pattern.sub(replacement, text)
     return text
+
+
+def _truncate(text: str, limit: int) -> str:
+    """超长文本只保留前 ``limit`` 个字符，并标注被省略的长度。"""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + _TRUNCATED_TEMPLATE.format(count=len(text) - limit)
+
+
+def _bounded_redact(text: str, limit: int) -> str:
+    """先截断再脱敏：脱敏正则只跑在有界长度上，长 SQL/JSON 不再拖住事件循环。"""
+    return redact_sensitive(_truncate(text, limit))
 
 
 def _text(value: Any) -> str:
@@ -60,7 +89,7 @@ def safe_fields(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, dict):
         result = {}
         for key, item in islice(value.items(), 100):
-            key = redact_sensitive(_text(key))[:200]
+            key = _bounded_redact(_text(key), 200)
             result[key] = REDACTED if _SECRET_FIELD.search(key) else safe_fields(item, depth=depth + 1)
         if len(value) > 100:
             result["<truncated>"] = len(value) - 100
@@ -70,8 +99,7 @@ def safe_fields(value: Any, *, depth: int = 0) -> Any:
         if len(value) > 100:
             items.append(f"<{len(value) - 100} more items>")
         return items
-    text = redact_sensitive(_text(value))
-    return text if len(text) <= 4000 else text[:4000] + "…<truncated>"
+    return _bounded_redact(_text(value), MAX_FIELD_TEXT_CHARS)
 
 
 def _safe_exception(exc: Any) -> dict[str, str] | None:
@@ -97,8 +125,8 @@ def _safe_exception(exc: Any) -> dict[str, str] | None:
     strip_source(summary)
     return {
         "type": redact_sensitive(exc_type.__name__),
-        "message": redact_sensitive(_text(exc_value)),
-        "traceback": redact_sensitive("".join(summary.format())).rstrip(),
+        "message": _bounded_redact(_text(exc_value), MAX_MESSAGE_CHARS),
+        "traceback": _bounded_redact("".join(summary.format()), MAX_TRACEBACK_CHARS).rstrip(),
     }
 
 
@@ -113,7 +141,7 @@ def normalize_record(record: dict[str, Any]) -> bool:
     source = extra.get("_neobot_source", {})
     exception = _safe_exception(record.get("exception"))
     rich_trace = safe_rich_trace(record.get("exception"), redact_sensitive)
-    module = redact_sensitive(_text(extra.get("module_name") or record.get("name") or "root"))
+    module = _bounded_redact(_text(extra.get("module_name") or record.get("name") or "root"), 200)
     extra.clear()
     extra.update(
         module_name=module,
@@ -123,7 +151,7 @@ def normalize_record(record: dict[str, Any]) -> bool:
         _neobot_rich_trace=rich_trace,
         _neobot_source=safe_fields(source),
     )
-    record["message"] = redact_sensitive(record["message"])
+    record["message"] = _bounded_redact(str(record["message"]), MAX_MESSAGE_CHARS)
     # 不让下游 formatter/Rich 再次渲染原始 traceback；异常数据已独立保留。
     record["exception"] = None
     return True
@@ -141,7 +169,7 @@ def record_payload(record: Any) -> dict[str, Any]:
         except ValueError:
             timestamp = 0.0
     return {
-        "message": redact_sensitive(record["message"]),
+        "message": _bounded_redact(str(record["message"]), MAX_MESSAGE_CHARS),
         "level": record["level"].name,
         "time": str(when),
         "timestamp": timestamp,

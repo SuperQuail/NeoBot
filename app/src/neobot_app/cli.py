@@ -35,6 +35,7 @@ from neobot_app.runtime.instance_lease import InstanceAlreadyRunning, InstanceLe
 from neobot_app.runtime.application import ConnectionTimeoutError
 from neobot_app.observability.startup_display import display_banner, display_startup_result
 from neobot_app.observability.log_exceptions import install_exception_hooks
+from neobot_app.observability.loop_errors import install_loop_exception_handler
 from neobot_app.utils.http import sanitize_no_proxy_environment
 from neobot_app.cli_parts.doctor import cmd_doctor, cmd_install_browser
 from neobot_app.cli_parts.init import cmd_init
@@ -51,6 +52,9 @@ async def _run_instance() -> bool:
     """运行一轮；只有所有旧运行时与核心清理确认完成，才允许进程重启。"""
     startup_started_at = time.monotonic()
     loop = asyncio.get_running_loop()
+    # Windows Proactor 清理半开连接时抛出的连接重置是良性噪声，默认处理器会把它记成
+    # ERROR 并反复唤醒自修复；主循环先装上过滤器，其余异常照常上抛。
+    install_loop_exception_handler(loop)
     state: dict[str, Any] = {"application": None, "stopping": False, "controller": None}
 
     def request_stop() -> None:
