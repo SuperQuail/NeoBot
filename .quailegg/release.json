@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "version": "3.0.0-a10",
-  "created_at": "2026-12-22T02:58:06.762689618Z",
+  "version": "3.0.0-a11",
+  "created_at": "2026-12-25T11:14:44.009610619Z",
   "mode": "pr",
   "channel": "alpha",
-  "fingerprint": "sha256:2c2ff4fe05ff52d26205fb7a5e8d5fd0bee6f3e54c6c487536a774c8f357d923",
+  "fingerprint": "sha256:8dc744bd90294e8fe06bbf18e48d81cd088ca3772bfb642f946ef82bf40e4c9f",
   "repo": {
     "host": "github.com",
     "owner": "SuperQuail",
@@ -18,95 +18,95 @@
       "uv run pytest --strict-markers -m \"not browser and not network and not slow and not llm\""
     ],
     "skipped": false,
-    "at": "2026-12-22T02:58:06.762690109Z"
+    "at": "2026-12-25T11:14:44.00961114Z"
   },
   "packages": [
     {
       "name": "python@neobot",
       "path": ".",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": false
     },
     {
       "name": "python@neobot-app",
       "path": "app",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-contracts",
       "path": "packages/contracts",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-adapter",
       "path": "packages/adapter",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-chat",
       "path": "packages/chat",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-memory",
       "path": "packages/memory",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-modloader",
       "path": "packages/modloader",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     },
     {
       "name": "python@neobot-storage",
       "path": "packages/storage",
       "resolver": "python",
-      "current": "3.0.0-a9",
-      "next": "3.0.0-a10",
+      "current": "3.0.0-a10",
+      "next": "3.0.0-a11",
       "bump": "major",
-      "tag": "v3.0.0a10",
+      "tag": "v3.0.0a11",
       "publish": true
     }
   ],
   "releases": [
     {
-      "version": "3.0.0-a10",
-      "tag": "v3.0.0a10",
-      "previous_tag": "v3.0.0a9",
+      "version": "3.0.0-a11",
+      "tag": "v3.0.0a11",
+      "previous_tag": "v3.0.0a10",
       "packages": [
         "python@neobot",
         "python@neobot-adapter",
@@ -181,6 +181,21 @@
       "commit_url": "https://github.com/SuperQuail/NeoBot/commit/2e8f93832bc54c0c70169efdc5cafe6de79b24c3",
       "pull_number": 411,
       "pull_url": "https://github.com/SuperQuail/NeoBot/pull/411",
+      "author": "Tang-Tian-dev"
+    },
+    {
+      "file": ".changes/log-redaction-noise.md",
+      "type": "fix",
+      "scope": "logging",
+      "bump": "patch",
+      "packages": [
+        "python@neobot-app"
+      ],
+      "body": "修复巨型日志行的脱敏正则灾难性回溯（事件循环长卡顿）与 Windows Proactor 连接重置噪声反复唤醒自修复：\n\n- 日志消息（≤8000 字符）、字段值（≤4000）、异常 message / traceback 改为先截断后脱敏，MB 级 aiosqlite SQL 回显不再撑爆脱敏、序列化与写盘；\n- URL 内嵌凭据与 key 名前缀正则收紧量词上限，消除长串上的灾难性回溯（20 万字符消息从 \u003e60 s 降到毫秒级）；`utils/redaction.py` 同一正则同步收紧；\n- 主事件循环安装异常处理器：只忽略 `_ProactorBasePipeTransport` 等清理回调里的连接重置类异常（记一条 DEBUG），其余异常照常交给默认处理器与自修复。",
+      "commit": "212be39f8a246e2ddff665b2fe77d2f268122b5a",
+      "commit_url": "https://github.com/SuperQuail/NeoBot/commit/212be39f8a246e2ddff665b2fe77d2f268122b5a",
+      "pull_number": 419,
+      "pull_url": "https://github.com/SuperQuail/NeoBot/pull/419",
       "author": "Tang-Tian-dev"
     },
     {
@@ -383,7 +398,9 @@
     ".changes/magpie-upgrade.md",
     ".changes/schema-backup.md",
     ".changes/session-400-recovery.md",
+    ".changes/structured-safe-format.md",
     ".changes/tool-history-hygiene.md",
+    ".changes/upstream-log-level.md",
     ".changes/user-context-sync.md"
   ],
   "qegg": {
