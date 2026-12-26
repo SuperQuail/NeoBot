@@ -131,6 +131,7 @@ NeoBot 的核心是一个多 Agent 系统：主回复 Agent 负责对话与任�
 - 运行预算：`timeout_seconds` 默认 7200s（2 小时）；工具轮次不设上限（靠总超时兜底），上下文超过约 12 万字符时自动调用 `runtime/compact` 压缩较早消息，避免上下文膨胀导致诊断失败
 - 节流：`min_interval_seconds`（默认 300s）、`daily_limit`（默认每日 5 次，防止费用失控）
 - 接收人：`admin_account`，留空回退到 `chat.admin_accounts[0]`
+- 结果通知会附带异常发生的相对时间（如「最早约 2 小时前，最近一次约 15 分钟前」），时间为发送通知时重新计算的近似值，便于判断报告是否已经过时
 
 ## 主 Agent 执行循环
 
