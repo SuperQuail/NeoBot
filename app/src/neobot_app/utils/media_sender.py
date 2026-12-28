@@ -19,7 +19,7 @@ def prepare_image_segment(file_server: FileServer, file_path: Path) -> Dict[str,
     - 启用：调用 register_file 获取 HTTP URL
     - 禁用：使用 file:/// 本地路径
 
-    data.local_path 始终附本地路径：官方适配器用它走分片上传，避免 QQ 去拉
+    data.local_path 始终附本地路径：官方适配器用它上传本地图片，避免 QQ 去拉
     127.0.0.1 的文件服务器 URL；OneBot 仍只读 file 字段。
     """
     if not file_path.exists():

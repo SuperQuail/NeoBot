@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
 
+from neobot_adapter.model.response import SendMsgResponse
 from neobot_app.emoji.service import EmojiService
 from neobot_storage import create_engine, make_uow_factory
 from neobot_storage.models import Base
@@ -121,6 +123,33 @@ async def test_send_sticker_sends_image_and_records_usage(tmp_path):
         assert segments[0]["type"] == "image"
         assert service.get_entry(imported.number).use_count == 2
     finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_failed_sticker_send_does_not_increment_usage(tmp_path):
+    engine, setup = _engine_factory(tmp_path)
+    await setup()
+    uow_factory = make_uow_factory(engine)
+    adapter = _FakeAdapter()
+    failure = SendMsgResponse(status="failed", retcode=1404, message="被动回复目标已过期")
+    adapter.send = AsyncMock(return_value=failure)
+    service = EmojiService(
+        data_dir=tmp_path,
+        uow_factory=uow_factory,
+        adapter=adapter,
+        file_server=_FakeFileServer(),
+    )
+
+    try:
+        imported = await service.add_image_bytes(_png_bytes(), file_name="sticker.png")
+        assert await service.send_sticker(imported.number, group_id="group-openid") is failure
+        assert service.get_entry(imported.number).use_count == 0
+        async with uow_factory() as uow:
+            persisted = await uow.emojis.get_by_hash(imported.entry.file_hash)
+        assert persisted.use_count == 0
+    finally:
+        await service.stop()
         await engine.dispose()
 
 

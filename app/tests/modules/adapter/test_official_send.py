@@ -185,17 +185,32 @@ async def test_passive_limit_is_four_for_private(workdir) -> None:
     assert results[4].status == "failed"
 
 
+@pytest.mark.parametrize("elapsed", [301.0, 3599.0])
+async def test_group_passive_reply_remains_valid_for_an_hour(workdir, elapsed) -> None:
+    now = [0.0]
+    sender, api, identity, passive, _message_ids = _sender(workdir, clock=lambda: now[0])
+    conversation = _group(identity)
+    _remember(passive, conversation)
+
+    now[0] = elapsed
+    result = await sender.send(conversation, "耗时任务完成")
+
+    assert result.status == "ok"
+    assert api.calls[0]["body"]["msg_id"] == "ROBOT1.0_user-msg"
+
+
 async def test_expired_passive_target_fails_explicitly(workdir) -> None:
     now = [0.0]
     sender, api, identity, passive, _message_ids = _sender(workdir, clock=lambda: now[0])
     conversation = _group(identity)
     _remember(passive, conversation)
 
-    now[0] = 301.0
+    now[0] = 3601.0
     result = await sender.send(conversation, "过期后的回复")
 
     assert result.status == "failed"
     assert "过期" in (result.message or "")
+    assert "60 分钟" in result.message
     assert api.calls == []
 
 
@@ -735,6 +750,17 @@ async def test_api_accepts_empty_delete_response(workdir) -> None:
     api = _api(workdir, _FakeSession(_EmptyResponse(204)))
 
     assert await api.request("DELETE", "/v2/users/u/messages/1") == {}
+
+
+async def test_direct_upload_preserves_non_json_size_error(workdir) -> None:
+    class GatewayResponse(_EmptyResponse):
+        async def text(self) -> str:
+            return "<html>Request Entity Too Large</html>"
+
+    api = _api(workdir, _FakeSession(GatewayResponse(413)))
+    with pytest.raises(OfficialApiError) as excinfo:
+        await api.request("POST", "/v2/users/u/files", body={"file_data": "YWJj", "file_type": 1})
+    assert excinfo.value.status == 413
 
 
 async def test_api_retries_once_after_401(workdir) -> None:

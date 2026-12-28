@@ -6,11 +6,13 @@ import io
 import itertools
 import os
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from PIL import Image
 
+from neobot_adapter.model.response import SendMsgResponse
 from neobot_app.drawing.config import DrawServiceConfig
 from neobot_app.drawing.service import CreatorImageService
 from neobot_storage import create_engine, make_uow_factory
@@ -55,6 +57,52 @@ def _explode(*args, **kwargs):
 
 async def _always_public(url: str) -> bool:
     return True
+
+
+@pytest.mark.parametrize("mode", ["official", "onebot"])
+async def test_image_delivery_uses_adapter_timeouts_only_for_official(tmp_path, monkeypatch, mode):
+    from neobot_adapter import AdapterSettings, SwitchableAdapter
+
+    service, engine, _ = await _make_service(tmp_path, monkeypatch)
+    try:
+        path = tmp_path / "image.png"
+        path.write_bytes(_png_bytes())
+        service._file_server = SimpleNamespace(_enabled=False)
+        service._adapter = SwitchableAdapter(AdapterSettings(mode=mode), data_dir=tmp_path)
+        monkeypatch.setattr(service, "_get_io_timeout_seconds", lambda: 0.0)
+        send = AsyncMock(return_value=SendMsgResponse(status="ok", retcode=0))
+        monkeypatch.setattr(service._adapter, "send", send)
+        if mode == "official":
+            await service.send_image_by_path(str(path), group_id="group-openid")
+            send.assert_awaited_once()
+        else:
+            with pytest.raises(TimeoutError):
+                await service.send_image_by_path(str(path), group_id="1234")
+            send.assert_not_awaited()
+    finally:
+        await service.close()
+        await engine.dispose()
+
+
+@pytest.mark.parametrize("by_path", [False, True])
+async def test_image_delivery_reports_failed_receipt(tmp_path, monkeypatch, by_path):
+    service, engine, _ = await _make_service(tmp_path, monkeypatch)
+    try:
+        path = tmp_path / "image.png"
+        path.write_bytes(_png_bytes())
+        service._get_existing = AsyncMock(return_value=SimpleNamespace(file_path=str(path)))
+        service._file_server = SimpleNamespace(_enabled=False)
+        failure = SendMsgResponse(status="failed", retcode=1404, message="被动回复目标已过期")
+        service._adapter = SimpleNamespace(send=AsyncMock(return_value=failure))
+        with pytest.raises(RuntimeError, match="被动回复目标已过期"):
+            if by_path:
+                await service.send_image_by_path(str(path), user_id="user-openid")
+            else:
+                await service.send_image(image_id="g_image", group_id="group-openid")
+        service._adapter.send.assert_awaited_once()
+    finally:
+        await service.close()
+        await engine.dispose()
 
 
 async def test_list_images_does_not_hash_disk_files(tmp_path, monkeypatch):

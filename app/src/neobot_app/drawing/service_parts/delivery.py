@@ -50,12 +50,7 @@ class DeliveryMixin:
         else:
             raise ValueError("未指定 group_id 或 user_id，无法确定发送目标")
 
-        if self._file_server is None:
-            raise RuntimeError("file_server not initialized")
-        await asyncio.wait_for(
-            _media_send_image(self._file_server, self._adapter, conversation_ref, path),
-            timeout=self._get_io_timeout_seconds(),
-        )
+        await self._deliver_image(conversation_ref, path)
 
     async def send_image_by_path(
         self,
@@ -76,12 +71,28 @@ class DeliveryMixin:
             conversation_ref = ConversationRef(kind="private", id=user_id)
         else:
             raise ValueError("未指定 group_id 或 user_id")
+        await self._deliver_image(conversation_ref, path)
+
+    async def _deliver_image(self, conversation_ref: ConversationRef, path: Path) -> None:
+        from neobot_adapter import SwitchableAdapter
+        from neobot_adapter.official import OfficialAdapter
+
+        from neobot_app.reply.sender import send_response_ok
+
         if self._file_server is None:
             raise RuntimeError("file_server not initialized")
-        await asyncio.wait_for(
-            _media_send_image(self._file_server, self._adapter, conversation_ref, path),
-            timeout=self._get_io_timeout_seconds(),
+        # 官方上传和最终发图各有超时，不能用一次普通 I/O 的时限截断两步。
+        official = isinstance(self._adapter, OfficialAdapter) or (
+            isinstance(self._adapter, SwitchableAdapter)
+            and self._adapter.resolve_send_channel(conversation_ref) == "official"
         )
+        result = await asyncio.wait_for(
+            _media_send_image(self._file_server, self._adapter, conversation_ref, path),
+            timeout=None if official else self._get_io_timeout_seconds(),
+        )
+        if not send_response_ok(result):
+            reason = getattr(result, "message", "") or getattr(result, "wording", "")
+            raise RuntimeError(f"图片发送失败：{reason or '未收到成功回执'}")
 
     def list_markdown_images(self) -> list[dict[str, Any]]:
         """列出 markdown_images 目录中的图片文件。"""

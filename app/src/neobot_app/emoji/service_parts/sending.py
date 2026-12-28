@@ -51,10 +51,10 @@ class _SendingMixin:
         segments.append(prepare_image_segment(self._file_server, entry.file_path))
 
         resp = await self._adapter.send(conv_ref, segments)
-        await self.record_usage(number)
         from neobot_app.reply.sender import send_response_ok
 
         if send_response_ok(resp):
+            await self.record_usage(number)
             # 直发表情包同样必须留痕：模型看不到「这张图已经发过」时最常见的行为
             # 就是把同一张表情包连发多次（外发盲区审计 B.2 盲区 2）。
             from neobot_app.message.history_recorder import SentAction, record_sent_action
