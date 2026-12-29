@@ -536,6 +536,41 @@ async def test_onebot_shaped_methods_and_core_proxy(workdir, monkeypatch) -> Non
     assert core_proxy.is_bound is False
 
 
+async def test_official_image_timeout_applies_only_to_implicit_image_requests(workdir, monkeypatch) -> None:
+    from neobot_adapter import AdapterSettings, SwitchableAdapter
+    from neobot_adapter.official.media import MediaFile
+
+    _install_fakes(monkeypatch, credentials=Credentials("app-1", "secret-1"))
+    adapter = SwitchableAdapter(AdapterSettings(mode="official"), data_dir=workdir)
+    await adapter.start()
+    try:
+        backend = adapter._backends["official"]
+        conversation = ConversationRef(kind="group", id="group-openid")
+        backend._passive.remember("group", conversation.id, "ROBOT1.0_in")
+        sent = []
+
+        async def fake_upload(api, **kwargs):
+            return MediaFile(file_info="FILE-INFO", file_uuid="FILE-UUID", ttl=0)
+
+        async def fake_request(method, path, *, body, timeout):
+            assert path.endswith("/messages")
+            sent.append((body["msg_type"], timeout))
+            return {"id": f"ROBOT1.0_out-{len(sent)}"}
+
+        monkeypatch.setattr(backend._media, "upload", fake_upload)
+        monkeypatch.setattr(backend._api, "request", fake_request)
+        image = {"type": "image", "data": {"file": "base64://YWJj"}}
+        text = {"type": "text", "data": {"text": "预览"}}
+        assert (await adapter.send(conversation, [text, image])).status == "ok"
+        assert (await adapter.send(conversation, [image], timeout=5.0)).status == "ok"
+        assert (await adapter.send_group_msg(conversation.id, [image])).status == "ok"
+        params = {"group_id": conversation.id, "message": [image]}
+        assert (await adapter.call_api("send_group_msg", params))["status"] == "ok"
+        assert sent == [(0, 5.0), (7, 30.0), (7, 5.0), (7, 30.0), (7, 30.0)]
+    finally:
+        await adapter.stop()
+
+
 async def test_send_before_start_returns_failed(workdir, monkeypatch) -> None:
     _install_fakes(monkeypatch, credentials=Credentials("app-1", "secret-1"))
     adapter = _make_adapter(workdir, [])

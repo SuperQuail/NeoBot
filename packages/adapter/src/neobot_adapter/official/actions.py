@@ -70,7 +70,7 @@ async def dispatch(
     adapter: Any,
     action: str,
     params: dict[str, Any] | None = None,
-    timeout: float = 5.0,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """执行一个 OneBot action，返回 OneBot 形状的响应 dict。"""
     name = str(action or "").strip()
@@ -145,7 +145,7 @@ async def _send(
     adapter: Any,
     action: str,
     params: dict[str, Any],
-    timeout: float,
+    timeout: float | None,
 ) -> dict[str, Any]:
     kind, target = _send_target(action, params)
     if kind is None or target in (None, ""):

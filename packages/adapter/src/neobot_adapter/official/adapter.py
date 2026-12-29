@@ -64,7 +64,7 @@ class _OfficialCore:
         self,
         action: str,
         params: dict[str, Any],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         websocket: Any = None,
     ) -> dict[str, Any] | None:
         return await self._adapter.call_api(action, params, timeout)
@@ -73,7 +73,7 @@ class _OfficialCore:
         self,
         action: str,
         params: dict[str, Any],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         websocket: Any = None,
     ) -> dict[str, Any] | None:
         try:
@@ -255,7 +255,7 @@ class OfficialAdapter:
         self,
         action: str,
         params: dict[str, Any],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
     ) -> dict[str, Any] | None:
         values = params if isinstance(params, dict) else {}
@@ -266,7 +266,7 @@ class OfficialAdapter:
         self,
         conversation: ConversationRef,
         message: str | list[dict[str, Any]],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
         proactive: bool = False,
     ) -> response.SendMsgResponse:
@@ -412,7 +412,7 @@ class OfficialAdapter:
         self,
         user_id: int | str,
         message: str | list[dict[str, Any]],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
     ) -> response.SendMsgResponse:
         result = await self.call_api(
@@ -426,7 +426,7 @@ class OfficialAdapter:
         self,
         group_id: int | str,
         message: str | list[dict[str, Any]],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
     ) -> response.SendMsgResponse:
         result = await self.call_api(
@@ -497,6 +497,7 @@ class OfficialAdapter:
             passive=self._passive,
             media=self._media,
             logger=self._logger,
+            default_timeout=5.0,
         )
         self._gateway = OfficialGateway(
             self._settings,

@@ -378,7 +378,7 @@ class SwitchableAdapter:
         self,
         action: str,
         params: Dict[str, Any],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
         channel: Optional[str] = None,
     ) -> Optional[Dict[str, Any]]:
@@ -396,13 +396,14 @@ class SwitchableAdapter:
         selected, error = self._select_channel(None, requested)
         if error is not None:
             return {"status": "failed", "retcode": -1, "data": None, "message": error}
-        return await self._backends[selected].call_api(action, params, timeout, wait_response=wait_response)
+        extra = {"timeout": timeout} if timeout is not None else {}
+        return await self._backends[selected].call_api(action, params, wait_response=wait_response, **extra)
 
     async def send(
         self,
         conversation: ConversationRef,
         message: str | list[dict[str, Any]],
-        timeout: float = 5.0,
+        timeout: float | None = None,
         wait_response: bool = True,
         channel: Optional[str] = None,
         proactive: bool = False,
@@ -412,10 +413,11 @@ class SwitchableAdapter:
         selected, error = self._select_channel(conversation, channel)
         if error is not None:
             return response.SendMsgResponse(status="failed", retcode=-1, message=error)
-        extra = {"proactive": True} if proactive and selected == "official" else {}
-        return await self._backends[selected].send(
-            conversation, message, timeout, wait_response=wait_response, **extra
-        )
+        # 未指定超时时交给后端按消息类型决定，保留调用方显式指定的 5 秒。
+        extra: dict[str, Any] = {"proactive": True} if proactive and selected == "official" else {}
+        if timeout is not None:
+            extra["timeout"] = timeout
+        return await self._backends[selected].send(conversation, message, wait_response=wait_response, **extra)
 
     # ── 通道切换 ────────────────────────────────────────────────────
 
@@ -488,6 +490,11 @@ class SwitchableAdapter:
             channel = _normalize_channel(event.get("neobot_channel"))
         with channel_context(channel):
             await self._dispatcher.publish(event)
+
+    def resolve_send_channel(self, conversation: ConversationRef) -> str | None:
+        """返回当前默认发送会选用的通道，未连接时仍由 send 给出具体原因。"""
+        selected, _ = self._select_channel(conversation, None)
+        return selected
 
     def channels_for_conversation(self, conversation: ConversationRef) -> tuple[str, ...]:
         """该会话出现过消息的通道（固定顺序）；从未出现过返回 ()。

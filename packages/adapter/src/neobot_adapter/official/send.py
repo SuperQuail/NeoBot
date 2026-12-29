@@ -24,12 +24,13 @@ from neobot_adapter.official.identity import IdentityMap, MessageIdMap, resolve_
 from neobot_adapter.official.media import MediaUploader, api_data
 from neobot_adapter.official.settings import OfficialSettings
 
-#: 官方被动回复限额：群 5 分钟内同一 msg_id 最多 5 条；单聊 60 分钟内最多 4 条。
-_PASSIVE_LIMITS = {"group": (5, 300.0), "private": (4, 3600.0)}
+#: 官方被动回复限额：60 分钟内同一 msg_id 普通群聊最多 5 条，单聊最多 4 条。
+_PASSIVE_LIMITS = {"group": (5, 3600.0), "private": (4, 3600.0)}
 #: 每个会话缓存多少个候选 msg_id；最新的优先用。
 _PASSIVE_CANDIDATES = 8
 _TEXT_LIMIT = 4000
 _API_TIMEOUT_SECONDS = 10.0
+_IMAGE_SEND_TIMEOUT_SECONDS = 30.0
 _MESSAGE_ENDPOINTS = {
     "group": "/v2/groups/{openid}/messages",
     "private": "/v2/users/{openid}/messages",
@@ -168,6 +169,9 @@ class OfficialApi:
                 timeout=_timeout(timeout),
             ) as raw:
                 status = int(getattr(raw, "status", 0) or 0)
+                # 网关的 413 可能是 HTML，直传图片需要保留状态码才能改走分片。
+                if status == 413 and body and "file_data" in body:
+                    return status, {}
                 payload = await _read_json(raw)
         except asyncio.CancelledError:
             raise
@@ -295,7 +299,7 @@ class PassiveReplyCache:
         while entries and now - entries[0][1] > ttl:
             entries.popleft()
         if not entries:
-            return None, "被动回复目标已过期（群 5 分钟 / 单聊 60 分钟）"
+            return None, "被动回复目标已过期（群聊和单聊均为 60 分钟）"
         for entry in reversed(entries):
             if entry[2] < limit:
                 entry[2] += 1
@@ -339,19 +343,21 @@ class MessageSender:
         passive: PassiveReplyCache,
         media: MediaUploader,
         logger: Logger | None = None,
+        default_timeout: float = _API_TIMEOUT_SECONDS,
     ) -> None:
         self._api = api
         self._identity = identity
         self._message_ids = message_ids
         self._passive = passive
         self._media = media
+        self._default_timeout = default_timeout
         self._logger = logger if logger is not None else NullLogger()
 
     async def send(
         self,
         conversation: ConversationRef,
         message: str | list[dict[str, Any]],
-        timeout: float = _API_TIMEOUT_SECONDS,
+        timeout: float | None = None,
         *,
         proactive: bool = False,
     ) -> response.SendMsgResponse:
@@ -369,6 +375,8 @@ class MessageSender:
         try:
             prepared = _prepare(message)
             reference = self._reference_idx(prepared.reply)
+            image_timeout = _IMAGE_SEND_TIMEOUT_SECONDS if timeout is None else timeout
+            timeout = self._default_timeout if timeout is None else timeout
             if prepared.markdown is not None:
                 return await self._send_markdown(
                     kind, openid, conversation.id, prepared, reference, timeout, proactive
@@ -380,7 +388,7 @@ class MessageSender:
             if not prepared.text and not prepared.media:
                 return self._fail(kind, conversation.id, "消息内容为空")
             return await self._send_plain(
-                kind, openid, conversation.id, prepared, reference, timeout, proactive
+                kind, openid, conversation.id, prepared, reference, timeout, proactive, image_timeout
             )
         except _SendFailure as exc:
             return self._fail(kind, conversation.id, str(exc))
@@ -404,6 +412,7 @@ class MessageSender:
         reference: str | None,
         timeout: float,
         proactive: bool,
+        image_timeout: float,
     ) -> response.SendMsgResponse:
         sent_id: int | None = None
         if prepared.text:
@@ -448,7 +457,7 @@ class MessageSender:
                 "POST",
                 _MESSAGE_ENDPOINTS[kind].format(openid=openid),
                 body=payload,
-                timeout=timeout,
+                timeout=image_timeout if segment_type == "image" else timeout,
             )
             sent_id = self._track_sent(body, kind, openid) or sent_id
         return _ok(sent_id)
@@ -680,7 +689,7 @@ def _prepare(message: str | list[dict[str, Any]]) -> _Prepared:
                 markdown_commands.extend(dict(item) for item in raw_commands)
         elif segment_type in _MEDIA_SEGMENTS:
             # app 的 file 是文件服务器 URL（可能是 127.0.0.1，QQ 拉不到）；有
-            # local_path 时官方优先读本地文件走分片上传，file 只留给 OneBot 兼容。
+            # local_path 时官方优先读本地文件上传，file 只留给 OneBot 兼容。
             local_path = str(data.get("local_path") or "").strip()
             source = local_path or str(data.get("file") or data.get("url") or "").strip()
             if not source:

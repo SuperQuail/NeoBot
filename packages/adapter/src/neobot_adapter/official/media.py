@@ -1,7 +1,7 @@
-"""QQ 官方富媒体上传：URL 直传、分片上传与 file_info 缓存。
+"""QQ 官方富媒体上传：URL 转存、小图直传、分片上传与 file_info 缓存。
 
 官方要求先把媒体上传成 file_info，再带 media 字段发消息；URL 来源只走官方
-URL 转存，本地/Base64 来源走分片上传。上传失败直接报错，不做下载回退。
+URL 转存，不做下载回退。
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ _RETRY_ATTEMPTS = 3
 _RETRY_DELAY_SECONDS = 1.0
 _MD5_10M_BYTES = 10_002_432
 _PUT_TIMEOUT_SECONDS = 300.0
+_DIRECT_IMAGE_BYTES = 5 * 1024 * 1024
 _MAX_MEDIA_BYTES = 200 * 1024 * 1024
 _CACHE_MAX_ENTRIES = 128
 
@@ -40,9 +41,10 @@ _CACHE_MAX_ENTRIES = 128
 class MediaUploadError(RuntimeError):
     """官方富媒体上传失败；消息可直接展示给用户。"""
 
-    def __init__(self, message: str, *, code: int | str | None = None) -> None:
+    def __init__(self, message: str, *, code: int | str | None = None, status: int = 0) -> None:
         super().__init__(message)
         self.code = code
+        self.status = status
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +155,7 @@ class MediaUploader:
         payload = await _post(api, _base_path(kind, openid), "/files", body, timeout)
         return _media_from_payload(payload)
 
-    # ── 分片上传 ────────────────────────────────────────────────────
+    # ── 本地与内联媒体 ────────────────────────────────────────────────
 
     async def _upload_bytes(
         self,
@@ -168,6 +170,20 @@ class MediaUploader:
         if len(data) > _MAX_MEDIA_BYTES:
             raise MediaUploadError("富媒体超过 200MB 上限，官方协议无法发送")
         base_path = _base_path(kind, openid)
+        if file_type == 1 and len(data) <= _DIRECT_IMAGE_BYTES:
+            direct_body = {
+                "file_type": file_type,
+                "file_name": file_name or "media",
+                "file_data": base64.b64encode(data).decode("ascii"),
+                "srv_send_msg": False,
+            }
+            try:
+                return _media_from_payload(await _post(api, base_path, "/files", direct_body, timeout))
+            except MediaUploadError as exc:
+                # Base64 编码后的请求可能超过网关限制。仅在明确超限时改走分片。
+                if exc.code != 850031 and exc.status != 413:
+                    raise
+
         prepare_body = {
             "file_type": file_type,
             "file_size": str(len(data)),
@@ -189,29 +205,33 @@ class MediaUploader:
             if not isinstance(part, dict):
                 raise MediaUploadError("官方分片上传准备响应含非法分片")
             try:
-                indexes.append(int(part.get("index", part.get("part_index"))))
+                index = part.get("index")
+                indexes.append(int(index if index is not None else part.get("part_index")))
             except (TypeError, ValueError) as exc:
                 raise MediaUploadError("官方分片上传准备响应含非法分片号") from exc
         base_index = min(indexes)
-        for part in parts:
-            assert isinstance(part, dict)
-            part_index = int(part.get("index", part.get("part_index")))
-            part_size = int(part.get("block_size") or block_size)
-            offset = (part_index - base_index) * block_size
-            chunk = data[offset : offset + part_size]
-            if not chunk:
-                raise MediaUploadError(f"官方分片 {part_index} 超出媒体长度")
-            presigned_url = str(part.get("presigned_url") or "")
-            if not presigned_url:
-                raise MediaUploadError(f"官方分片 {part_index} 缺少上传地址")
-            await _put_part(presigned_url, chunk)
-            finish_body = {
-                "upload_id": upload_id,
-                "part_index": part_index,
-                "block_size": str(len(chunk)),
-                "md5": hashlib.md5(chunk, usedforsecurity=False).hexdigest(),
-            }
-            await _post(api, base_path, "/upload_part_finish", finish_body, timeout)
+        retry_config = prepare.get("upload_config")
+        import aiohttp
+
+        # 同一文件的分片共用连接，不把业务 API 的鉴权头发给 COS。
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            for part, part_index in zip(parts, indexes, strict=True):
+                part_size = int(part.get("block_size") or block_size)
+                offset = (part_index - base_index) * block_size
+                chunk = data[offset : offset + part_size]
+                if not chunk:
+                    raise MediaUploadError(f"官方分片 {part_index} 超出媒体长度")
+                presigned_url = str(part.get("presigned_url") or "")
+                if not presigned_url:
+                    raise MediaUploadError(f"官方分片 {part_index} 缺少上传地址")
+                await _put_part(session, presigned_url, chunk)
+                finish_body = {
+                    "upload_id": upload_id,
+                    "part_index": part_index,
+                    "block_size": str(len(chunk)),
+                    "md5": hashlib.md5(chunk, usedforsecurity=False).hexdigest(),
+                }
+                await _post(api, base_path, "/upload_part_finish", finish_body, timeout, retry_config)
 
         merge_body = {
             "file_type": file_type,
@@ -219,7 +239,7 @@ class MediaUploader:
             "file_name": file_name or "media",
             "upload_id": upload_id,
         }
-        merged = await _post(api, base_path, "/files", merge_body, timeout)
+        merged = await _post(api, base_path, "/files", merge_body, timeout, retry_config)
         media = _media_from_payload(merged)
         self._logger.info("官方富媒体分片上传完成", file_name=file_name, bytes=len(data))
         return media
@@ -248,16 +268,30 @@ def _base_path(kind: str, openid: str) -> str:
     return _ENDPOINTS[kind].format(openid=openid)
 
 
+def _retry_policy(config: Any) -> tuple[int, float, float | None]:
+    """预上传返回的转存重试时长、间隔均以秒计。缺失或无效时保留短重试。"""
+    if isinstance(config, dict):
+        try:
+            budget = min(int(config.get("retry_timeout", 300)), 300)
+            delay = int(config.get("retry_delay", 1))
+            if budget >= 0 and delay > 0:
+                return 1 + budget // delay, delay, time.monotonic() + budget
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return _RETRY_ATTEMPTS, _RETRY_DELAY_SECONDS, None
+
+
 async def _post(
     api: Any,
     base_path: str,
     suffix: str,
     body: dict[str, Any],
     timeout: float,
+    retry_config: Any = None,
 ) -> dict[str, Any]:
     """带 40093001/40093002 语义的官方文件接口 POST。"""
-    last_error: Exception | None = None
-    for attempt in range(_RETRY_ATTEMPTS):
+    attempts, delay, deadline = _retry_policy(retry_config)
+    while True:
         try:
             payload = await api.request("POST", base_path + suffix, body=body, timeout=timeout)
         except Exception as exc:
@@ -267,36 +301,45 @@ async def _post(
                     "QQ 官方文件上传今日配额已用尽（40093002），请明天再试",
                     code=code,
                 ) from exc
-            last_error = exc
-            if code == _RETRYABLE_CODE and attempt < _RETRY_ATTEMPTS - 1:
-                await asyncio.sleep(_RETRY_DELAY_SECONDS)
-                continue
-            raise MediaUploadError(f"上传官方富媒体失败：{exc}", code=code) from exc
-        return api_data(payload)
-    raise MediaUploadError(f"上传官方富媒体失败：{last_error}")
+            error = MediaUploadError(f"上传官方富媒体失败：{exc}", code=code, status=getattr(exc, "status", 0))
+            attempts -= 1
+            if code != _RETRYABLE_CODE or attempts <= 0:
+                raise error from exc
+            if deadline is not None and time.monotonic() + delay >= deadline:
+                raise error from exc
+            await asyncio.sleep(delay)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise error from exc
+                timeout = min(timeout, remaining)
+        else:
+            return api_data(payload)
 
 
-async def _put_part(presigned_url: str, data: bytes) -> None:
-    """把一片数据 PUT 到官方给的预签名地址（该地址不要带鉴权头）。"""
+async def _put_part(session: Any, presigned_url: str, data: bytes) -> None:
+    """仅在临时网络故障或可恢复的 HTTP 错误下重传同一分片。"""
     import aiohttp
 
-    try:
-        timeout = aiohttp.ClientTimeout(total=_PUT_TIMEOUT_SECONDS)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+    for attempt in range(1, _RETRY_ATTEMPTS + 1):
+        try:
             async with session.put(
                 presigned_url,
                 data=data,
                 headers={"Content-Length": str(len(data))},
             ) as response:
-                if not 200 <= int(response.status) < 300:
+                status = int(response.status)
+                if 200 <= status < 300:
+                    return
+                if attempt == _RETRY_ATTEMPTS or not (status in (408, 429) or 500 <= status < 600):
                     text = (await response.text(errors="replace"))[:200]
-                    raise MediaUploadError(f"官方分片上传地址返回 HTTP {response.status}: {text}")
-    except MediaUploadError:
-        raise
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        raise MediaUploadError(f"官方分片上传失败: {type(exc).__name__}: {exc}") from exc
+                    raise MediaUploadError(f"官方分片上传地址返回 HTTP {status}: {text}")
+        except (aiohttp.ClientConnectionError, TimeoutError) as exc:
+            if attempt == _RETRY_ATTEMPTS:
+                raise MediaUploadError(f"官方分片上传失败: {type(exc).__name__}") from exc
+        except aiohttp.ClientError as exc:
+            raise MediaUploadError(f"官方分片上传失败: {type(exc).__name__}") from exc
+        await asyncio.sleep(_RETRY_DELAY_SECONDS * attempt)
 
 
 def _read_source(source: str, file_name: str) -> tuple[bytes, str]:

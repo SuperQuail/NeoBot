@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/image/
   - app/src/neobot_app/vision_detect/
   - app/src/neobot_app/message/image_pipeline.py
-verified_against: a46bb0f2
-verified_hash: be30c4cf3186
+verified_against: 7038d13
+verified_hash: 4b4d01275081
 ---
 
 # 14 表情包与图像解析：入站图片解析 · 表情包库 · 本地 YOLO 检测
@@ -350,9 +350,10 @@ flowchart TD
     K -. 解析回写 .-> K1["image_source 被硬编码成部署者提供 skill_import 丢失 / :621"]
     J --> L["_scan_folder 重建编号 返回 EmojiImportResult"]
     K1 --> L
-    M["send_sticker（只发图片，带 text 拒绝）/ service.py:199 或回复内 send_reply.emoji_numbers（只发图片）"] --> N["prepare_image_segment file_server 开启注册 HTTP URL 否则 file 本地路径"]
-    N --> O["adapter.send 成功后 record_usage / send_sticker 里两者成对"]
-    O --> P["record_usage 重算 sha256 后 uow.emojis.increment_usage / :241"]
+    M["send_sticker 或 send_reply.emoji_numbers"] --> N["prepare_image_segment 附带 local_path，官方通道优先读本地图片"]
+    N --> O{"send_response_ok 判定发送成功？"}
+    O -- 成功 --> P["record_usage 重算 sha256 后调用 uow.emojis.increment_usage"]
+    O -. 失败 .-> O1["保留失败回执，不计次、不记录已发送"]
     P -. 异常 .-> P1["warning 记录使用次数失败 内存计数也不加"]
     Q["delete_entry / :361"] --> R["先删 DB 记录 失败只 warning 再 unlink 图片与 txt 最后重新扫描"]
     S["rename_entry / :447"] --> T["改文件名与 txt 后 DB rename 失败则把文件改回原名再抛 / :482"]

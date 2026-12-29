@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/reply/
   - app/src/neobot_app/message/
   - packages/adapter/src/neobot_adapter/
-verified_against: 8bab1125
-verified_hash: aef324451b02
+verified_against: 7038d13
+verified_hash: 01edf01aa446
 ---
 
 # 00 全局视图：进程启动 -> 入站 -> 处理 -> 出站 -> 停机
@@ -64,7 +64,7 @@ flowchart TD
     O1 --> N
     O -- 否 --> P["后处理 postprocess -> 发送 sender"]
     P --> SP{"适配器发送前再次检查策略"}
-    SP -- 允许 --> Q["自身发言入队/落盘<br/>供后续上下文重组"]
+    SP -- 允许且发送成功 --> Q["自身发言入队/落盘<br/>供后续上下文重组"]
     SP -- 拒绝 --> SB["SpeechBlocked 停止后续发送<br/>已有回执保留完成与冷却；通知不算完整投递"]
 
     N -.->|provider 异常| NX["ProviderError 上抛<br/>编排层降级, 不入历史"]
@@ -306,6 +306,9 @@ flowchart TD
 | 回复管线状态机 | 事件管道 | 发送完成/取消/失败 | 终态 COMPLETED / FAILED / CANCELLED 无出边 |
 
 ## 易错点
+
+QQ 官方通道的 `file_info` 只表明图片已上传。最终投递由 `MessageSender` 提交图片消息，
+按发送回执决定是否记录成功。详见 [表情包计次](14-emoji-image-parse.md) 和 [绘图交付](15-drawing.md)。
 
 * **入站帧必须先判 `dict`**：数组/字符串帧若直接入队会打死分发循环（见 `fix(13)`）；
   连接存活与分发循环存活是两条独立判据，别只看其中一条。
