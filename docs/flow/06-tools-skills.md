@@ -7,8 +7,8 @@ covers:
   - app/src/neobot_app/runtime/sandbox_service.py
   - app/src/neobot_app/runtime/sandbox_maintenance.py
   - packages/chat/src/neobot_chat/skills/
-verified_against: 6f61e6a6
-verified_hash: 2e590b05f46c
+verified_against: 7038d13
+verified_hash: b79f1820754d
 ---
 
 # 06 工具运行时与技能：注册 · native/PTC · 管理员凭据 · 沙箱裁决 · 维护 Agent
@@ -395,6 +395,9 @@ flowchart TD
 递归 `$ref`、`prefixItems`/元组 `items`、非法正则与悬空指针。
 `session_tools` 声明的工具走「提交后立即返回、后台完成再通知」的会话模式
 （`reply/tools.py:1052` 分流），非会话工具直接 await。
+
+`official_markdown_guide.py` 给模型的回复额度与 `PassiveReplyCache` 一致。群聊每条消息
+60 分钟内最多回复 5 次，单聊 60 分钟内最多 4 次。文字和图片分开发送时各消耗一次额度。
 </details>
 
 <details>

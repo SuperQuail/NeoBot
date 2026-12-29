@@ -2,8 +2,8 @@
 flow: 15-drawing
 covers:
   - app/src/neobot_app/drawing/
-verified_against: a46bb0f2
-verified_hash: 6add682bcc92
+verified_against: 7038d13
+verified_hash: 0e010bf1ad87
 ---
 
 # 15 绘画子系统：提交判据 · 参考图接口分派 · 落盘清理 · 通知回执
@@ -393,6 +393,29 @@ flowchart TD
 自动重新提交绘图」。主模型侧还有两个查询口：`check_background_tasks` 合并
 `get_pipeline_status`（冷却 + 活跃任务 + 最近 5 条），`check_last_drawing` 走 `get_last_draw_info`
 （只回最近一条非 drawing 任务，含 `record_payload` 与错误）。
+
+图库直接调用 `send_image` 或 `send_image_by_path` 时，`DeliveryMixin._deliver_image`
+检查最终回执。失败时抛出带原因的 `RuntimeError`。QQ 官方通道分阶段计时，其他通道保留
+原有的 30 秒总超时。
+
+```mermaid
+flowchart TD
+    A["MediaUploader 读取本地或内联图片"] --> B{"命中当前会话的 file_info 缓存？"}
+    B -- 命中 --> H["MessageSender 提交 msg_type=7，默认超时 30 秒"]
+    B -- 未命中 --> C{"图片大小不超过 5 MiB？"}
+    C -- 是 --> D["POST /files 传 file_data 和 file_name"]
+    C -- 否 --> E["upload_prepare 获取分片和重试配置"]
+    D -- 成功 --> H
+    D -. "850031 或 HTTP 413" .-> E
+    E --> F["COS PUT 临时错误最多尝试 3 次"]
+    F -- 成功 --> G["逐片确认并合并，40093001 按 upload_config 限时重试"]
+    G -- 取得 file_info --> H
+    D -. 其他错误或重试耗尽 .-> X["返回 failed 和原因"]
+    F -. 上传失败 .-> X
+    G -. 配额耗尽或转存失败 .-> X
+    H -. 被动回复过期或发送失败 .-> X
+    H -- 成功 --> I["交付完成"]
+```
 </details>
 
 <details>

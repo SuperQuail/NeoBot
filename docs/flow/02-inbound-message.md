@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/message/queue.py
   - app/src/neobot_app/runtime/gateway.py
   - app/src/neobot_app/runtime/inbound_pipeline.py
-verified_against: a46bb0f2
-verified_hash: c359eb957967
+verified_against: 7038d13
+verified_hash: 935566ef746d
 ---
 
 # 02 适配器入站：反向 WS -> 事件网关 -> 队列 -> 事件管道
@@ -24,6 +24,9 @@ verified_hash: c359eb957967
 - 门面（`SwitchableAdapter`）在两个后端的 event_sink 上统一注入 `neobot_channel`，并按通道分发；会话键/队列键/chat_flow_id 一律用文本（`str(id)`），所以 `kind:openid` 可以正常入库（`kind:id` 只按第一个冒号切分）。
 - 插件事件视图 `IncomingEvent.user_id/group_id` 是 `int | str` 原值；插件与内置插件数据库按文本持久化，禁止对 openid 做 `int()`（会直接失败）。
 - 旧版合成号只经 `data/qqbot/identities.json` 只读反查，用于迁移/回放旧数据。
+- 官方消息进入 `PassiveReplyCache` 后，群聊和单聊的被动回复窗口均为 60 分钟。
+  NeoBot 对每个 `msg_id` 分别保留群聊 5 次、单聊 4 次回复额度。窗口过期或次数用尽时，
+  `acquire` 返回失败原因，发送端不自动转为主动消息。
 
 ## 流程
 
@@ -95,8 +98,8 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["AdapterSettings.mode"] --> B{"onebot?"}
-    B -- 是 --> C["OneBotAdapter(host=reverse_ws_host,<br/>port=reverse_ws_port, access_token=…)"]
+    A["AdapterSettings.mode"] --> B{"onebot / official / dual?"}
+    B -- 是 --> C["SwitchableAdapter 按会话和指定通道选用 OneBot 或 QQ 官方后端"]
     B -- 否 --> D{"local?"}
     D -- 是 --> E["LocalAdapter 内嵌, 不需要连接等待"]
     D -- 否 --> F["raise ValueError"]
@@ -105,7 +108,7 @@ flowchart LR
     E --> I["requires_connection_wait=False -> 无探针"]
 ```
 
-`packages/adapter/src/neobot_adapter/factory.py:29 create_adapter`；
+`packages/adapter/src/neobot_adapter/factory.py:36 create_adapter`；
 契约在 `interfaces.py:31 RuntimeAdapter`，热重载能力由 `AdapterReconfigurable``（`:79`）判定，
 装配层用 `isinstance` 而不是 `hasattr`（`runtime/adapter_supervisor.py:87`）。
 
