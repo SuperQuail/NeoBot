@@ -10,12 +10,20 @@ import re
 import time
 from datetime import date, datetime, time as dtime, timedelta, timezone
 
-from lunarcalendar import Converter, Solar
+from lunarcalendar import Converter, Lunar, Solar
 from neobot_contracts.time_context import now_utc as _contract_now_utc
 
 
 LOCAL_TIMEZONE = timezone(timedelta(hours=8), "Asia/Hong_Kong")
 WEEKDAY_NAMES = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+# lunarcalendar 0.0.9 将这两个大月的初一推迟了一天，次月初一正确。
+# 香港天文台公历与农历对照表 https://www.hko.gov.hk/tc/gts/time/calendar/text/files/T2089c.txt
+# https://www.hko.gov.hk/tc/gts/time/calendar/text/files/T2097c.txt
+_LUNAR_MONTH_CORRECTIONS = {
+    2089: (date(2089, 9, 4), 8),
+    2097: (date(2097, 8, 7), 7),
+}
 
 #: 规范 IANA 时区名（``Area/Location``）形状；``UTC`` 单独放行。与 DSH
 #: ``time-context/request-zone`` 的校验同形：非此形状的 tzname 视为「拿不到时区名」。
@@ -37,8 +45,13 @@ class LunarStr:
     @classmethod
     def from_year_month_day(cls, year: int, month: int, day: int) -> "LunarStr":
         solar = Solar(year, month, day)
-        lunar = Converter.Solar2Lunar(solar)
-        return cls(lunar)
+        if correction := _LUNAR_MONTH_CORRECTIONS.get(year):
+            start, lunar_month = correction
+            offset = (solar.to_date() - start).days
+            if 0 <= offset < 30:
+                # 库的反向校验使用同一份错误月表，会拒绝这两个月的三十。
+                return cls(Lunar(year, lunar_month, offset + 1, check=False))
+        return cls(Converter.Solar2Lunar(solar))
 
     def __repr__(self) -> str:
         return f"LunarStr(year={self.year}, month={self.month}, day={self.day})"
@@ -114,8 +127,7 @@ def combine_local(day: date, clock: dtime) -> datetime:
 
 def lunar_date_text(day: date | None = None) -> str:
     target = day or today_local()
-    lunar = Converter.Solar2Lunar(Solar.from_date(target))
-    return LunarStr(lunar).get_date_str()
+    return LunarStr.from_year_month_day(target.year, target.month, target.day).get_date_str()
 
 
 # ── 模型可见时间上下文（参考 DSH time-context 的设计） ────────────────────────

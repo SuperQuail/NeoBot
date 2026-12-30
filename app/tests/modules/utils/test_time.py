@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
@@ -111,6 +111,30 @@ def test_lunar_date_text_returns_text() -> None:
 
     assert isinstance(result, str)
     assert result == "正月初一"
+
+
+@pytest.mark.parametrize(
+    ("start", "month", "before", "after"),
+    [
+        (date(2089, 9, 4), "八月", "七月廿九", "九月初一"),
+        (date(2097, 8, 7), "七月", "六月廿九", "八月初一"),
+    ],
+)
+def test_lunar_month_boundaries(start: date, month: str, before: str, after: str) -> None:
+    """按香港天文台历表核对两个大月的每一天及前后相邻日期。"""
+    assert time_utils.lunar_date_text(start - timedelta(days=1)) == before
+    assert time_utils.lunar_date_text(start) == month + "初一"
+    for offset in range(30):
+        day = start + timedelta(days=offset)
+        lunar = time_utils.LunarStr.from_year_month_day(day.year, day.month, day.day)
+        assert (lunar.year, lunar.month_str, lunar.day) == (start.year, month, offset + 1)
+        assert time_utils.lunar_date_text(day) == lunar.get_date_str()
+    assert time_utils.lunar_date_text(start + timedelta(days=29)) == month + "三十"
+    assert time_utils.lunar_date_text(start + timedelta(days=30)) == after
+
+
+def test_lunar_date_text_preserves_leap_month() -> None:
+    assert time_utils.lunar_date_text(date(2025, 7, 25)) == "闰六月初一"
 
 
 def test_get_current_time_and_lunar_date_contains_time() -> None:
