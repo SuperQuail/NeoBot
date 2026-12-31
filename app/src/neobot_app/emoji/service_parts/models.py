@@ -91,10 +91,11 @@ def _read_sidecar_text(file_path: Path) -> str | None:
 
 
 def _safe_emoji_file_name(file_name: str | None, suffix: str) -> str:
+    from uuid import uuid4
+
     suffix = suffix.lstrip(".").lower() or "png"
     raw_name = Path(str(file_name or "")).name.strip()
     if not raw_name:
-        from uuid import uuid4
         return f"emoji_{uuid4().hex[:12]}.{suffix}"
     stem = Path(raw_name).stem.strip() or f"emoji_{uuid4().hex[:12]}"
     cleaned = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in stem)
