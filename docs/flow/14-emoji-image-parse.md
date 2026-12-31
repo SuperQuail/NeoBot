@@ -5,8 +5,8 @@ covers:
   - app/src/neobot_app/image/
   - app/src/neobot_app/vision_detect/
   - app/src/neobot_app/message/image_pipeline.py
-verified_against: a46bb0f2
-verified_hash: be30c4cf3186
+verified_against: 053c9fd
+verified_hash: a270828ae176
 ---
 
 # 14 表情包与图像解析：入站图片解析 · 表情包库 · 本地 YOLO 检测
@@ -342,8 +342,11 @@ flowchart TD
     D --> E{"已存在同哈希"}
     E -- 是 --> E1["EmojiDuplicateError 工具回 ok=true duplicate=true 与已有编号 / :215"]
     E -- 否 --> F["_detect_image_suffix 按魔数定后缀 认不出落 png"]
-    F --> G["_safe_emoji_file_name 非字母数字换下划线 截 80 字符 重名换 emoji_uuid12"]
-    G --> H["写字节落盘"]
+    F --> G{"_safe_emoji_file_name 去除首尾空白后文件名或主干为空"}
+    G -- 是 --> G1["使用 emoji_ 加 uuid4 的前 12 位十六进制字符"]
+    G -- 否 --> G2["保留字母数字、连字符和下划线，其余换为下划线，截取前 80 字符"]
+    G1 --> H["添加后缀，若重名则重新生成 UUID 文件名，再写入图片"]
+    G2 --> H
     H --> I{"analysis_text 非空"}
     I -- 是 --> J["写 txt 并 uow.emojis.set image_source 取传入参数"]
     I -- 否 --> K["不写库 交给 _scan_folder 视觉解析"]
